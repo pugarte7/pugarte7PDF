@@ -113,7 +113,7 @@ func (i *imagenDec) octetos() int {
 	}
 	n := 4 * cap(i.px)
 	if i.bits != nil {
-		n += len(i.bits.datos) / 4
+		n += (len(i.bits.datos) + i.bits.ocupa) / 4
 		if o := i.bits.oct; o != nil {
 			n += o.n * i.w * i.h
 		}

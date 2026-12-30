@@ -140,7 +140,7 @@ func (f *filasBits) reducir(img *imagenDec) {
 // sumar añade a r las filas de ini a fin.
 func (f *filasBits) sumar(r *reductorBits, ini, fin int64) {
 	for y := int(ini / unCorte); y < f.h && int64(y)*unCorte < fin; y++ {
-		r.sumar(f.datos[y*f.paso:(y+1)*f.paso], uint64(min(int64(y+1)*unCorte, fin)-max(int64(y)*unCorte, ini)))
+		r.sumar(f.fila(y), uint64(min(int64(y+1)*unCorte, fin)-max(int64(y)*unCorte, ini)))
 	}
 	if f.ceros {
 		r.filas = uint64(fin - ini)
@@ -154,9 +154,11 @@ var minFilasBits = 1 << 18
 // son cientos de MB que solo se leerían una vez.
 type filasBits struct {
 	datos      []byte
-	llegan     *filasLlegando // si no es nil, datos aún se está llenando
-	paso, w, h int            // h: las filas que hay
-	ceros      bool           // las que faltan son ceros; si no, no se pinta nada de ellas
+	de         func(y int) []byte // si no es nil, quien da las filas, que no están en datos
+	ocupa      int                // octetos que guarda
+	llegan     *filasLlegando     // si no es nil, datos aún se está llenando
+	paso, w, h int                // h: las filas que hay
+	ceros      bool               // las que faltan son ceros; si no, no se pinta nada de ellas
 	val        [2]muestraBit
 	cortes     []corteBit
 	libres     sync.Pool // *filaDeBits
@@ -166,6 +168,13 @@ type filasBits struct {
 	oct *filasImagen
 	icc *esICC
 	px  []float32 // la imagen entera, si ha hecho falta
+}
+
+func (f *filasBits) fila(y int) []byte {
+	if f.de != nil {
+		return f.de(y)
+	}
+	return f.datos[y*f.paso:][:f.paso]
 }
 
 // filaDeBits es lo que necesita un hilo para leer filas. Guarda las últimas: al ampliar se piden varias veces seguidas.
@@ -248,7 +257,7 @@ func (b *filaDeBits) leer(img *imagenDec, j, k int) {
 				val[i] = [4]float32{float32(m.r), float32(m.g), float32(m.b), float32(m.a)}
 			}
 		}
-		fila := f.datos[j*f.paso:][:f.paso]
+		fila := f.fila(j)
 		for x := range f.w {
 			*(*[4]float32)(o[4*x:]) = val[fila[x>>3]>>(7-x&7)&1]
 		}

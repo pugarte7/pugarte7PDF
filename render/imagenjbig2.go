@@ -1,7 +1,6 @@
 package render
 
 import (
-	"encoding/binary"
 	"gopdf/jbig2"
 	"gopdf/pdf"
 	"io"
@@ -23,32 +22,21 @@ func leerJBIG2(d *pdf.Doc, s *pdf.Stream, w, h int) *filasBits {
 			}
 		}
 	}
-	im, err := jbig2.Decodificar(raw, comunes, h)
+	im, err := jbig2.Decodificar(raw, comunes, w, h)
 	if err != nil {
 		return nil
 	}
-	f := &filasBits{w: min(w, im.W), h: min(h, im.H), ceros: true}
-	n := (f.w + 63) / 64
-	f.paso = 8 * n
-	f.datos = make([]byte, f.paso*f.h)
-	for y := range f.h {
-		o := f.datos[y*f.paso:]
-		for i, v := range im.B[y*im.Paso:][:n] {
-			binary.BigEndian.PutUint64(o[8*i:], v)
-		}
-	}
-	return f
+	return &filasBits{w: min(w, im.W), h: min(h, im.H), ceros: true, de: im.Fila, ocupa: im.Octetos}
 }
 
 // asomar deja solo lo que cae en v.
 func (f *filasBits) asomar(v ventana) {
-	de, paso := f.datos, f.paso
+	de := f.de
 	f.w, f.h = min(max(f.w-v.x0, 0), v.x1-v.x0), min(max(f.h-v.y0, 0), v.y1-v.y0)
-	f.paso = (f.w + 7) / 8
-	f.datos = make([]byte, f.paso*f.h)
-	for y := 0; y < f.h && f.w > 0; y++ {
-		copy(f.datos[y*f.paso:(y+1)*f.paso], de[(y+v.y0)*paso+v.x0/8:])
+	if f.w == 0 {
+		f.h = 0
 	}
+	f.de = func(y int) []byte { return de(y + v.y0)[v.x0/8:] }
 }
 
 // crudas da las filas enteras, de paso octetos, como en una imagen sin comprimir: con el negro a 0.
@@ -57,7 +45,7 @@ func (f *filasBits) crudas(paso int) *filasImagen {
 		return func(y int, dst []byte) {
 			clear(dst)
 			if y < f.h {
-				copy(dst, f.datos[y*f.paso:(y+1)*f.paso])
+				copy(dst, f.fila(y))
 			}
 			for i := range dst {
 				dst[i] = ^dst[i]

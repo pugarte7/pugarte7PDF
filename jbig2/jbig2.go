@@ -20,11 +20,21 @@ const (
 	maxGasto = 600e6   // trabajo que se admite por imagen, en píxeles aritméticos: un A0 a 600 ppp
 )
 
-// Imagen es el resultado: un bit por píxel, 1 = negro, el píxel de la izquierda en el bit de más peso; Paso palabras
-// por fila, con ceros al final.
+// Imagen es el resultado: un bit por píxel, 1 = negro, el píxel de la izquierda en el bit de más peso; Paso octetos por fila, con
+// ceros al final.
 type Imagen struct {
 	W, H, Paso int
-	B          []uint64
+	Octetos    int      // los que guarda
+	bandas     [][]byte // de bandRows filas; nil si son todas como fondo
+	fondo      []byte
+}
+
+// Fila da la fila y. Es solo para leer.
+func (im *Imagen) Fila(y int) []byte {
+	if b := im.bandas[y/bandRows]; b != nil {
+		return b[y%bandRows*im.Paso:][:im.Paso]
+	}
+	return im.fondo
 }
 
 type segmento struct {
@@ -46,15 +56,15 @@ type hecho struct {
 
 type deco struct {
 	hechos map[int]*hecho
-	pag    *mapa
+	pag    *page
 	alto   int  // tope de filas de una página sin alto declarado
 	crece  bool // la página no dice cuántas filas tiene
-	negro  bool // color de fondo
 	gasto  int
+	tope   int // del gasto
 }
 
 func (q *deco) gastar(n int) {
-	if q.gasto += n; q.gasto > maxGasto {
+	if q.gasto += n; q.gasto > q.tope {
 		panic(errMal)
 	}
 }
@@ -82,11 +92,14 @@ func (q *deco) gastarGenerica(w, h, tipo int, ats []at) {
 
 func (q *deco) gastarRefinar(w, h int) { q.gastar(4 * w * h) }
 
-// Decodificar lee la página que hay en datos, con los segmentos comunes de globales (puede ser nil). alto es el de la
-// imagen del PDF, por si la página no lo dice. Con datos malos o cortados da lo que haya podido leer, y un error solo si
-// no hay página.
-func Decodificar(datos, globales []byte, alto int) (*Imagen, error) {
-	q := &deco{hechos: map[int]*hecho{}, alto: alto}
+// Decodificar lee la página que hay en datos, con los segmentos comunes de globales (puede ser nil). ancho y alto son los de la
+// imagen del PDF, 0 si no se saben: la página puede no decir cuántas filas tiene. Con datos malos o cortados da lo que haya podido
+// leer, y un error solo si no hay página.
+func Decodificar(datos, globales []byte, ancho, alto int) (*Imagen, error) {
+	q := &deco{hechos: map[int]*hecho{}, alto: alto, tope: maxGasto}
+	if ancho > 0 && alto > 0 { // una imagen pequeña y con pocos datos no necesita tanto, y puede haber cientos
+		q.tope = int(min(maxGasto, 16e6+6*float64(ancho)*float64(alto)+1000*float64(len(datos)+len(globales))))
+	}
 	var err error
 	for _, d := range [][]byte{globales, datos} {
 		if e := protegido(func() { q.flujo(d) }); e != nil {
@@ -99,7 +112,7 @@ func Decodificar(datos, globales []byte, alto int) (*Imagen, error) {
 		}
 		return nil, err
 	}
-	return &Imagen{q.pag.w, q.pag.h, q.pag.paso, q.pag.b}, nil
+	return q.pag.image(), nil
 }
 
 func protegido(f func()) (err error) {
@@ -144,7 +157,7 @@ func (q *deco) flujo(d []byte) {
 		// Un segmento malo no impide leer los demás.
 		if e := protegido(func() { q.segmento(s) }); e != nil {
 			ultimo = e
-			if q.gasto > maxGasto {
+			if q.gasto > q.tope {
 				break
 			}
 		}
@@ -234,29 +247,18 @@ func (q *deco) pintar(m *mapa, r region) {
 	if q.pag == nil {
 		panic(errMal)
 	}
-	if q.crece && r.y+m.h > q.pag.h && r.y >= 0 {
+	if q.crece && r.y >= 0 {
 		q.crecer(r.y + m.h)
 	}
-	q.pag.componer(m, r.x, r.y, r.op)
+	q.pag.paint(q, m, r)
 }
 
 func (q *deco) crecer(h int) {
+	tope := maxLado
 	if q.alto > 0 {
-		h = min(h, q.alto)
+		tope = min(tope, q.alto)
 	}
-	if h <= q.pag.h {
-		return
-	}
-	q.cabe(q.pag.w, h-q.pag.h)
-	n := make([]uint64, h*q.pag.paso)
-	if q.negro {
-		for i := range n {
-			n[i] = ^uint64(0)
-		}
-	}
-	copy(n, q.pag.b)
-	q.pag.b, q.pag.h = n, h
-	q.pag.recortar()
+	q.pag.h = max(q.pag.h, min(h, tope))
 }
 
 func (q *deco) segmento(s *segmento) {
@@ -293,14 +295,15 @@ func (q *deco) pagina(l *lector) {
 	l.tomar(8)
 	f := l.u8()
 	l.u16()
-	q.negro = f&4 != 0
 	if h == 0xFFFFFFFF {
 		q.crece, h = true, 0
 	}
-	q.cabe(w, h)
-	q.pag = nuevoMapa(w, h)
-	if q.negro {
-		q.pag.llenar()
+	if w > maxLado || h > maxLado {
+		panic(errMal)
+	}
+	q.pag = &page{w: w, h: h, blank: nuevoMapa(w, 1)}
+	if f&4 != 0 {
+		q.pag.blank.llenar()
 	}
 }
 
@@ -342,15 +345,17 @@ func (q *deco) refinada(s *segmento, l *lector) {
 		}
 	}
 	q.gastarRefinar(r.w, r.h)
-	dx, dy := 0, 0
-	if ref == nil {
-		if ref = q.pag; ref == nil {
+	d := 0
+	if ref == nil { // lo que hay ahí en la página, con lo que alcanza un píxel adaptable
+		if q.pag == nil {
 			panic(errMal)
 		}
-		dx, dy = -r.x, -r.y
+		d = -128
+		q.cabeHasta(r.w-2*d, r.h-2*d, 2*maxLado)
+		ref = q.pag.cut(r.x+d, r.y+d, r.w-2*d, r.h-2*d)
 	}
 	q.comoRegion(s, r, func() *mapa {
-		return nuevoArit(l.resto()).refinar(r.w, r.h, f&1, ref, dx, dy, f&2 != 0, as, make([]uint8, 1<<13))
+		return nuevoArit(l.resto()).refinar(r.w, r.h, f&1, ref, d, d, f&2 != 0, as, make([]uint8, 1<<13))
 	})
 }
 
@@ -494,7 +499,7 @@ func (q *deco) texto(s *segmento, l *lector) {
 		// Si se corta a medias, vale lo que ya se ha pintado.
 		if err := protegido(func() {
 			p.decodificar(q, m, t, l, nuevoCtxTexto(p.largoID), make([]uint8, 1<<13))
-		}); err != nil && q.gasto > maxGasto {
+		}); err != nil && q.gasto > q.tope {
 			panic(err)
 		}
 		return m
