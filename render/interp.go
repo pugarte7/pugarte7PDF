@@ -147,6 +147,8 @@ type Interprete struct {
 	borde [2]float64
 	// Espacio por defecto del contenido actual (para las matrices de los patrones).
 	baseFija *Matriz
+	// inicio: el estado con el que empezó el contenido actual (para las celdas de sus patrones). nil, el de una página.
+	inicio *inicioContenido
 	// Relleno opaco aplazado (ver clipspans.go).
 	pend *pinturaPend
 	// Cuántas veces más fino que el dispositivo real es este lienzo (copias canónicas de grupos).

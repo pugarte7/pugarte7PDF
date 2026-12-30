@@ -46,6 +46,9 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		h.covs = it.covs // en un azulejo, lo de dentro de los grupos acaba también con él
 	}
 	h.activos, h.trabajo, h.pisados = it.activos, it.trabajo, it.pisados
+	if recursos["Pattern"] != nil {
+		h.inicio = &inicioContenido{gs: gs}
+	}
 	return h
 }
 
@@ -431,8 +434,9 @@ func (it *Interprete) estadoGrupo(ctm Matriz, rec *Recorte) Estado {
 }
 
 // huellaHeredada resume la parte del estado que un grupo hereda y puede usar sin fijarla.
-func (it *Interprete) huellaHeredada() string {
-	g := &it.gs
+func (it *Interprete) huellaHeredada() string { return it.gs.huella() }
+
+func (g *Estado) huella() string {
 	return fmt.Sprintf("%T%v%v%p|%T%v%v%p|%v|%p%v", g.Relleno.Esp, g.Relleno.C, [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, g.Relleno.Patron,
 		g.Trazo.Esp, g.Trazo.C, [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam)
 }

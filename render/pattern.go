@@ -17,7 +17,33 @@ type Patron struct {
 	Base     Matriz // espacio por defecto del padre -> dispositivo
 	Recursos pdf.Dict
 	Sh       *Sombreado
+	inicio   *inicioContenido // el del padre
 }
+
+// inicioContenido: el estado con el que empieza un contenido, que es también con el que empiezan las celdas de sus patrones
+// (8.7.3.1).
+type inicioContenido struct {
+	gs     Estado
+	una    sync.Once
+	huella string // vacía si es como el de una página
+}
+
+func (i *inicioContenido) resumen() string {
+	if i == nil {
+		return ""
+	}
+	i.una.Do(func() {
+		if h := i.gs.huella(); h != huellaInicial {
+			i.huella = h
+		}
+	})
+	return i.huella
+}
+
+var huellaInicial = func() string {
+	g := estadoInicial(Identidad, nil)
+	return g.huella()
+}()
 
 func (it *Interprete) patron(nombre pdf.Name) *Patron {
 	d := it.doc
@@ -30,7 +56,7 @@ func (it *Interprete) patron(nombre pdf.Name) *Patron {
 	if dic == nil {
 		return nil
 	}
-	p := &Patron{St: st, Dict: dic, M: Identidad, Base: it.base()}
+	p := &Patron{St: st, Dict: dic, M: Identidad, Base: it.base(), inicio: it.inicio}
 	p.Tipo, _ = pdf.Int(d.Resolver(dic["PatternType"]))
 	if v := d.Nums(dic["Matrix"]); len(v) == 6 {
 		p.M = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
@@ -59,6 +85,7 @@ type teselaClave struct {
 	exacta     Matriz     // ver claveExacta
 	color      [3]float32 // lo mismo
 	borde      int8       // no es la celda, sino la tira de uno de sus bordes (ver borderStrip)
+	inicio     string     // ver inicioContenido
 }
 
 type tesela struct {
@@ -240,7 +267,7 @@ func celdasCerca(a, b, origen float64) (float64, float64) {
 // claveTesela da la clave de la celda de p, y su /PaintType.
 func (it *Interprete) claveTesela(p *Patron, col *Color) (teselaClave, int) {
 	D := p.M.Mul(p.Base)
-	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3]), fino: it.gs.Estilo.fino, exacta: it.claveExacta(Matriz{D[0], D[1], D[2], D[3]})}
+	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3]), fino: it.gs.Estilo.fino, exacta: it.claveExacta(Matriz{D[0], D[1], D[2], D[3]}), inicio: p.inicio.resumen()}
 	pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"]))
 	if pt == 2 {
 		k.r, k.g, k.bb = int32(col.r*1e4), int32(col.g*1e4), int32(col.b*1e4)
@@ -275,6 +302,12 @@ func (it *Interprete) teselaPatron(p *Patron, col *Color, bx0, by0, xs, ys, sx, 
 // celda da el intérprete que dibuja en dest, con la matriz ctm, una celda de p.
 func (it *Interprete) celda(p *Patron, col *Color, pt int, dest *Lienzo, ctm Matriz, rec *Recorte) *Interprete {
 	gs := estadoInicial(ctm, rec)
+	if p.inicio != nil {
+		gs = p.inicio.gs
+		gs.CTM, gs.Rec, gs.recPropio, gs.recCortado = ctm, rec, false, false
+		gs.AlfaR, gs.AlfaT, gs.Modo, gs.Mascara = 1, 1, FNormal, nil // la celda es un grupo (11.6.7)
+		gs.Estilo.Guiones = append([]float64(nil), gs.Estilo.Guiones...)
+	}
 	gs.Estilo.fino = it.finoCelda(p, ctm)
 	if pt == 2 {
 		gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}

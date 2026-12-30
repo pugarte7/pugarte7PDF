@@ -181,3 +181,33 @@ func TestCellColourOperators(t *testing.T) {
 		t.Errorf("a Type 3 glyph painted with a coloured cell: %v", got)
 	}
 }
+
+// A cell starts with the state in effect when the content that has the pattern among its resources began (8.7.3.1).
+func TestCellInitialState(t *testing.T) {
+	const cell = "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 %d %d] /XStep %d /YStep %d /Resources << >>"
+	for _, size := range []int{50, 700} { // from a tile and in place
+		dict := fmt.Sprintf(cell, size, size, size, size)
+		content := fmt.Sprintf("0 %d m %d %d l S 0 0 %d %d re f", size*3/4, size, size*3/4, size, size/2)
+		_, at := drawOf(t, 100, "/XObject << /X 5 0 R >> /Pattern << /P 7 0 R >> /ExtGState << /H << /ca .5 /CA .5 >> >>", [2]string{"", fmt.Sprintf(
+			"%d w 0 .6 0 RG 1 .5 0 rg q 0 0 300 1000 re W n /X Do Q 0 0 1 RG 1 0 0 rg q /H gs 300 0 300 1000 re W n /X Do Q q 600 0 400 1000 re W n /Pattern cs /P scn 0 0 1000 1000 re f Q", size)},
+			[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Resources << /Pattern << /P 6 0 R >> >>", "1 w 0 g 0 G /Pattern cs /P scn 0 0 1000 1000 re f"},
+			[2]string{dict, content}, [2]string{dict, content})
+		up := 40 // in the half of the line
+		if size == 700 {
+			up = 560
+		}
+		for _, c := range []struct {
+			name string
+			x, y int
+			want [3]int
+		}{
+			{"line of the first form", 150, up, [3]int{0, 153, 0}}, {"fill of the first form", 150, 10, [3]int{255, 128, 0}},
+			{"line of the second", 450, up, [3]int{127, 127, 255}}, {"fill of the second", 450, 10, [3]int{255, 127, 127}},
+			{"nothing on the page", 750, up, [3]int{255, 255, 255}}, {"fill on the page", 750, 10, [3]int{0, 0, 0}},
+		} {
+			if got := at(c.x, c.y); !pareceA(got, c.want) {
+				t.Errorf("cells of %d, %s: %v, not %v", size, c.name, got, c.want)
+			}
+		}
+	}
+}
