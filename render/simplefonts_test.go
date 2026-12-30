@@ -1,6 +1,11 @@
 package render
 
-import "testing"
+import (
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+)
 
 // A code whose character is not in the embedded font draws its .notdef, whatever the kind of font, and advances as much when there
 // are no /Widths. The nonbreaking space is the space, so it stays blank.
@@ -58,6 +63,68 @@ func TestSoftHyphenAndMacron(t *testing.T) {
 		for i, want := range []string{"low", "low", "high", "low", "high"} {
 			if x := 100*i + 50; (at(x, 910)[0] < 128) != (want == "low") || (at(x, 980)[0] < 128) != (want == "high") {
 				t.Errorf("%s, glyph %d: low %v, high %v, want %s", c.name, i, at(x, 910)[0] < 128, at(x, 980)[0] < 128, want)
+			}
+		}
+	}
+}
+
+// Glyph names lead to a character through the Adobe Glyph List (9.6.6.4); where Unicode has the sign twice, the font may have either.
+func TestAdobeGlyphNames(t *testing.T) {
+	list, err := os.ReadFile("glyphlist.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := []string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(list)), "\n") {
+		name, code, _ := strings.Cut(line, ";")
+		if want, err := strconv.ParseUint(code, 16, 32); err == nil && runaDeNombre(name) != rune(want) {
+			wrong = append(wrong, name)
+		}
+	}
+	if len(wrong) > 0 {
+		t.Errorf("%d names wrong: %.200q", len(wrong), wrong)
+	}
+	for name, r := range map[string]rune{"afii1001": 0, "zzz": 0, "A.sc": 'A', "uni0410": 0x410, "u1D400": 0x1D400, "middot.alt": 0xB7} {
+		if got := runaDeNombre(name); got != r {
+			t.Errorf("%s is %X, want %X", name, got, r)
+		}
+	}
+
+	box := [][4]int{{100, 0, 900, 900}}
+	names := []string{"Delta", "Omega", "mu", "macron", "middot", "afii10017", "uni0394", "increment"}
+	differences := "/Encoding << /Differences [65 /" + strings.Join(names, " /") + "] >>"
+	first := map[int]int{0x2206: 1, 0x2126: 1, 0xB5: 1, 0xAF: 1, 0xB7: 1, 0x410: 1}
+	second := map[int]int{0x394: 1, 0x3A9: 1, 0x3BC: 1, 0x2C9: 1, 0x2219: 1, 0x410: 1}
+	mac := map[int]int{0xC6: 1, 0xBD: 1, 0xB5: 1, 0xF8: 1, 0xE1: 1}
+	type1 := []boxGlyph{{".notdef", nil}}
+	for _, n := range []string{"increment", "Omegagreek", "uni03BC", "overscore", "periodcentered", "uni0410"} {
+		type1 = append(type1, boxGlyph{n, box})
+	}
+	for _, c := range []struct {
+		name string
+		font boxFont
+	}{
+		{"one code", boxFont{"TrueType", "FontFile2", differences, "/Flags 32", boxTrueType(false, []boxCmap{{3, 1, first}}, boxGlyph{}, boxGlyph{"", box})}},
+		{"the other", boxFont{"TrueType", "FontFile2", differences, "/Flags 32", boxTrueType(false, []boxCmap{{3, 1, second}}, boxGlyph{}, boxGlyph{"", box})}},
+		{"Mac", boxFont{"TrueType", "FontFile2", differences, "/Flags 32", boxTrueType(false, []boxCmap{{1, 0, mac}}, boxGlyph{}, boxGlyph{"", box})}},
+		{"Type 1", boxFont{"Type1", "FontFile", differences, "/Flags 32", boxType1(nil, type1...)}},
+	} {
+		d, p := boxDoc(t, "BT /F1 100 Tf 0 900 Td (ABCDEFGH) Tj ET", c.font)
+		at := boxPage(t, d, p)
+		for i, n := range names {
+			if want := c.name != "Mac" || n != "afii10017"; (at(100*i+50, 950)[0] < 128) != want {
+				t.Errorf("%s: %s drawn %v, want %v", c.name, n, !want, want)
+			}
+		}
+	}
+}
+
+// Every code of the two encodings of the PDF has a glyph name.
+func TestEncodingNames(t *testing.T) {
+	for name, table := range map[string][256]uint16{"WinAnsiEncoding": winAnsi, "MacRomanEncoding": macRoman} {
+		for c, r := range table {
+			if n := nombreDeRuna(rune(r)); r != 0 && (n == "" || strings.HasPrefix(n, "uni")) {
+				t.Errorf("%s, code %X: %q", name, c, n)
 			}
 		}
 	}

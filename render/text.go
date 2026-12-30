@@ -529,8 +529,8 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		if f.propia {
 			// Symbol y ZapfDingbats: por nombre si /Differences lo dice; si no, por el código.
 			if dichos[code] && nombres[code] != "" {
-				if g = f.glifoPorNombre(&buf, nombres[code]); g == 0 && r != 0 {
-					g, _ = f.sf.GlyphIndex(&buf, r)
+				if g = f.glifoPorNombre(&buf, nombres[code]); g == 0 {
+					g = f.glifoDeRuna(&buf, r)
 				}
 			}
 			if g == 0 {
@@ -548,10 +548,8 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 				g, _ = f.sf.GlyphIndex(&buf, rune(code))
 			}
 		}
-		for _, x := range [...]rune{r, gemela(r)} {
-			if g == 0 && x != 0 {
-				g, _ = f.sf.GlyphIndex(&buf, x)
-			}
+		if g == 0 {
+			g = f.glifoDeRuna(&buf, r)
 		}
 		if g == 0 && nombres[code] != "" {
 			// Nombre de glifo en la tabla post de la fuente.
@@ -564,8 +562,10 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			}
 		}
 		if g == 0 && f.cmaps != nil {
-			if r != 0 {
-				g = sfnt.GlyphIndex(f.cmaps.runa(r))
+			for _, x := range [...]rune{r, gemela(r)} {
+				if g == 0 && x != 0 {
+					g = sfnt.GlyphIndex(f.cmaps.runa(x))
+				}
 			}
 			if g == 0 && (marcada || r == 0 || f.cmaps.unicode == nil) {
 				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
@@ -637,6 +637,17 @@ func nombresPost(post []byte, glifos int) []string {
 		r = append(r, string(b[1:1+int(b[0])]))
 	}
 	return r
+}
+
+// glifoDeRuna busca un carácter en la fuente, por cualquiera de sus códigos.
+func (f *Tipo) glifoDeRuna(buf *sfnt.Buffer, r rune) (g sfnt.GlyphIndex) {
+	if r != 0 {
+		g, _ = f.sf.GlyphIndex(buf, r)
+	}
+	if x := gemela(r); g == 0 && x != 0 {
+		g, _ = f.sf.GlyphIndex(buf, x)
+	}
+	return g
 }
 
 // glifoPorNombre busca un nombre de glifo en la tabla post de la fuente.
@@ -726,12 +737,6 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 			if r = rune(winAnsi[c]); r == 0 && c > 0o40 && dicha {
 				r = '•' // los códigos sin usar son viñetas (anexo D.2, nota 3)
 			}
-		}
-		switch r { // el espacio duro y el guion blando son los mismos signos (anexo D.2, notas 5 y 6)
-		case 0xA0:
-			r = ' '
-		case 0xAD:
-			r = '-'
 		}
 		if r != 0 {
 			n[c], dichos[c] = nombreDeRuna(r), dicha
@@ -1469,7 +1474,7 @@ var macRoman = func() [256]uint16 {
 	return t
 }()
 
-// Nombres de glifo frecuentes (lista de Adobe, parte latina).
+// Nombres de glifo frecuentes, para no buscarlos en la lista de Adobe, y tres que no están en ella.
 var nombresGlifo = map[string]rune{
 	"space": ' ', "exclam": '!', "quotedbl": '"', "numbersign": '#', "dollar": '$', "percent": '%',
 	"ampersand": '&', "quotesingle": '\'', "parenleft": '(', "parenright": ')', "asterisk": '*', "plus": '+',
@@ -1490,64 +1495,5 @@ var nombresGlifo = map[string]rune{
 	"Odieresis": 0xD6, "acircumflex": 0xE2, "ecircumflex": 0xEA, "ocircumflex": 0xF4, "edieresis": 0xEB,
 	"idieresis": 0xEF, "atilde": 0xE3, "otilde": 0xF5, "aring": 0xE5, "Aring": 0xC5, "ae": 0xE6, "AE": 0xC6,
 	"oslash": 0xF8, "Oslash": 0xD8, "cent": 0xA2, "sterling": 0xA3, "yen": 0xA5, "florin": 0x192,
-}
-
-var runaANombre = func() map[rune]string {
-	m := map[rune]string{}
-	for k, v := range nombresGlifo {
-		m[v] = k
-	}
-	for c := 'A'; c <= 'Z'; c++ {
-		m[c] = string(c)
-	}
-	for c := 'a'; c <= 'z'; c++ {
-		m[c] = string(c)
-	}
-	return m
-}()
-
-// gemela da el otro código de los signos que Unicode tiene dos veces (una fuente puede traer solo uno), o 0.
-func gemela(r rune) rune {
-	for _, p := range [...][2]rune{{' ', 0xA0}, {'-', 0xAD}, {0xAF, 0x2C9}} {
-		switch r {
-		case p[0]:
-			return p[1]
-		case p[1]:
-			return p[0]
-		}
-	}
-	return 0
-}
-
-func nombreDeRuna(r rune) string {
-	if n, ok := runaANombre[r]; ok {
-		return n
-	}
-	return "uni" + strings.ToUpper(strconv.FormatInt(int64(r)+0x10000, 16)[1:])
-}
-
-func runaDeNombre(n string) rune {
-	if n == "" {
-		return 0
-	}
-	if len(n) == 1 {
-		return rune(n[0])
-	}
-	if r, ok := nombresGlifo[n]; ok {
-		return r
-	}
-	if i := strings.IndexByte(n, '.'); i > 0 { // a.sc, one.alt
-		return runaDeNombre(n[:i])
-	}
-	if strings.HasPrefix(n, "uni") && len(n) >= 7 {
-		if v, err := strconv.ParseUint(n[3:7], 16, 32); err == nil {
-			return rune(v)
-		}
-	}
-	if strings.HasPrefix(n, "u") && len(n) >= 5 && len(n) <= 7 {
-		if v, err := strconv.ParseUint(n[1:], 16, 32); err == nil {
-			return rune(v)
-		}
-	}
-	return 0
+	"allah": 0xFDF2, "riyal": 0xFDFC, "per": 0x214C,
 }
