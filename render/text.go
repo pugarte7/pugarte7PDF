@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -83,6 +84,9 @@ type Tipo struct {
 	recT3      pdf.Dict
 	mu         sync.Mutex
 	glifos     map[int]*glifo
+	caches     *Caches      // donde está guardada, si lo está
+	peso       atomic.Int64 // lo que ocupan los contornos hechos
+	sinContar  atomic.Int64 // de ellos, lo que aún no saben las cachés
 	tintaMedia float64
 	tabla      atomic.Pointer[[256][2]float64] // ver tablaSimple
 }
@@ -131,20 +135,44 @@ func (c *Caches) fuente(d *pdf.Doc, o any) *Tipo {
 	if !cachear {
 		return leerFuente(d, d.Dic(o))
 	}
-	return unaVez(c, c.fuentes, k, func() *Tipo { return leerFuente(d, d.Dic(o)) }, func(f *Tipo) { c.marcar(&f.usada) })
+	return unaVez(c, c.fuentes, k, func() *Tipo {
+		f := leerFuente(d, d.Dic(o))
+		f.caches = c
+		return f
+	}, func(f *Tipo) { c.marcar(&f.usada) })
 }
 
 func (f *Tipo) uso() usada { return f.usada }
 
-// octetos: lo que ocupa el programa que trae incrustado.
+// octetos: lo que ocupan el programa que trae incrustado y los contornos que ya se han hecho.
 func (f *Tipo) octetos() int {
+	n := int(f.peso.Load())
 	switch {
 	case f.prog != nil:
-		return f.prog.ocupa
+		n += f.prog.ocupa
 	case f.sf != nil && !f.susti:
-		return f.sf.ocupa
+		n += f.sf.ocupa
 	}
-	return 0
+	return n
+}
+
+// cuenta un contorno que se va a guardar. Un PDF pequeño puede traer miles de letras de decenas de miles de puntos: cuando
+// los de una fuente pasan de su parte se sueltan todos, y se vuelven a hacer los que hagan falta.
+func (f *Tipo) cuenta(tr *Trazado) {
+	n := int64(cap(tr.Ops) + 8*cap(tr.P))
+	if f.peso.Add(n) > int64(maxBytesPagina/8) {
+		f.mu.Lock()
+		clear(f.glifos)
+		for i := range f.rapidos {
+			f.rapidos[i].Store(nil)
+		}
+		f.peso.Store(n)
+		f.mu.Unlock()
+	}
+	if s := f.sinContar.Add(n); s >= 1<<20 && f.caches != nil {
+		f.sinContar.Add(-s)
+		f.caches.crecido(int(s))
+	}
 }
 
 // Fuentes que se adelantan como mucho (ver adelantarFuentes), y octetos comprimidos de la más grande.
@@ -831,9 +859,13 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			g.tr = sf.contorno(gid, ex, 1/upem)
 		}
 	}
-	// Tinta: área del contorno respecto a la caja ancho x 0,7 em.
+	if n := len(g.tr.P); n >= 1<<12 && cap(g.tr.P) > n+n/4 {
+		g.tr.Ops, g.tr.P = slices.Clone(g.tr.Ops), slices.Clone(g.tr.P)
+	}
+	// Tinta: área del contorno respecto a la caja ancho x 0,7 em. Se aplana una copia, que Aplanar se queda con su resultado.
 	area := 0.0
-	for _, p := range g.tr.Aplanar(Identidad, 0.01) {
+	plano := Trazado{Ops: g.tr.Ops, P: g.tr.P}
+	for _, p := range plano.Aplanar(Identidad, 0.01) {
 		n := len(p.P) / 2
 		for k := 0; k < n; k++ {
 			j := (k + 1) % n
@@ -846,6 +878,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 	}
 	g.tinta = min(1, math.Abs(area/2)/(w*0.7))
 	g.caja = g.tr.Caja(Identidad)
+	f.cuenta(g.tr)
 	f.mu.Lock()
 	f.glifos[code] = g
 	f.mu.Unlock()

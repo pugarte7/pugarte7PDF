@@ -12,6 +12,9 @@ func (f *Tipo) contornoT3(code int, b []byte) *Trazado {
 		return g.g.tr
 	}
 	tr := leerContornoT3(b)
+	if tr != nil {
+		f.cuenta(tr)
+	}
 	f.rapidos[code].Store(&glifoRapido{code, &glifo{tr: tr}})
 	return tr
 }

@@ -419,3 +419,43 @@ func TestControlValuesShared(t *testing.T) {
 		}
 	}
 }
+
+// A small file can have many letters of tens of thousands of points: the outlines a font keeps count for the limit of the caches.
+func TestGlyphOutlinesLetGo(t *testing.T) {
+	old := maxBytesPagina
+	defer func() { maxBytesPagina = old }()
+	const n = 64
+	glyphs := [][]byte{bar(0, 0), bar(0, 1000)}
+	for k := range n {
+		parts := make([][]byte, 20)
+		for i := range parts {
+			parts[i] = part(3, 1, 100*(k%10), 0)
+		}
+		glyphs = append(glyphs, composite(parts...))
+	}
+	codes, text := map[int]int{}, strings.Builder{}
+	for k := range n {
+		codes[' '+k] = 2 + k
+		fmt.Fprintf(&text, "BT /F 90 Tf %d %d Td <%02x> Tj ET\n", 100*(k%8), 10+120*(k/8), ' '+k)
+	}
+	program := montarTT(fontOf(glyphs...).with("cmap", cmapOf(subtable{1, 0, format0(codes)})), 0)
+	objs := append([][2]string{{"", text.String()}}, fontObjects(5, 4, "", program)...)
+	draw := func(limit int) ([]byte, int) {
+		maxBytesPagina = limit
+		d, p := docOf(t, "/Font << /F 5 0 R >>", objs...)
+		c := NuevasCaches()
+		before := liveHeap()
+		b := DibujarPagina(d, p, 200, 200, c)
+		kept := liveHeap() - before
+		runtime.KeepAlive(c)
+		return b, kept
+	}
+	want, all := draw(1 << 30)
+	got, kept := draw(4 << 20)
+	if all < 16<<20 || kept > 6<<20 {
+		t.Errorf("a font keeps %d KB of outlines without a limit and %d KB with one of 4 MB", all>>10, kept>>10)
+	}
+	if !bytes.Equal(want, got) {
+		t.Error("the page changes when outlines are let go")
+	}
+}
