@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -45,8 +44,9 @@ type Doc struct {
 	mapeo     bool
 	enCurso   sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
 	cif       *cifrado       // nil si no está cifrado
-	buscados  atomic.Int32   // ver buscarObj
-	mirados   atomic.Int64   // octetos leídos por leerDirecto (ver topeMirados)
+	scanOnce  sync.Once
+	scan      *scan        // ver scanned
+	mirados   atomic.Int64 // octetos leídos por leerDirecto (ver topeMirados)
 
 	// PasosFuentes: los que llevan dados los programas de sus fuentes TrueType. Los cuenta quien los ejecuta.
 	PasosFuentes atomic.Int64
@@ -375,76 +375,23 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 	return s.Dict, nil
 }
 
-// reconstruir busca "n g obj" en todo el fichero cuando la xref está rota.
+// reconstruir hace la tabla con lo que hay en el fichero cuando la suya está rota.
 func (d *Doc) reconstruir() error {
-	b := d.Datos
-	d.xref = nil
+	s := d.scanned()
+	d.xref = slices.Clone(s.objs)
 	d.Trailer = nil
 	var tr Dict
-	for i := 0; i < len(b); {
-		k := bytes.Index(b[i:], []byte("obj"))
-		if k < 0 {
-			break
-		}
-		k += i
-		i = k + 3
-		// Retrocede: blancos, generación, blancos, número.
-		j := k - 1
-		for j >= 0 && esBlanco[b[j]] {
-			j--
-		}
-		fg := j + 1
-		for j >= 0 && b[j] >= '0' && b[j] <= '9' {
-			j--
-		}
-		if j+1 == fg {
-			continue
-		}
-		fn := j
-		for j >= 0 && esBlanco[b[j]] {
-			j--
-		}
-		if j == fn {
-			continue
-		}
-		fin := j + 1
-		for j >= 0 && b[j] >= '0' && b[j] <= '9' {
-			j--
-		}
-		if j+1 == fin {
-			continue
-		}
-		num := 0
-		for _, c := range b[j+1 : fin] {
-			num = num*10 + int(c-'0')
-			if num > 1<<28 {
-				break
-			}
-		}
-		if num <= 0 || num > 1<<28 {
-			continue
-		}
-		if num >= len(d.xref) {
-			nx := make([]entrada, num*2+16)
-			copy(nx, d.xref)
-			d.xref = nx
-		}
-		d.xref[num] = entrada{off: int64(j + 1), tipo: 1}
-	}
 	// Vale el último trailer con catálogo. Cada uno se lee como mucho hasta el siguiente: si no, miles de ellos sin
 	// cerrar se leerían enteros hasta el final del fichero.
-	for fin := len(b); tr == nil; {
-		k := bytes.LastIndex(b[:fin], []byte("trailer"))
-		if k < 0 {
-			break
-		}
-		p := &parser{b: b[:fin], i: k + 7}
+	fin := len(d.Datos)
+	for k := len(s.trailers) - 1; k >= 0 && tr == nil; k-- {
+		p := &parser{b: d.Datos[:fin], i: s.trailers[k]}
 		if o, err := p.objeto(0); err == nil {
 			if t, ok := o.(Dict); ok && t["Root"] != nil {
 				tr = t
 			}
 		}
-		fin = k
+		fin = s.trailers[k]
 	}
 	tr = d.recuperarComprimidos(tr)
 	if tr == nil {
@@ -475,16 +422,11 @@ func (d *Doc) recuperarComprimidos(tr Dict) Dict {
 	var posTr int64 = -1
 	conTrailer := tr != nil
 	for n, e := range d.xref {
-		if e.tipo != 1 {
-			continue
-		}
-		cab := d.Datos[e.off:min(e.off+2048, int64(len(d.Datos)))]
-		if k := bytes.Index(cab, []byte("stream")); k >= 0 {
-			cab = cab[:k]
-		}
-		if bytes.Contains(cab, []byte("ObjStm")) {
+		switch {
+		case e.tipo != 1:
+		case e.idx == scanObjStm:
 			stms = append(stms, n)
-		} else if !conTrailer && e.off > posTr && bytes.Contains(cab, []byte("XRef")) {
+		case e.idx == scanXRef && !conTrailer && e.off > posTr:
 			if s, ok := d.Obj(n).(*Stream); ok && s.Dict["Root"] != nil {
 				tr, posTr = s.Dict, e.off
 			}
@@ -577,68 +519,52 @@ func (d *Doc) Obj(n int) any {
 	return o
 }
 
-// cabeceraObj lee "n g obj" en i: la generación y dónde empieza el objeto.
-func (d *Doc) cabeceraObj(i int) (gen any, j int, ok bool) {
+// cabeceraObj lee "n g obj" en i: los dos números y dónde empieza el objeto.
+func (d *Doc) cabeceraObj(i int) (num, gen, j int, ok bool) {
 	b := d.Datos
 	if i < 0 || i >= len(b) {
-		return nil, 0, false
+		return 0, 0, 0, false
 	}
-	if _, j, ok = LeerNumero(b, SaltarBlancos(b, i)); !ok {
-		return nil, 0, false
+	if num, j, ok = leerEntero(b, SaltarBlancos(b, i)); !ok {
+		return 0, 0, 0, false
 	}
-	if gen, j, ok = LeerNumero(b, SaltarBlancos(b, j)); !ok {
-		return nil, 0, false
+	if gen, j, ok = leerEntero(b, SaltarBlancos(b, j)); !ok {
+		return 0, 0, 0, false
 	}
 	j = SaltarBlancos(b, j)
-	return gen, j, bytes.HasPrefix(b[j:], []byte("obj"))
+	return num, gen, j + 3, bytes.HasPrefix(b[j:], []byte("obj"))
 }
 
-// maxBuscados: objetos que se buscan por el fichero como mucho; cada búsqueda lo recorre entero.
-const maxBuscados = 64
-
-// buscarObj busca el objeto n por el fichero (el último, que es el vigente) cuando la xref señala mal. -1 si no está.
-func (d *Doc) buscarObj(n int) int {
-	if d.buscados.Add(1) > maxBuscados {
-		return -1
+// lugar dice qué generación es la del objeto n, que está tal cual en el fichero (tipo 1), y dónde empieza. Si no está
+// donde dice la tabla, vale el último que haya en el fichero.
+func (d *Doc) lugar(n int) (gen, i int, ok bool) {
+	if _, gen, i, ok = d.cabeceraObj(int(d.xref[n].off)); ok {
+		return gen, i, true
 	}
-	b := d.Datos
-	num := []byte(strconv.Itoa(n))
-	for fin := len(b); fin > 0; {
-		i := bytes.LastIndex(b[:fin], num)
-		if i < 0 {
-			return -1
-		}
-		fin = i
-		k := i + len(num)
-		if i > 0 && EsRegular(b[i-1]) || k >= len(b) || !esBlanco[b[k]] {
-			continue
-		}
-		if _, _, ok := d.cabeceraObj(i); ok {
-			return i
-		}
+	s := d.scanned()
+	if n >= len(s.objs) || s.objs[n].tipo == 0 {
+		return 0, 0, false
 	}
-	return -1
+	_, gen, i, ok = d.cabeceraObj(int(s.objs[n].off))
+	return gen, i, ok
 }
 
 // leerDirecto lee el objeto n, que está tal cual en el fichero (tipo 1). Con sinStms no carga ningún object
 // stream (ver parser.sinStms).
 func (d *Doc) leerDirecto(n int, sinStms bool) any {
-	e := d.xref[n]
-	b := d.Datos
-	gen, j, ok := d.cabeceraObj(int(e.off))
+	gen, i, ok := d.lugar(n)
 	if !ok {
-		if gen, j, ok = d.cabeceraObj(d.buscarObj(n)); !ok {
-			return nil
-		}
+		return nil
 	}
+	b := d.Datos
 	// Un objeto sin cerrar se lee hasta el final del fichero; con miles de ellos no se acabaría nunca.
 	tope := d.mirados.Load() > 3*int64(len(b))+topeMirados
 	if tope {
-		b = b[:min(len(b), j+largoTrasTope)]
+		b = b[:min(len(b), i+largoTrasTope)]
 	}
-	p := &parser{b: b, i: j + 3, doc: d, sinStms: sinStms}
+	p := &parser{b: b, i: i, doc: d, sinStms: sinStms}
 	o, err := p.objeto(0)
-	d.mirados.Add(int64(p.i - j - p.saltado))
+	d.mirados.Add(int64(p.i - i - p.saltado))
 	if err != nil || tope && p.i >= len(b) && len(b) < len(d.Datos) {
 		return nil
 	}
@@ -646,8 +572,7 @@ func (d *Doc) leerDirecto(n int, sinStms bool) any {
 		s.Ref = Ref{n, 0}
 	}
 	if d.cif != nil && n != d.cif.num {
-		g, _ := Int(gen)
-		o = d.cif.objeto(o, n, g)
+		o = d.cif.objeto(o, n, gen)
 	}
 	return o
 }

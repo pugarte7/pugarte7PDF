@@ -14,24 +14,8 @@ func (d *Doc) bytesObj(n int) ([]byte, int, bool) {
 	e := d.xref[n]
 	switch e.tipo {
 	case 1:
-		b := d.Datos
-		i := int(e.off)
-		if i < 0 || i >= len(b) {
-			return nil, 0, false
-		}
-		_, j, ok := LeerNumero(b, SaltarBlancos(b, i))
-		if !ok {
-			return nil, 0, false
-		}
-		_, j, ok = LeerNumero(b, SaltarBlancos(b, j))
-		if !ok {
-			return nil, 0, false
-		}
-		j = SaltarBlancos(b, j)
-		if j+3 > len(b) || string(b[j:j+3]) != "obj" {
-			return nil, 0, false
-		}
-		return b, j + 3, true
+		_, i, ok := d.lugar(n)
+		return d.Datos, i, ok
 	case 4:
 		return d.stmDir[e.off].datos, int(e.idx), true
 	case 2:
