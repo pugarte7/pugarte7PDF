@@ -14,8 +14,8 @@ import (
 	"syscall"
 )
 
-// Entrada de la tabla xref. tipo 1: off es la posición en el fichero; tipo 2: off es el número del object
-// stream e idx el índice dentro de él.
+// Entrada de la tabla xref. tipo 1: off es la posición en el fichero e idx la generación; tipo 2: off es el número del
+// object stream e idx el índice dentro de él.
 type entrada struct {
 	off  int64
 	idx  int32
@@ -47,6 +47,7 @@ type Doc struct {
 	enCurso   sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
 	cif       *cifrado       // nil si no está cifrado
 	filas     int            // entradas leídas de los streams de la tabla (ver maxFilas)
+	reusados  bool           // la tabla tiene objetos en uso con generación (ver anticuada)
 	sinTabla  bool           // una de sus secciones no se pudo leer (ver completar)
 	sinOculta bool           // y es la de un /XRefStm
 	scanOnce  sync.Once
@@ -161,6 +162,12 @@ func (d *Doc) ponerEntrada(num int, e entrada) {
 	if d.xref[num].tipo == 0 {
 		d.xref[num] = e
 	}
+}
+
+// enUso apunta en la tabla dónde está el objeto num, y su generación.
+func (d *Doc) enUso(num int, off, gen int64) {
+	d.xref[num] = entrada{off: off, idx: int32(max(0, min(gen, 1<<16))), tipo: 1}
+	d.reusados = d.reusados || gen > 0
 }
 
 func (d *Doc) leerXref() (err error) {
@@ -328,8 +335,7 @@ func (d *Doc) xrefClasica(i int) (Dict, error) {
 			if !ok {
 				return nil, errors.New("entrada xref inválida")
 			}
-			j = SaltarBlancos(b, j)
-			_, j, _ = LeerNumero(b, j)
+			g, j, _ := LeerNumero(b, SaltarBlancos(b, j))
 			j = SaltarBlancos(b, j)
 			if j >= len(b) {
 				return nil, errors.New("xref truncada")
@@ -345,7 +351,8 @@ func (d *Doc) xrefClasica(i int) (Dict, error) {
 				continue
 			}
 			if tipo == 'n' && num < len(d.xref) && d.xref[num].tipo == 0 {
-				d.xref[num] = entrada{off: int64(ofs), tipo: 1}
+				gen, _ := Int(g)
+				d.enUso(num, int64(ofs), int64(gen))
 			} else if tipo == 'f' && num < len(d.xref) && d.xref[num].tipo == 0 {
 				d.xref[num].tipo = 3 // libre: bloquea entradas más antiguas
 			}
@@ -451,7 +458,7 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 			}
 			switch tipo {
 			case 1:
-				d.xref[num] = entrada{off: f1, tipo: 1}
+				d.enUso(num, f1, f2)
 			case 2:
 				d.xref[num] = entrada{off: f1, idx: int32(f2), tipo: 2}
 			default: // libre, o de los que aún no existen, que son null (7.5.8.3)
@@ -1026,9 +1033,22 @@ func (d *Doc) Resolver(o any) any {
 		if !ok {
 			return o
 		}
+		if d.reusados && d.anticuada(r) {
+			return nil
+		}
 		o = d.Obj(r.N)
 	}
 	return nil
+}
+
+// anticuada dice si r es de un objeto que se borró: su número lo tiene otro, de una generación posterior (7.3.10). Lo han
+// de decir la tabla y el propio objeto, que hay ficheros descuidados.
+func (d *Doc) anticuada(r Ref) bool {
+	if r.N <= 0 || r.N >= len(d.xref) || d.xref[r.N].tipo != 1 || int(d.xref[r.N].idx) <= r.G {
+		return false
+	}
+	num, gen, _, ok := d.cabeceraObj(int(d.xref[r.N].off))
+	return ok && num == r.N && gen == int(d.xref[r.N].idx)
 }
 
 // Atajos para leer valores ya resueltos.

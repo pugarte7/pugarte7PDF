@@ -209,11 +209,14 @@ func (d *Doc) buscarPagina(k int, contar bool) (p *Pagina, quedan int, saltos bo
 		}
 		kid := a.kids[0]
 		a.kids = a.kids[1:]
+		ref, _ := kid.(Ref)
 		nodo := d.Dic(kid)
+		if nodo == nil {
+			nodo = d.Dic(d.Obj(ref.N)) // una página, aunque se pida con otra generación
+		}
 		if nodo == nil {
 			continue
 		}
-		ref, _ := kid.(Ref)
 		h := a.h
 		kids, tipo := d.Arr(nodo["Kids"]), d.Nombre(nodo["Type"])
 		// Con /Type y /Kids que no casan, es una página si tiene contenido.

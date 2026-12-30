@@ -13,9 +13,9 @@ type scan struct {
 	most     int64     // how many may be lost before looking less far
 }
 
-// What a stream says it is, in the idx of its entry.
+// What a stream says it is, in the idx of its entry. Not a generation, which these entries do not have.
 const (
-	scanObjStm = 1 + iota
+	scanObjStm = -1 - iota
 	scanXRef
 )
 

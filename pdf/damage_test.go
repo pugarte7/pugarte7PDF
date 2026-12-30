@@ -287,3 +287,50 @@ func TestTooManyFilters(t *testing.T) {
 		t.Errorf("500 filters: %d bytes, %d MB", len(data), used)
 	}
 }
+
+// An object that was deleted, and its number used again with the next generation, is not the one of the old references.
+func TestStaleGeneration(t *testing.T) {
+	file := func(entry, header, ref int, stream bool) []byte {
+		f := newFile().page(200, fmt.Sprintf("/Contents 5 %d R", ref))
+		old := f.obj(5, streamOf("", "old")).table("", 1, 2, 3, 5)
+		f.at[5] = f.Len()
+		fmt.Fprintf(f, "5 %d obj\n%s\nendobj\n", header, streamOf("", "new"))
+		if stream {
+			e := f.entry(5)
+			e[2] = entry
+			return f.end(f.xrefStream(6, fmt.Sprintf("/Size 7 /Prev %d /Index [5 1]", old), e))
+		}
+		x := f.Len()
+		fmt.Fprintf(f, "xref\n5 1\n%010d %05d n \ntrailer << /Size 6 /Root 1 0 R /Prev %d >>\n", f.at[5], entry, old)
+		return f.end(x)
+	}
+	for _, c := range []struct {
+		entry, header, ref int
+		want               string
+	}{
+		{0, 0, 0, "new"}, {1, 1, 1, "new"}, {1, 1, 0, ""}, {7, 7, 3, ""},
+		// Careless files, in which the numbers do not agree.
+		{1, 0, 0, "new"}, {0, 1, 0, "new"}, {0, 0, 1, "new"}, {65535, 0, 0, "new"},
+	} {
+		for _, stream := range []bool{false, true} {
+			if got := contentOf(t, file(c.entry, c.header, c.ref, stream)); got != c.want {
+				t.Errorf("%d in the table, %d in the object, %d in the reference: %q, want %q", c.entry, c.header, c.ref, got, c.want)
+			}
+		}
+	}
+	// A page tree has to lead to pages: whatever the generation, there is one.
+	f := newFile().page(200, "")
+	old, at := f.table("", 1, 2, 3), f.Len()
+	f.WriteString("3 1 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 150 50] >>\nendobj\n")
+	x := f.Len()
+	fmt.Fprintf(f, "xref\n3 1\n%010d 00001 n \ntrailer << /Size 4 /Root 1 0 R /Prev %d >>\n", at, old)
+	d, err := AbrirDatos(f.end(x))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast, _ := d.paginaRapida(1)
+	slow, _, _ := d.buscarPagina(0, true)
+	if fast == nil || slow == nil || fast.MediaBox[2] != 150 || slow.MediaBox[2] != 150 {
+		t.Errorf("a page of another generation: %v %v", fast, slow)
+	}
+}
