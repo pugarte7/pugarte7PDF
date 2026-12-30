@@ -121,11 +121,8 @@ func leerType1(b []byte) (*programaFuente, error) {
 		return nil, errT1
 	}
 	claro := b[:k]
-	j := k + 5
-	for j < len(b) && blancoT1(b[j]) {
-		j++
-	}
-	cif := b[j:]
+	// Lo cifrado no empieza por un espacio, un tabulador ni un fin de línea; por un 0 o un salto de página, sí puede.
+	cif := bytes.TrimLeft(b[k+5:], " \t\r\n")
 	if len(cif) >= 4 && esHex(cif[0]) && esHex(cif[1]) && esHex(cif[2]) && esHex(cif[3]) {
 		h := make([]byte, 0, len(cif)/2)
 		alto, hay := byte(0), false

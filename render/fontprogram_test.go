@@ -84,7 +84,7 @@ type type1Font struct {
 	clear    string // what comes before /Encoding
 	encoding string // the entry, up to its def; StandardEncoding if empty
 	subrs    []string
-	put      string   // what the font calls its noaccess put; NP if empty
+	put, nd  string   // what the font calls its noaccess put and its noaccess def; NP and ND if empty
 	salt     string   // the four bytes before the encrypted part
 	glyphs   []string // name and charstring of each one
 }
@@ -104,10 +104,10 @@ func (f type1Font) bytes() []byte {
 		}
 		return s
 	}
-	put := or(f.put, "NP")
+	put, nd := or(f.put, "NP"), or(f.nd, "ND")
 	var p strings.Builder
-	fmt.Fprintf(&p, "%sdup /Private 8 dict dup begin\n/RD {string currentfile exch readstring pop} executeonly def\n/ND {noaccess def} executeonly def\n"+
-		"/%s {noaccess put} executeonly def\n/lenIV 4 def\n", or(f.salt, "\x80\x00\x00\x00"), put)
+	fmt.Fprintf(&p, "%sdup /Private 8 dict dup begin\n/RD {string currentfile exch readstring pop} executeonly def\n/%s {noaccess def} executeonly def\n"+
+		"/%s {noaccess put} executeonly def\n/lenIV 4 def\n", or(f.salt, "\x80\x00\x00\x00"), nd, put)
 	entry := func(s string) string {
 		b := cipher("\x00\x00\x00\x00"+string(psCharstring(type1Ops, s)), 4330)
 		return fmt.Sprintf("%d RD %s", len(b), b)
@@ -117,11 +117,11 @@ func (f type1Font) bytes() []byte {
 		for i, s := range f.subrs {
 			fmt.Fprintf(&p, "dup %d %s %s\n", i, entry(s), put)
 		}
-		p.WriteString("ND\n")
+		p.WriteString(nd + "\n")
 	}
 	fmt.Fprintf(&p, "2 index /CharStrings %d dict dup begin\n", len(f.glyphs)/2)
 	for i := 0; i < len(f.glyphs); i += 2 {
-		fmt.Fprintf(&p, "/%s %s ND\n", f.glyphs[i], entry(f.glyphs[i+1]))
+		fmt.Fprintf(&p, "/%s %s %s\n", f.glyphs[i], entry(f.glyphs[i+1]), nd)
 	}
 	p.WriteString("end\nend\nreadonly put\nnoaccess put\ndup /FontName get exch definefont pop\nmark currentfile closefile\n")
 	return []byte("%!PS-AdobeFont-1.0: Test 001.000\n" + f.clear + "11 dict begin\n/FontName /Test def\n/FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding " +
@@ -557,5 +557,23 @@ func TestCFFBounded(t *testing.T) {
 	}
 	if n := len(dicCFF(append(bytes.Repeat([]byte{139}, 1000), 5))[5]); n > 100 {
 		t.Errorf("%d operands", n)
+	}
+}
+
+// What is encrypted starts after the eexec that is a word of the program, and its first byte can be any but a space, a tab or an end of line.
+func TestType1Eexec(t *testing.T) {
+	for what, f := range map[string]type1Font{
+		"first byte 00": {salt: "\xd9\x00\x00\x00"},
+		"first byte 0C": {salt: "\xd5\x00\x00\x00"},
+	} {
+		f.glyphs = []string{".notdef", "0 0 hsbw endchar", "A", "0 700 hsbw " + bar(100)}
+		p, err := leerType1(f.bytes())
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+			continue
+		}
+		if tr, _ := p.contorno(p.glifoNombre("A")); barLength(tr) != 100 {
+			t.Errorf("%s: %s", what, psPoints(tr))
+		}
 	}
 }
