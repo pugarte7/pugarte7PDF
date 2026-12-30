@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"gopdf/pdf"
 )
@@ -64,8 +65,9 @@ func (h *Interprete) recortarCaja(caja []float64) {
 
 // activo: un contenido (formulario, patrón, glifo o máscara) que se está ejecutando, y el que lo ha llamado.
 type activo struct {
-	s     *pdf.Stream
-	padre *activo
+	s        *pdf.Stream
+	padre    *activo
+	repetido bool // está dentro de otro y no es la primera vez
 }
 
 // entrar anota que se va a ejecutar s. Devuelve false, y no hay que ejecutarlo, si ya se está ejecutando (se contiene
@@ -79,39 +81,37 @@ func (it *Interprete) entrar(s *pdf.Stream) bool {
 			return false
 		}
 	}
-	if it.prof > 0 && !it.gastarFlujo(s) {
-		return false
+	a := &activo{s: s, padre: it.activos}
+	if it.prof > 0 && it.trabajo != nil {
+		_, a.repetido = it.trabajo.vistos.LoadOrStore(s, struct{}{})
+		if a.repetido && !it.gastar(64+int64(len(s.Raw))) {
+			return false
+		}
 	}
-	it.activos = &activo{s, it.activos}
+	it.activos = a
 	return true
 }
 
-// maxTrabajo: octetos de contenidos anidados (más los píxeles de sus grupos) que se ejecutan en una página como mucho.
-// Las normales no llegan a uno de cada cien; si cada nivel llama ocho veces al siguiente no se acabaría nunca, aunque
-// ninguno se contenga a sí mismo.
+// maxTrabajo y plazoTrabajo: lo que se repite dentro de otros contenidos (octetos, y píxeles de los grupos) deja de ejecutarse
+// cuando en una página pasa de maxTrabajo y hace ya plazoTrabajo que empezó. Si cada nivel llama ocho veces al siguiente no se
+// acabaría nunca, aunque ninguno se contenga a sí mismo. La primera vez de cada uno no cuenta: todas juntas no pasan de lo que
+// mide el archivo. Y lo que da tiempo a dibujar se dibuja, por mucho que se repita.
 const maxTrabajo = 1 << 26
 
-// trabajoPagina: lo gastado en una página, y los contenidos que ya se han ejecutado alguna vez.
+var plazoTrabajo = 10 * time.Second
+
+// trabajoPagina: lo gastado en una página (o en una banda), y los contenidos que ya se han ejecutado dentro de otros.
 type trabajoPagina struct {
 	gastado atomic.Int64
 	vistos  sync.Map
 }
 
-// gastar apunta n de trabajo en contenidos anidados. Devuelve false si ya se ha gastado todo.
-func (it *Interprete) gastar(n int64) bool {
-	return it.trabajo == nil || it.trabajo.gastado.Add(n) <= maxTrabajo
-}
+// repite dice si lo que se está ejecutando es una repetición (ver activo).
+func (it *Interprete) repite() bool { return it.activos != nil && it.activos.repetido }
 
-// gastarFlujo apunta lo que cuesta ejecutar s. La primera vez no cuenta: todas juntas no pasan de lo que mide el archivo,
-// y un dibujo enorme puede venir en un formulario dentro de otro.
-func (it *Interprete) gastarFlujo(s *pdf.Stream) bool {
-	n := int64(64)
-	if it.trabajo != nil {
-		if _, ya := it.trabajo.vistos.LoadOrStore(s, struct{}{}); ya {
-			n += int64(len(s.Raw))
-		}
-	}
-	return it.gastar(n)
+// gastar apunta n de trabajo repetido. Devuelve false si ya no se puede repetir más.
+func (it *Interprete) gastar(n int64) bool {
+	return it.trabajo == nil || it.trabajo.gastado.Add(n) <= maxTrabajo || time.Since(it.c.inicio) < plazoTrabajo
 }
 
 func (it *Interprete) salir() { it.activos = it.activos.padre }
@@ -186,7 +186,7 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	if it.gs.AlfaR <= 0 && !it.dest.ko {
 		return
 	}
-	if it.prof > 0 && !it.gastar(int64(min(lim.W()*lim.H(), 1<<20)/16)) {
+	if it.repite() && !it.gastar(int64(min(lim.W()*lim.H(), 1<<20)/16)) {
 		return
 	}
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo

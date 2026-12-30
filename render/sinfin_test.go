@@ -17,6 +17,8 @@ import (
 // Cosas que se contienen a sí mismas varias veces, o que repiten ocho veces la siguiente en cada nivel, y objetos sin
 // cerrar por miles: todo tiene que acabar enseguida.
 func TestSinFin(t *testing.T) {
+	defer func(v time.Duration) { plazoTrabajo = v }(plazoTrabajo)
+	plazoTrabajo = 200 * time.Millisecond
 	ocho := func(n int) string { return strings.Repeat(fmt.Sprintf("%d 0 R ", n), 8) }
 	form := func(res, c string) string {
 		return fmt.Sprintf("<< /Type /XObject /Subtype /Form /Group << /S /Transparency /CS /DeviceGray >> /BBox [0 0 500 500] /Resources << %s >> /Length %d >>\nstream\n%s\nendstream", res, len(c), c)
@@ -66,6 +68,7 @@ func TestSinFin(t *testing.T) {
 			t.Fatal(err)
 		}
 		hecho := make(chan bool)
+		t0 := time.Now()
 		go func() {
 			defer close(hecho)
 			d, err := pdf.Abrir(f)
@@ -78,6 +81,7 @@ func TestSinFin(t *testing.T) {
 		}()
 		select {
 		case <-hecho:
+			t.Logf("%s: %v", c.nombre, time.Since(t0))
 		case <-time.After(30 * time.Second):
 			t.Fatalf("%s: no acaba", c.nombre)
 		}

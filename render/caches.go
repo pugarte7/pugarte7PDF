@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"gopdf/pdf"
 )
@@ -34,9 +35,10 @@ type Caches struct {
 
 	estadoCapas *estadoCapas
 
-	pag    uint32 // páginas empezadas (ver nuevaPagina)
-	vez    uint32 // usos de las entradas (ver marcar)
-	nuevos int    // octetos guardados desde que se miró si sobraban (ver guardado)
+	pag    uint32    // páginas empezadas (ver nuevaPagina)
+	inicio time.Time // de la última (ver gastar)
+	vez    uint32    // usos de las entradas (ver marcar)
+	nuevos int       // octetos guardados desde que se miró si sobraban (ver guardado)
 }
 
 // usada: la última página que usó una entrada, y en qué orden (con Caches.mu cogido).
@@ -192,6 +194,7 @@ func (c *Caches) guardado(v any) {
 func (c *Caches) nuevaPagina() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.inicio = time.Now()
 	peso := map[uint32]int{}
 	total := 0
 	c.cadaEntrada(func(v guardable, _ func()) {
