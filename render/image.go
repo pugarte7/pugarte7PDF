@@ -495,8 +495,8 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		}
 		_, prm := d.UltimoFiltro(s)
-		if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok && ct == 0 {
-			foto.sinTransformar()
+		if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok {
+			foto.colorTransform(ct != 0)
 		}
 		w, h, bpc, g = foto.w, foto.h, 8, foto.g
 		porFilas = &filasImagen{n: foto.nc, nueva: func() func(int, []byte) { return foto.lector().fila }}

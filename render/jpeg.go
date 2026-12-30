@@ -1226,20 +1226,19 @@ func (l *lectorJPEG) imagen() *imagenJPEG {
 			m.gris = bytes.Repeat([]byte{128}, max(len(m.gris), 8*c.bw))
 		}
 	}
-	switch m.nc {
-	case 3:
-		c := l.comp
-		m.ycc = l.jfif || !(l.adobe && l.transf == 0 || c[0].id == 'R' && c[1].id == 'G' && c[2].id == 'B')
-	case 4:
-		m.ycc = l.adobe && l.transf != 0 // sin marca, tintas
+	switch c := l.comp; {
+	case l.adobe:
+		m.ycc = m.nc >= 3 && l.transf != 0
+	case m.nc == 3:
+		m.ycc = l.jfif || c[0].id != 'R' || c[1].id != 'G' || c[2].id != 'B'
 	}
 	return m
 }
 
-// sinTransformar: el PDF dice con /ColorTransform 0 que los tres colores ya son RGB. La marca de Adobe manda más (7.4.8).
-func (m *imagenJPEG) sinTransformar() {
-	if m.nc == 3 && !m.adobe {
-		m.ycc = false
+// colorTransform: el PDF dice con /ColorTransform si los tres primeros componentes son YCbCr. La marca de Adobe manda más (tabla 13).
+func (m *imagenJPEG) colorTransform(si bool) {
+	if m.nc >= 3 && !m.adobe {
+		m.ycc = si
 	}
 }
 
