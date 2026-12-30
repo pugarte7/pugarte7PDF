@@ -41,3 +41,17 @@ func TestRadialTangentCircles(t *testing.T) {
 		}
 	}
 }
+
+// Two points are not circles: nothing is painted (table 81).
+func TestRadialBetweenPoints(t *testing.T) {
+	for _, r := range []struct {
+		coords string
+		want   [3]int
+	}{{"[20 80 0 80 20 0]", [3]int{255, 255, 255}}, {"[20 80 0 80 20 9]", [3]int{255, 0, 0}}, {"[20 80 9 80 20 0]", [3]int{255, 0, 0}}} {
+		// The centres are on corners of pixels: the line between them goes through the middle of (50, 49).
+		if p := puntoDe(t, 50, 49, "/Shading << /S << /ShadingType 3 /ColorSpace /DeviceRGB /Coords "+r.coords+" /Extend [true true] /Function << "+
+			"/FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [1 0 0] >> >> >>", "/S sh"); !pareceA(p, r.want) {
+			t.Errorf("%s: %v instead of %v", r.coords, p, r.want)
+		}
+	}
+}

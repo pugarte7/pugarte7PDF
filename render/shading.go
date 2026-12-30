@@ -200,8 +200,8 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 				return nil
 			}
 			copy(f.c[:], coords)
-			if f.c[0] == f.c[3] && f.c[1] == f.c[4] && f.c[2] == f.c[5] {
-				return nil // ni con los dos círculos iguales (8.7.4.5.4)
+			if f.c[2] == f.c[5] && (f.c[2] == 0 || f.c[0] == f.c[3] && f.c[1] == f.c[4]) {
+				return nil // ni con los dos círculos iguales, o entre dos puntos (8.7.4.5.4)
 			}
 		}
 		f.lut = it.c.degradado(sh.F, sh.Esp, f.t0, f.t1)
