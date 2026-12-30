@@ -1094,7 +1094,7 @@ func (it *Interprete) mostrar(s []byte) {
 		ts.Fuente = f
 	}
 	tam := ts.Tam
-	if f.tipo != 3 && ts.Tr < 4 && it.mostrarDiminuto(f, s) {
+	if f.tipo != 3 && (ts.Tr == 0 || ts.Tr == 3) && it.mostrarDiminuto(f, s) {
 		return
 	}
 	// Códigos.

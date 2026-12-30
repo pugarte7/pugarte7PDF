@@ -41,3 +41,17 @@ func TestTinyTextKeepsGaps(t *testing.T) {
 		}
 	}
 }
+
+// Render modes 1 and 2 paint with the stroking colour, at any size.
+func TestTinyTextIsStroked(t *testing.T) {
+	text := strings.Repeat("A", 20)
+	hex := strings.Repeat("0001", 20)
+	d, p := boxDoc(t, "1 0 0 RG 5 w BT 0 0 1 rg 1 Tr /F1 10 Tf 100 900 Td ("+text+") Tj /F2 10 Tf 0 -100 Td <"+hex+"> Tj"+
+		" 1 g 2 Tr /F1 10 Tf 0 -100 Td ("+text+") Tj /F2 10 Tf 0 -100 Td <"+hex+"> Tj ET", tinyFonts()...)
+	at := boxPage(t, d, p)
+	for i, name := range []string{"stroked", "stroked, composite", "filled and stroked", "filled and stroked, composite"} {
+		if c := at(205, 905-100*i); c[0] < 250 || c[1] > 128 || c[2] > 128 {
+			t.Errorf("%s: %v, want red", name, c)
+		}
+	}
+}
