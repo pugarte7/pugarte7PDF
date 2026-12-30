@@ -23,10 +23,7 @@ const maxPesosMascara = 1 << 28
 // contar con ella.
 func (it *Interprete) leerPesos(dic, recursos pdf.Dict) *pesosMascara {
 	d := it.doc
-	s, explicita := d.Str(dic["SMask"]), false
-	if s == nil {
-		s, explicita = d.Str(dic["Mask"]), true
-	}
+	s, explicita := mascaraImagen(d, dic)
 	if s == nil {
 		return nil
 	}

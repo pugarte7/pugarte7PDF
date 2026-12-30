@@ -53,6 +53,26 @@ func TestReducedImageMaskDecode(t *testing.T) {
 	}
 }
 
+// A /Mask that is not an image mask is no stencil: it weighs like a soft mask.
+func TestMaskThatIsNoStencil(t *testing.T) {
+	red, white := [3]int{220, 30, 30}, [3]int{255, 255, 255}
+	for _, c := range []struct {
+		dict string
+		bits int
+		want [2][3]int
+	}{
+		{"/ImageMask true", 1, [2][3]int{red, white}},
+		{"/ColorSpace /DeviceGray /BitsPerComponent 1", 1, [2][3]int{white, red}},
+		{"/ColorSpace /DeviceGray /BitsPerComponent 8 /Decode [0 .5]", 8, [2][3]int{white, {238, 143, 143}}},
+	} {
+		for _, side := range []int{100, 200, 800} {
+			if got := maskedRed(t, side, "/Mask", [2]string{c.dict, halves(c.bits)}); !pareceA(got[0], c.want[0]) || !pareceA(got[1], c.want[1]) {
+				t.Errorf("%s on %d pixels: %v, want %v", c.dict, side, got, c.want)
+			}
+		}
+	}
+}
+
 // The mix with the matte colour is undone on the values of the image's own colour space, before their conversion (11.6.5.3).
 func TestMatteBeforeConversion(t *testing.T) {
 	for _, c := range []struct {

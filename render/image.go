@@ -714,11 +714,8 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	var mascara func() *imagenDec
 	esStencil := false
 	if !esMascara && s != nil && (jp == nil || jp.alfa == nil) {
-		m := d.Str(dic["SMask"])
-		if m == nil {
-			m, esStencil = d.Str(dic["Mask"]), true
-		}
-		if m != nil {
+		var m *pdf.Stream
+		if m, esStencil = mascaraImagen(d, dic); m != nil {
 			gm := it.rejillaMascara(g, m)
 			if !ven.entera() {
 				gm = rejilla{rx: g.rx, ry: g.ry, ven: ven} // miden lo mismo (ver mascaraIgual)
@@ -964,6 +961,17 @@ func (l *lectorPerezoso) Read(p []byte) (int, error) {
 		l.br = bufio.NewReaderSize(l.de, min(max(l.tam, 512), 1<<20))
 	}
 	return l.br.Read(p)
+}
+
+// mascaraImagen da la máscara de la imagen dic, y si es de las que dicen dónde se pinta (8.9.6.3). Una /Mask que no se declara así
+// cuenta como una /SMask.
+func mascaraImagen(d *pdf.Doc, dic pdf.Dict) (m *pdf.Stream, explicita bool) {
+	if m = d.Str(dic["SMask"]); m == nil {
+		if m = d.Str(dic["Mask"]); m != nil {
+			explicita = d.Resolver(m.Dict["ImageMask"]) == true
+		}
+	}
+	return m, explicita
 }
 
 // sinMascaras devuelve dic sin las máscaras que tenga: la imagen que hace de máscara no puede tener otra, que podría
