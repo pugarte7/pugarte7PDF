@@ -24,7 +24,7 @@ var (
 // asomar deja en g la parte de una imagen de w x h muestras, y la de su máscara de mw x mh (0 si no tiene), que se ve en los
 // píxeles vis, si enteras pasan de tope muestras. inv lleva del dispositivo al cuadrado unidad de la imagen.
 func (g rejilla) asomar(w, h, mw, mh, tope int, inv Matriz, vis IRect) rejilla {
-	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 || mw > 1<<20 || mh > 1<<20 || vis.Vacio() {
+	if !medible(w, h) || mw > 0 && mh > 0 && !medible(mw, mh) || vis.Vacio() {
 		return g
 	}
 	b := g

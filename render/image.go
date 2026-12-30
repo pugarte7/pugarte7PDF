@@ -133,6 +133,12 @@ func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix, ven IRect
 	return g, true
 }
 
+// medible: una imagen de w x h muestras se puede leer. Cada lado puede ser muy largo, pero no los dos.
+func medible(w, h int) bool {
+	const lado, todas = 1 << 24, 1 << 40
+	return w > 0 && h > 0 && w <= lado && h <= lado && w*h <= todas
+}
+
 func medidas(d *pdf.Doc, s *pdf.Stream) (w, h int) {
 	if s != nil {
 		w, _ = pdf.Int(d.Resolver(s.Dict["Width"]))
@@ -577,7 +583,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	w, _ := pdf.Int(get("Width", "W"))
 	h, _ := pdf.Int(get("Height", "H"))
-	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 {
+	if !medible(w, h) {
 		return nil
 	}
 	esMascara, _ := get("ImageMask", "IM").(bool)
@@ -1570,7 +1576,7 @@ func (it *Interprete) largoEnLinea(dic pdf.Dict) int {
 		}
 		n = it.c.espacio(it.doc, abreviaturaEspacio(cs), it.recursos).N()
 	}
-	if w <= 0 || h <= 0 || bpc <= 0 || bpc > 16 || w > 1<<20 || h > 1<<20 {
+	if !medible(w, h) || bpc <= 0 || bpc > 16 {
 		return -1
 	}
 	return (w*n*bpc + 7) / 8 * h

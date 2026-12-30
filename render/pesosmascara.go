@@ -24,7 +24,7 @@ const maxPesosMascara = 1 << 28
 func (it *Interprete) leerPesos(s *pdf.Stream, explicita bool, w, h int) (p *pesosMascara, opaca bool) {
 	d := it.doc
 	mw, mh := medidas(d, s)
-	if mw <= 0 || mh <= 0 || mw > 1<<20 || mh > 1<<20 || mw*mh > maxPesosMascara {
+	if !medible(mw, mh) || mw*mh > maxPesosMascara {
 		return nil, false
 	}
 	bpc, valor := it.opacidades(s, explicita)
