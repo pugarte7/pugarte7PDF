@@ -57,7 +57,7 @@ func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.St
 
 // grupoDoble dibuja un grupo aislado de muchos niveles al doble de tamaño y lo compone reducido. Falso si no es de esos,
 // y entonces no ha hecho nada.
-func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64) bool {
+func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) bool {
 	lim = lim.Interseca(it.dest.R)
 	if sinDoble || it.alDoble || lim.Vacio() || 4*lim.W()*lim.H() > maxPixDoble ||
 		nivelesFundidos(it.doc, recursos, nivelesDoble, map[*pdf.Stream]int{}) < nivelesDoble {
@@ -72,7 +72,7 @@ func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, conte
 	// Las copias de los grupos de dentro, tan finas como sin doblar: más no mejora y cuesta el doble.
 	h.sobre = 2 * max(it.sobre, 1)
 	h.recortarCaja(caja)
-	h.Ejecutar(contenido)
+	h.ejecutarContenido(contenido)
 	h.vaciarPend()
 	g.vaciarCola()
 	r := &Lienzo{R: lim, P: tomarPix(4*lim.W()*lim.H(), false)}

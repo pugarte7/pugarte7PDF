@@ -50,7 +50,7 @@ func (f *copiasFundidas) contar(contenido []byte, recursos pdf.Dict) (n, niveles
 	}
 	for _, m := range doXObjeto.FindAllSubmatch(contenido, 1024) {
 		s := f.d.Str(xs[pdf.Name(m[1])])
-		if s == nil || f.d.Nombre(s.Dict["Subtype"]) != "Form" {
+		if s == nil || f.d.Nombre(s.Dict["Subtype"]) != "Form" || len(s.Raw) > maxContenidoBandas {
 			continue
 		}
 		r, ok := f.hechas[s]
@@ -196,7 +196,7 @@ func dibujarPorPuntos(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 }
 
 // grupoPorPuntos dibuja un grupo aislado leyendo, en cada punto, una copia hecha una vez por escala. Falso si no puede.
-func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64) bool {
+func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) bool {
 	aislado, _ := it.doc.Resolver(it.doc.Dic(s.Dict["Group"])["I"]).(bool)
 	if !aislado || len(caja) < 4 {
 		return false
@@ -220,7 +220,7 @@ func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recur
 		h.baseFija = &can
 		h.enCopia = true
 		h.recortarCaja(caja)
-		h.Ejecutar(contenido)
+		h.ejecutarContenido(contenido)
 		g.vaciarCola()
 		return g
 	}, func(g *Lienzo) { g.pag = it.c.pag })

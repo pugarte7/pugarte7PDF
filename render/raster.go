@@ -25,7 +25,9 @@ type Cobertura struct {
 
 func (c *Cobertura) retener() {
 	if c != nil {
-		c.retenida = true
+		if !c.retenida { // la de varios hilos ya lo está (ver interPar.trozo): no se escribe
+			c.retenida = true
+		}
 		c.rec.retener()
 	}
 }

@@ -39,9 +39,36 @@ type Caches struct {
 // usada: la última página que usó una entrada (con Caches.mu cogido).
 type usada struct{ pag uint32 }
 
+// contenidoDec: el contenido descomprimido de un formulario, un patrón o un glifo. Con f, uno enorme que se va
+// descomprimiendo.
 type contenidoDec struct {
 	usada
 	b []byte
+	f *pdf.Flujo
+}
+
+// todo da el contenido entero: si aún se está descomprimiendo, espera.
+func (v *contenidoDec) todo() []byte {
+	if v.f != nil {
+		return v.f.Todo()
+	}
+	return v.b
+}
+
+func (v *contenidoDec) octetos() int {
+	if v.f != nil {
+		return v.f.Estimado()
+	}
+	return len(v.b)
+}
+
+// ejecutarContenido ejecuta v entero o, si se está descomprimiendo, según llega.
+func (it *Interprete) ejecutarContenido(v *contenidoDec) {
+	if v.f != nil {
+		it.EjecutarFlujo(v.f)
+	} else {
+		it.Ejecutar(v.b)
+	}
 }
 
 // maxBytesCaches: lo que pueden guardar las cachés de una página para otra. Sin tope, un documento con una foto por
@@ -84,7 +111,7 @@ func (c *Caches) nuevaPagina() {
 		total += n
 	}
 	for _, v := range c.contenidos {
-		suma(v.pag, len(v.b))
+		suma(v.pag, v.octetos())
 	}
 	for _, v := range c.imagenes {
 		if v != nil {
@@ -189,11 +216,21 @@ func unaVez[K comparable, V any](c *Caches, m map[K]V, k K, hacer func() V, usar
 // maxContenidoForm: lo que se guarda, como mucho, del contenido de un formulario, un patrón o un glifo.
 const maxContenidoForm = 2 << 30
 
-func (c *Caches) contenido(d *pdf.Doc, s *pdf.Stream) []byte {
+func (c *Caches) contenido(d *pdf.Doc, s *pdf.Stream) []byte { return c.contenidoVivo(d, s).todo() }
+
+// contenidoVivo es contenido sin esperar a que acaben de descomprimirse los enormes.
+func (c *Caches) contenidoVivo(d *pdf.Doc, s *pdf.Stream) *contenidoDec {
 	return unaVez(c, c.contenidos, s, func() *contenidoDec {
+		if !sinFlujo {
+			f, solo := d.FlujoDe(s)
+			if f != nil {
+				return &contenidoDec{f: f}
+			}
+			s = solo
+		}
 		b, _ := pdf.DecodificarHasta(s, d, maxContenidoForm)
 		return &contenidoDec{b: b}
-	}, func(v *contenidoDec) { v.pag = c.pag }).b
+	}, func(v *contenidoDec) { v.pag = c.pag })
 }
 
 // clave para objetos PDF: la referencia si la hay, si no el propio valor (punteros y mapas son comparables

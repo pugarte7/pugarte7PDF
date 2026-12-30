@@ -5,6 +5,8 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"sync"
+	"sync/atomic"
 
 	"gopdf/pdf"
 )
@@ -74,7 +76,7 @@ func (it *Interprete) entrar(s *pdf.Stream) bool {
 			return false
 		}
 	}
-	if it.prof > 0 && !it.gastar(int64(len(s.Raw))+64) {
+	if it.prof > 0 && !it.gastarFlujo(s) {
 		return false
 	}
 	it.activos = &activo{s, it.activos}
@@ -86,9 +88,27 @@ func (it *Interprete) entrar(s *pdf.Stream) bool {
 // ninguno se contenga a sí mismo.
 const maxTrabajo = 1 << 26
 
+// trabajoPagina: lo gastado en una página, y los contenidos que ya se han ejecutado alguna vez.
+type trabajoPagina struct {
+	gastado atomic.Int64
+	vistos  sync.Map
+}
+
 // gastar apunta n de trabajo en contenidos anidados. Devuelve false si ya se ha gastado todo.
 func (it *Interprete) gastar(n int64) bool {
-	return it.trabajo == nil || it.trabajo.Add(n) <= maxTrabajo
+	return it.trabajo == nil || it.trabajo.gastado.Add(n) <= maxTrabajo
+}
+
+// gastarFlujo apunta lo que cuesta ejecutar s. La primera vez no cuenta: todas juntas no pasan de lo que mide el archivo,
+// y un dibujo enorme puede venir en un formulario dentro de otro.
+func (it *Interprete) gastarFlujo(s *pdf.Stream) bool {
+	n := int64(64)
+	if it.trabajo != nil {
+		if _, ya := it.trabajo.vistos.LoadOrStore(s, struct{}{}); ya {
+			n += int64(len(s.Raw))
+		}
+	}
+	return it.gastar(n)
 }
 
 func (it *Interprete) salir() { it.activos = it.activos.padre }
@@ -123,7 +143,7 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	}
 	grupo := d.Dic(s.Dict["Group"])
 	esGrupo := grupo != nil && d.Nombre(grupo["S"]) == "Transparency"
-	contenido := it.c.contenido(d, s)
+	contenido := it.c.contenidoVivo(d, s)
 
 	// Un grupo que se compone en modo normal, opaco y sin máscara sobre un lienzo aún vacío da lo mismo
 	// que dibujarlo directamente (en un grupo no aislado el fondo también es transparente). Sin /K: en
@@ -154,7 +174,7 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		if extra != nil {
 			extra(h)
 		}
-		h.Ejecutar(contenido)
+		h.ejecutarContenido(contenido)
 		return
 	}
 	// Grupo de transparencia: se dibuja aparte y se compone con el alfa, el modo y la máscara actuales.
@@ -166,15 +186,15 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	}
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
 	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || usaOpacidad(d, recursos) || !aislado && usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
-		it.grupoEnExclusion(ctm, lim, recursos, contenido, caja, excluye, aislado)
+		it.grupoEnExclusion(ctm, lim, recursos, contenido.todo(), caja, excluye, aislado)
 		return
 	}
 	if !aislado && extra == nil && !it.dest.ko && it.gs.Modo == FNormal && (excluye || usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
-		it.grupoSobreFondo(ctm, lim, recursos, contenido, caja, excluye)
+		it.grupoSobreFondo(ctm, lim, recursos, contenido.todo(), caja, excluye)
 		return
 	}
 	if !aislado && extra == nil && !it.dest.ko && usaFusion(d, recursos, map[*pdf.Stream]bool{}) {
-		it.grupoFundido(ctm, lim, recursos, contenido, caja, excluye)
+		it.grupoFundido(ctm, lim, recursos, contenido.todo(), caja, excluye)
 		return
 	}
 	repetible := !excluye && !it.soloAlfa
@@ -206,7 +226,7 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	if extra != nil {
 		extra(h)
 	}
-	h.Ejecutar(contenido)
+	h.ejecutarContenido(contenido)
 	if it.puntos > 0 && it.dest.grab == nil && !it.dest.ko && !g.ko && !g.R.Vacio() {
 		g.vaciarCola()
 		it.dest.componerPuntos(g, Matriz{1, 0, 0, 1, -float64(g.R.X0), -float64(g.R.Y0)}, it.gs.AlfaR, it.gs.Modo, it.gs.Mascara, lim.Interseca(it.dest.R))
@@ -409,7 +429,7 @@ func (it *Interprete) huellaHeredada() string {
 // grupoRemuestreado dibuja un grupo aislado pequeño a partir de una copia hecha una sola vez a una escala
 // canónica (sin giro), remuestreada con la transformación real. Así un grupo que se repite con mil giros y
 // posiciones distintas (fractales) se dibuja una vez por escala.
-func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64) bool {
+func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) bool {
 	d := it.doc
 	grupo := d.Dic(s.Dict["Group"])
 	aislado, _ := d.Resolver(grupo["I"]).(bool)
@@ -462,7 +482,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		h.sobre = sb / real
 		h.enCopia = true
 		h.recortarCaja(caja)
-		h.Ejecutar(contenido)
+		h.ejecutarContenido(contenido)
 		return g
 	}, func(g *Lienzo) { g.pag = it.c.pag })
 	// Dispositivo -> copia canónica.
@@ -623,7 +643,7 @@ func cuantizar(v float64) int64 { return int64(math.Round(v * 1e6)) }
 
 // grupoCacheado dibuja una vez un grupo aislado pequeño por cada transformación lineal y desplazamiento
 // fraccionario (a cuartos de píxel); el recorte y la máscara se aplican al componer.
-func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64) *Lienzo {
+func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) *Lienzo {
 	d := it.doc
 	grupo := d.Dic(s.Dict["Group"])
 	aislado, _ := d.Resolver(grupo["I"]).(bool)
@@ -651,7 +671,7 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 		h.baseFija = &base
 		h.enCopia = true
 		h.recortarCaja(caja)
-		h.Ejecutar(contenido)
+		h.ejecutarContenido(contenido)
 		return g
 	}, func(g *Lienzo) { g.pag = it.c.pag })
 	// Vista desplazada (comparte los píxeles).

@@ -578,7 +578,7 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 	// interpretación por trozos (ver interpar.go), aquí solo se lleva el estado y cada trozo se interpreta
 	// en otro hilo.
 	var ip *interPar
-	if !sinInterPar && !tiempos && it.prof == 0 && it.destPadre == nil && it.oculto == 0 {
+	if !sinInterPar && !tiempos && it.oculto == 0 && it.dest.grab == nil && !it.dest.ko && it.enBandas == nil && !it.enGlifo && it.puntos == 0 {
 		it.pintarFondo() // los trozos se pintan desde otros hilos: el fondo, antes
 		ip = it.nuevoInterPar(n)
 		defer ip.cerrar() // por si se sale con un pánico: que no queden hilos esperando

@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -121,8 +122,12 @@ type interPar struct {
 	previo    *trabajoTrozo // el de antes, si tampoco lo está
 }
 
+// cuentaInterPar: contenidos que se han interpretado por trozos (para las pruebas).
+var cuentaInterPar atomic.Int64
+
 // nuevoInterPar prepara la interpretación por trozos de como mucho n trozos.
 func (it *Interprete) nuevoInterPar(n int) *interPar {
+	cuentaInterPar.Add(1)
 	ip := &interPar{it: it, real: it.dest, partes: make([]*parteTrazado, n),
 		trabajos: make(chan *trabajoTrozo, n), orden: make(chan *trabajoTrozo, n), fin: make(chan struct{})}
 	for k := range ip.partes {
@@ -169,10 +174,12 @@ func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, 
 	if abierto {
 		s.prefijo = ip.partes[ip.desde:k]
 	}
-	// Los recortes pasan a ser de varios hilos: nadie los vuelve a cambiar.
+	// Los recortes y las máscaras pasan a ser de varios hilos: nadie los vuelve a cambiar.
 	compartirRecorte(s.gs.Rec)
+	s.gs.Mascara.retener()
 	for i := range s.pila {
 		compartirRecorte(s.pila[i].Rec)
+		s.pila[i].Mascara.retener()
 	}
 	marcaIP(k, "estado")
 	completo := t.w || it.recPend != 0
@@ -204,6 +211,7 @@ func compartirRecorte(rc *Recorte) {
 		return // ya lo es: no se vuelve a escribir (otros hilos lo están leyendo)
 	}
 	rc.tramos() // aplica las intersecciones pendientes: después ya no cambia
+	rc.lista.Load().retener()
 	rc.compartido = true
 	rc.multihilo = true
 }
@@ -212,7 +220,7 @@ func compartirRecorte(rc *Recorte) {
 func (ip *interPar) desdeInstantanea(s *instantanea, dest *Lienzo) *Interprete {
 	it := ip.it
 	h := &Interprete{doc: it.doc, dest: dest, recursos: it.recursos, c: it.c, prof: it.prof, activos: it.activos, trabajo: it.trabajo, pisados: it.pisados, pagina: it.pagina, borde: it.borde,
-		baseFija: it.baseFija, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, puntos: it.puntos}
+		baseFija: it.baseFija, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, colorFijo: it.colorFijo, puntos: it.puntos}
 	h.gs = s.gs
 	h.pila = append([]Estado(nil), s.pila...)
 	h.marcas = append([]bool(nil), s.marcas...)

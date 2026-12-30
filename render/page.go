@@ -334,6 +334,8 @@ type recursosBandas struct {
 	// Hay algo que cada banda tendría que repetir casi entero, y que en la página entera ya se reparte entre los hilos:
 	// mallas, degradados que son una función de cada píxel o formularios y patrones unos dentro de otros a muchos niveles.
 	repite bool
+	// Hay un formulario mayor que el contenido que se repite por banda.
+	enorme bool
 
 	vistos map[*pdf.Stream]bool
 }
@@ -386,6 +388,9 @@ func (b *recursosBandas) mirar(d *pdf.Doc, recursos pdf.Dict, nivel int) {
 		if s.Dict["Group"] != nil {
 			b.copias = true
 		}
+		if len(s.Raw) > maxContenidoBandas {
+			b.enorme = true
+		}
 		b.mirar(d, d.Dic(s.Dict["Resources"]), nivel+1)
 	}
 }
@@ -396,6 +401,9 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	}
 	rec := recursosBandas{vistos: map[*pdf.Stream]bool{}}
 	rec.mirar(d, recursos, 0)
+	if rec.enorme {
+		return nil
+	}
 	pocos := wpx*hpx < minPixBandas
 	if pocos && (!rec.copias || rec.repite) {
 		return nil // en una página de texto pequeña se tarda menos en pintarla que en repartirla

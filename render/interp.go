@@ -135,10 +135,10 @@ type Interprete struct {
 	tr      Trazado
 	recPend int // 0 nada, 1 no nulo, 2 par-impar
 	prof    int
-	activos *activo       // ver entrar
-	trabajo *atomic.Int64 // ver gastar
-	pisados *atomic.Int64 // ver trazosolape.go
-	enGlifo bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
+	activos *activo        // ver entrar
+	trabajo *trabajoPagina // ver gastar
+	pisados *atomic.Int64  // ver trazosolape.go
+	enGlifo bool           // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c       *Caches
 	txt     textoActivo
 	// Para grupos de transparencia: el lienzo donde está todo el dispositivo.
@@ -206,7 +206,7 @@ const profMax = 1024
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(trabajoPagina), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).

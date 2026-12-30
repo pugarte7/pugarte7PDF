@@ -113,6 +113,19 @@ func (d *Doc) ContenidoFlujo(p *Pagina) *Flujo {
 	return d.flujoDe(partes, varias, est)
 }
 
+// FlujoDe devuelve el contenido de s según se descomprime, si es un Flate grande y no parece una bomba; si no, nil y s
+// sin los filtros de antes del último, para que quien lo decodifique entero no los repita.
+func (d *Doc) FlujoDe(s *Stream) (*Flujo, *Stream) {
+	if len(s.Raw) <= umbralParalelo {
+		return nil, s
+	}
+	s = d.soloFlate(s)
+	if len(s.Raw) <= umbralParalelo || !d.flateRapido(s) || muyComprimido(s.Raw) {
+		return nil, s
+	}
+	return d.flujoDe([]*Stream{s}, false, d.estimar(s)), s
+}
+
 // holguraFlujo: cuántas veces lo estimado se reserva (con un tope de 4 GB de más).
 const holguraFlujo = 4
 
