@@ -13,15 +13,6 @@ import (
 	"sync/atomic"
 )
 
-// Espacios de color que puede declarar un JP2 (los enumerados del anexo I y de la parte 2).
-const (
-	ColorDesconocido = 0
-	ColorCMYK        = 12
-	ColorRGB         = 16
-	ColorGris        = 17
-	ColorYCC         = 18
-)
-
 // Topes: por encima no se intenta (un fichero de cien bytes puede declarar 2^32 x 2^32).
 const (
 	maxMuestras = 1 << 27
@@ -49,6 +40,13 @@ type Paleta struct {
 	Comp, Col []int
 }
 
+// Espacio es una de las maneras que da un JP2 de entender los colores (caja colr): el número de un espacio de los enumerados en
+// el anexo I y en la parte 2, o un perfil ICC.
+type Espacio struct {
+	Enum   int
+	Perfil []byte // si no es nil, vale él
+}
+
 type Canal struct {
 	Indice, Tipo, Asoc int // Tipo: 0 color, 1 opacidad, 2 opacidad premultiplicada
 }
@@ -56,7 +54,7 @@ type Canal struct {
 // Imagen es un JPEG 2000 con la cabecera ya leída.
 type Imagen struct {
 	W, H     int
-	Color    int
+	Espacios []Espacio
 	Paleta   *Paleta
 	Canales  []Canal
 	comps    []infoComp
@@ -190,8 +188,10 @@ func (im *Imagen) cajas(b []byte, hondo int) (cod []byte) {
 		case "jp2h":
 			im.cajas(d, hondo+1)
 		case "colr":
-			if len(d) >= 7 && d[0] == 1 && im.Color == 0 {
-				im.Color = be32(d[3:])
+			if len(d) >= 7 && d[0] == 1 {
+				im.Espacios = append(im.Espacios, Espacio{Enum: be32(d[3:])})
+			} else if len(d) > 3 && (d[0] == 2 || d[0] == 3) {
+				im.Espacios = append(im.Espacios, Espacio{Perfil: d[3:]})
 			}
 		case "pclr":
 			im.paleta(d)

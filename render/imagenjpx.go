@@ -97,14 +97,7 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, claves []uin
 	}
 	ycc := false
 	if esp == nil || esp.N() > len(color) {
-		switch {
-		case len(color) < 3:
-			esp = esGray{}
-		case len(color) == 3 || im.Color == jpx.ColorRGB || im.Color == jpx.ColorYCC:
-			esp, ycc = esRGB{}, im.Color == jpx.ColorYCC
-		default:
-			esp = esCMYK{}
-		}
+		esp, ycc = espacioDeJPX(im.Espacios, len(color))
 	}
 	o.esp, o.n = esp, esp.N()
 	color = color[:o.n]
@@ -160,6 +153,30 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, claves []uin
 		}
 	})
 	return o
+}
+
+// espacioDeJPX da el espacio de una imagen de n canales de color: el primero de los suyos que se conozca o, si no, el que toca a ese
+// número (7.4.9). ycc: antes hay que pasarla a RGB.
+func espacioDeJPX(suyos []jpx.Espacio, n int) (esp EspacioColor, ycc bool) {
+	for _, s := range suyos {
+		switch {
+		case s.Perfil != nil:
+			if len(s.Perfil) > 132 {
+				if p := leerICC(s.Perfil, n); p != nil {
+					return p.simple(), false
+				}
+			}
+		case n >= 3 && (s.Enum == 16 || s.Enum == 18):
+			return esRGB{}, s.Enum == 18
+		}
+	}
+	switch {
+	case n < 3:
+		return esGray{}, false
+	case n == 3:
+		return esRGB{}, false
+	}
+	return esCMYK{}, false
 }
 
 // bitsJPX da las muestras de una que hace de plantilla: un canal de un bit (7.4.9), ocho en cada octeto.
