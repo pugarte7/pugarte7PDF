@@ -452,7 +452,7 @@ func (l *lectorJPEG) marco(d []byte) {
 	}
 	nc := int(d[5])
 	h, w := int(binary.BigEndian.Uint16(d[1:])), int(binary.BigEndian.Uint16(d[3:]))
-	if w == 0 || h == 0 || nc != 1 && nc != 3 && nc != 4 {
+	if w == 0 || h == 0 || nc < 1 || nc > 4 {
 		return
 	}
 	var c []compJPEG
@@ -1290,7 +1290,14 @@ func (f *filasJPEG) fila(y int, dst []byte) {
 		copy(dst, lum)
 		return
 	}
-	cb, cr := f.ampliada(1, y), f.ampliada(2, y)
+	cb := f.ampliada(1, y)
+	if f.nc == 2 {
+		for x, v := range lum {
+			dst[2*x], dst[2*x+1] = v, cb[x]
+		}
+		return
+	}
+	cr := f.ampliada(2, y)
 	if f.nc == 3 {
 		if f.ycc {
 			yccARGB(dst, lum, cb, cr)

@@ -499,8 +499,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			foto.colorTransform(ct != 0)
 		}
 		w, h, bpc, g = foto.w, foto.h, 8, foto.g
-		porFilas = &filasImagen{n: foto.nc, nueva: func() func(int, []byte) { return foto.lector().fila }}
-		r = &lectorFilas{f: porFilas, w: w, h: h}
+		if foto.nc == 2 && esp.N() != 2 {
+			foto.nc = 1 // nadie dice qué es el segundo
+		}
 		// El espacio que dice el diccionario vale si cuadra con los componentes que trae.
 		if cso == nil || esp.N() != foto.nc {
 			switch foto.nc {
@@ -512,6 +513,8 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 				esp = esCMYK{}
 			}
 		}
+		porFilas = &filasImagen{n: foto.nc, nueva: func() func(int, []byte) { return foto.lector().fila }}
+		r = &lectorFilas{f: porFilas, w: w, h: h}
 	} else if filtro == "CCITTFaxDecode" || filtro == "CCF" {
 		if s == nil {
 			return nil
