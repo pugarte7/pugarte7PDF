@@ -18,19 +18,36 @@ type muestrasImagen struct {
 // colorVisto: el último color que se ha calculado de los que caen en ese sitio.
 type colorVisto struct {
 	clave uint64
+	falta int32 // si no es cero, aún es el falta-1 de los que hay que calcular
 	lleno bool
 	c     [3]float32
 }
 
 const coloresVistos = 1 << 10
 
+// loteColores: las muestras cuyo color se busca de una vez.
+const loteColores = 256
+
 // pasoMuestras: lo que usa un trozo de muestrasImagen.reducir.
 type pasoMuestras struct {
 	fila      []byte
-	comp      []float64
 	acc, acc2 []float64
 	vistos    []colorVisto
 	de        *muestrasImagen // de quién son los colores vistos
+	colores   [loteColores][3]float32
+	// Los que hay que calcular: de qué muestra es cada uno, sus componentes, su sitio entre los vistos y su color.
+	falta      [loteColores]int32
+	ins, outs  [][]float64
+	sitio      [loteColores]int32
+	calculados [loteColores][3]float32
+}
+
+// tiras da n tiras de loteColores números.
+func tiras(s *[][]float64, n int) [][]float64 {
+	for len(*s) < n {
+		*s = append(*s, make([]float64, loteColores))
+	}
+	return (*s)[:n]
 }
 
 var pasosMuestras prestados[pasoMuestras]
@@ -46,14 +63,9 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 		if m.pesos != nil {
 			opacidades = m.pesos.lector(m.w, m.h)
 		}
-		comp := aCeros(&b.comp, m.n)
-		var vistos []colorVisto
-		if m.tabla == nil && m.bpc == 8 && m.n <= 8 && (m.mate == nil || m.n < 8) {
-			if b.de != m {
-				aCeros(&b.vistos, coloresVistos)
-				b.de = m
-			}
-			vistos = b.vistos
+		if m.tabla == nil && b.de != m {
+			aCeros(&b.vistos, coloresVistos)
+			b.de = m
 		}
 		// Filas de salida en curso: la de la fila que se lee y la siguiente (una fila puede repartirse entre dos).
 		acc, acc2 := aCeros(&b.acc, 5*ow), aCeros(&b.acc2, 5*ow)
@@ -74,16 +86,6 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 			acc, acc2 = acc2, acc
 			oy++
 		}
-		color := func(x int, a byte) [3]float32 {
-			for c := range comp {
-				comp[c] = m.dmin[c] + float64(leerMuestra(fila, x*m.n+c, m.bpc))*(m.dmax[c]-m.dmin[c])/m.maxv
-				if m.mate != nil && a > 0 {
-					comp[c] = m.mate[c] + (comp[c]-m.mate[c])*255/float64(a)
-				}
-			}
-			r, g, b := m.esp.RGB(comp)
-			return [3]float32{r, g, b}
-		}
 		// sumar reparte la fila y con los pesos p, en acc, y ps, en acc2.
 		sumar := func(y int, p, ps int32) {
 			if p == 0 && ps == 0 {
@@ -101,24 +103,13 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 				if opacidad != nil {
 					a = opacidad[x]
 				}
-				switch {
-				case m.tabla != nil:
+				if m.tabla != nil {
 					t = m.tabla[leerMuestra(fila, x, m.bpc)]
-				case vistos != nil:
-					k := uint64(0)
-					for _, v := range fila[x*m.n : (x+1)*m.n] {
-						k = k<<8 | uint64(v)
+				} else {
+					if x%loteColores == 0 {
+						m.colorear(b, fila, opacidad, x, min(x+loteColores, m.w))
 					}
-					if m.mate != nil {
-						k = k<<8 | uint64(a)
-					}
-					q := &vistos[k*0x9E3779B97F4A7C15>>54%coloresVistos]
-					if !q.lleno || q.clave != k {
-						*q = colorVisto{k, true, color(x, a)}
-					}
-					t = q.c
-				default:
-					t = color(x, a)
+					t = b.colores[x%loteColores]
 				}
 				ca := float32(1)
 				if m.claves != nil && m.esClave(fila, x) {
@@ -156,6 +147,89 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 			volcar()
 		}
 	})
+}
+
+// colorear deja en b.colores los de las muestras [xa, xb) de una fila. Los que no se acaban de ver se calculan juntos.
+func (m *muestrasImagen) colorear(b *pasoMuestras, fila, opacidad []byte, xa, xb int) {
+	octetos := m.n * m.bpc / 8 // de una muestra: con la opacidad, si cuenta, es su clave
+	conClave := m.n*m.bpc%8 == 0 && (octetos < 8 || octetos == 8 && m.mate == nil)
+	ins, n := tiras(&b.ins, m.n), 0
+	for x := xa; x < xb; x++ {
+		a := byte(255)
+		if m.mate != nil {
+			a = opacidad[x]
+		}
+		var q *colorVisto
+		if conClave {
+			k := uint64(0)
+			for _, v := range fila[x*octetos : (x+1)*octetos] {
+				k = k<<8 | uint64(v)
+			}
+			if m.mate != nil {
+				k = k<<8 | uint64(a)
+			}
+			i := k * 0x9E3779B97F4A7C15 >> 54 % coloresVistos
+			if q = &b.vistos[i]; q.lleno && q.clave == k {
+				b.colores[x-xa], b.falta[x-xa] = q.c, q.falta
+				continue
+			}
+			*q = colorVisto{clave: k, falta: int32(n + 1), lleno: true}
+			b.sitio[n] = int32(i)
+		}
+		for c := range ins {
+			v := m.dmin[c] + float64(leerMuestra(fila, x*m.n+c, m.bpc))*(m.dmax[c]-m.dmin[c])/m.maxv
+			if m.mate != nil && a > 0 {
+				v = m.mate[c] + (v-m.mate[c])*255/float64(a)
+			}
+			ins[c][n] = v
+		}
+		n++
+		b.falta[x-xa] = int32(n)
+	}
+	if n == 0 {
+		return
+	}
+	m.convertir(b, ins, n)
+	for i, k := range b.falta[:xb-xa] {
+		if k > 0 {
+			b.colores[i] = b.calculados[k-1]
+		}
+	}
+	if conClave {
+		for i, k := range b.sitio[:n] {
+			if q := &b.vistos[k]; q.falta == int32(i+1) {
+				q.c, q.falta = b.calculados[i], 0
+			}
+		}
+	}
+}
+
+// convertir deja en b.calculados los n colores de componentes ins[c][i].
+func (m *muestrasImagen) convertir(b *pasoMuestras, ins [][]float64, n int) {
+	var mem [maxTintas]float64
+	esp, de := m.esp, ins
+	if e, ok := esp.(*esSeparacion); ok && !e.ninguno && e.alt != nil {
+		if f, ok := e.f.(FuncionLote); ok {
+			de = tiras(&b.outs, max(e.f.NumSalidas(), e.alt.N()))
+			for _, o := range de[e.f.NumSalidas():] {
+				clear(o)
+			}
+			f.EvalLote(ins, de[:e.f.NumSalidas()], n)
+			esp = e.alt
+		}
+	}
+	comp := mem[:]
+	if esp.N() > len(comp) {
+		comp = make([]float64, esp.N())
+	}
+	comp = comp[:esp.N()]
+	for i := range n {
+		for c := range comp {
+			comp[c] = de[c][i]
+		}
+		r, g, a := esp.RGB(comp)
+		b.calculados[i] = [3]float32{r, g, a}
+	}
 }
 
 func repartirMuestra(acc, acc2 []float64, o int, v *[5]float64, f, fy, fy2 float64) {
