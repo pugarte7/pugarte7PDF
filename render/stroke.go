@@ -21,91 +21,117 @@ type Estilo struct {
 // Trazar convierte el trazado en segmentos de relleno (regla no nula) en dispositivo. Devuelve también un
 // factor de tinta: cuando el patrón de guiones es mucho más fino que un píxel, se dibuja la línea continua
 // con la proporción de guion como alfa. Si se da lim, no hace falta lo que quede fuera. Deja en l.mirar si el trazo puede
-// pisarse.
+// pisarse, y si los guiones son muchísimos, en l.guiones cómo hacerlos.
 func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	esc := ctm.EscalaMax()
 	if esc <= 0 || math.IsNaN(esc) {
 		return 1
 	}
 	l.mirar = true
-	tinta := 1.0
-	ancho := e.Ancho
 	escMin := math.Sqrt(math.Abs(ctm.Det()))
 	if escMin <= 0 {
 		escMin = esc
 	}
-	// Ancho 0 (o casi): la línea más fina que se pueda dibujar, un píxel.
+	// Se aplana con tol en el espacio que da antes; la pluma es redonda ahí, y de ahí se pasa a píxeles con m.
+	antes, m, tol, escPluma, hw, fino := Identidad, ctm, 0.1/esc, esc, e.Ancho/2, e.Ancho/2*escMin < 0.25
+	ancho := e.Ancho
 	if ancho*escMin < 1e-9 {
-		ancho = max(e.fino, 1) / escMin
+		// Ancho 0 (o casi): la línea más fina que se pueda dibujar, un píxel, por mucho que la matriz estire hacia un lado.
+		antes, m, tol, escPluma, hw, fino = ctm, Identidad, 0.1, 1, max(e.fino, 1)/2, false
+		ancho = 2 * hw / escMin
 	}
-	hw := ancho / 2
-	tol := 0.1 / esc
-	// Guiones: si el patrón es mucho más fino que un píxel, línea continua con menos tinta; si no, se
-	// cortan las polilíneas (conGuiones).
-	conGuiones, totalG := false, 0.0
-	if len(e.Guiones) > 0 {
-		total := 0.0
-		on := 0.0
-		for k, g := range e.Guiones {
-			if g < 0 {
-				total = 0
-				break
+	// Lo visible, con lo que puedan sobresalir remates e ingletes, en el espacio de la pluma o en el del trazado.
+	asoma := hw * max(2, e.Inglete)
+	inv, invertible := ctm.Inversa()
+	visto := func(r IRect, enPluma bool) *Rect {
+		v := Rect{float64(r.X0) - 2, float64(r.Y0) - 2, float64(r.X1) + 2, float64(r.Y1) + 2}
+		if antes != Identidad {
+			v = Rect{v.X0 - asoma, v.Y0 - asoma, v.X1 + asoma, v.Y1 + asoma}
+			if !enPluma {
+				v = v.Transformar(inv)
 			}
-			total += g
-			if k%2 == 0 {
-				on += g
-			}
+			return &v
 		}
-		if len(e.Guiones)%2 == 1 {
-			total *= 2
-			on = 0
-			for k := 0; k < 2*len(e.Guiones); k++ {
-				if k%2 == 0 {
-					on += e.Guiones[k%len(e.Guiones)]
-				}
-			}
-		}
-		if total > 0 {
-			if total*esc < 1.0/16 {
-				tinta = on / total
-				if e.Cap != 0 {
-					tinta = tintaConRemates(e.Guiones, total, ancho, e.Cap)
-				}
-			} else {
-				conGuiones, totalG = true, total
-			}
-		}
+		v = v.Transformar(inv)
+		return &Rect{v.X0 - asoma, v.Y0 - asoma, v.X1 + asoma, v.Y1 + asoma}
+	}
+	hayVista := invertible && len(lim) > 0
+	if hayVista && e.fino > 1 {
+		// Por puntos, el mismo trazo se hace para cada azulejo y casi todo cae fuera. En lo demás se deja entero: si el trazo
+		// se pisa a sí mismo se mira con todas sus piezas, y tiene que salir lo mismo en cada banda.
+		l.ver = visto(lim[0], true)
 	}
 	// Por debajo de un cuarto de píxel, uniones y remates no aportan nada visible.
-	finoDisp := hw*escMin < 0.25
 	var pluma paraTrazo
-	if !finoDisp {
+	if !fino {
 		pluma.hw = hw
-		if conGuiones {
+	}
+	var ps []Polilinea
+	tinta, total := 1.0, totalGuiones(e.Guiones)
+	if total > 0 && total*esc < 1.0/16 {
+		// Un patrón mucho más fino que un píxel: línea continua con menos tinta.
+		tinta, total = tintaConRemates(e.Guiones, ancho, e.Cap), 0
+	}
+	if total > 0 {
+		var ver *Rect
+		if hayVista {
+			ver = visto(lim[0], false)
+		}
+		if antes != Identidad {
+			pluma.hw = 0
+		} else if !fino {
 			// Un guion puede acabar en cualquier sitio de una curva, y se ve si no lo hace a escuadra.
 			pluma.giro = 2 * tol / hw
 		}
-	}
-	if nh := runtime.NumCPU(); !conGuiones && !sinTramos && len(t.Ops) >= 1<<17 && nh > 1 {
-		trazarPorTramos(t, hw, e, ctm, l, finoDisp, esc, tol, nh, pluma)
-		return tinta
-	}
-	ps := t.Aplanar(Identidad, tol, pluma)
-	var ver *Rect
-	if inv, ok := ctm.Inversa(); ok && len(lim) > 0 {
-		// Lo visible, en el espacio del trazado y con lo que puedan sobresalir remates e ingletes.
-		r := lim[0]
-		v := Rect{float64(r.X0) - 2, float64(r.Y0) - 2, float64(r.X1) + 2, float64(r.Y1) + 2}.Transformar(inv)
-		m := hw * max(2, e.Inglete)
-		ver = &Rect{v.X0 - m, v.Y0 - m, v.X1 + m, v.Y1 + m}
-	}
-	if e.fino > 1 {
-		// Por puntos, el mismo trazo se hace para cada azulejo y casi todo cae fuera. En lo demás se deja entero: si el trazo
-		// se pisa a sí mismo se mira con todas sus piezas (ver trazoPisado), y tiene que salir lo mismo en cada banda.
-		l.ver = ver
-	}
-	if conGuiones {
-		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, ver)
+		c := newDasher(e, total, ver)
+		q := dashPen{style: e, hw: hw, scale: escPluma, to: antes, dev: m, fine: fino}
+		ps = t.Aplanar(Identidad, 0.1/esc, pluma)
+		vistos := 0.0
+		for k := range ps {
+			if p := &ps[k]; p.Cerrada {
+				p.P, p.Cerrada = append(append(make([]float64, 0, len(p.P)+2), p.P...), p.P[0], p.P[1]), false
+			}
+			vistos += c.count(ps[k].P)
+		}
+		switch {
+		case antes == Identidad && tapanHuecos(e, ps, hw, esc):
+			seguidas := ps[:0]
+			for _, p := range ps {
+				if p.P = c.span(p.P); p.P != nil {
+					seguidas = append(seguidas, p)
+				}
+			}
+			ps = seguidas
+		case vistos > maxDashesSeen:
+			tinta, pluma.giro = tintaConRemates(e.Guiones, ancho, e.Cap), 0
+			ps = t.Aplanar(antes, tol, pluma)
+		case vistos > maxDashes && hayVista && l.Vacia():
+			s := &dashedStroke{pen: q, dasher: c, count: vistos, see: func(r IRect) *Rect { return visto(r, false) }}
+			for _, p := range ps {
+				if len(p.P) >= 4 {
+					s.lines, s.phases = append(s.lines, p.P), append(s.phases, c.phases(p.P))
+				}
+			}
+			caja := t.Caja(ctm)
+			d := hw*max(2, e.Inglete)*escPluma + 1
+			l.MinX, l.MinY, l.MaxX, l.MaxY = caja.X0-d, caja.Y0-d, caja.X1+d, caja.Y1+d
+			l.guiones = s
+			return tinta
+		default:
+			for _, p := range ps {
+				q.cut(&c, p.P, nil, l, nil)
+			}
+			if len(ps) == 1 && e.Cap == 0 {
+				l.mirar = l.pisa || antes != Identidad || !sinVolver(ps[0], hw)
+			}
+			return tinta
+		}
+	} else {
+		if nh := runtime.NumCPU(); !sinTramos && len(t.Ops) >= 1<<17 && nh > 1 {
+			trazarPorTramos(t, hw, e, antes, m, l, fino, escPluma, tol, nh, pluma)
+			return tinta
+		}
+		ps = t.Aplanar(antes, tol, pluma)
 	}
 	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
 		// Muchos subtrazados: cada hilo hace los contornos de un tramo seguido y luego se juntan en el
@@ -119,9 +145,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 				lh := &partes[h]
 				lh.Reiniciar().ver = l.ver
 				mio := ps[h*len(ps)/nh : (h+1)*len(ps)/nh]
-				lh.S = slices.Grow(lh.S, segsEstimados(mio, finoDisp))
+				lh.S = slices.Grow(lh.S, segsEstimados(mio, fino))
 				for _, p := range mio {
-					trazarPoli(p, hw, e, ctm, lh, finoDisp, esc)
+					trazarPoli(p, hw, e, m, lh, fino, escPluma)
 				}
 			}(h)
 		}
@@ -152,15 +178,44 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		return tinta
 	}
 	if len(ps) > 0 {
-		l.S = slices.Grow(l.S, segsEstimados(ps, finoDisp))
+		l.S = slices.Grow(l.S, segsEstimados(ps, fino))
 	}
 	for _, p := range ps {
-		trazarPoli(p, hw, e, ctm, l, finoDisp, esc)
+		trazarPoli(p, hw, e, m, l, fino, escPluma)
 	}
 	if len(ps) == 1 {
 		l.mirar = l.pisa || !sinVolver(ps[0], hw)
 	}
 	return tinta
+}
+
+// totalGuiones es lo que mide un patrón entero, o 0 si no lo es (8.4.3.6): entonces la línea es continua.
+func totalGuiones(g []float64) float64 {
+	total := 0.0
+	for _, v := range g {
+		if v < 0 {
+			return 0
+		}
+		total += v
+	}
+	return total * float64(1+len(g)%2) // con una lista impar, a la segunda vuelta los guiones son huecos
+}
+
+// maxMuesca: lo que puede hundirse, en píxeles, el borde de un trazo entre dos remates redondos para que no se vea.
+const maxMuesca = 0.02
+
+// tapanHuecos dice si los remates redondos de los guiones tapan los huecos, y entonces solo se ve una línea continua.
+func tapanHuecos(e Estilo, ps []Polilinea, hw, esc float64) bool {
+	if e.Cap != 1 {
+		return false
+	}
+	for k, h := range e.Guiones {
+		if (k%2 == 1 || len(e.Guiones)%2 == 1) && !(h < 2*hw && (hw-math.Sqrt(hw*hw-h*h/4))*esc < maxMuesca) {
+			return false
+		}
+	}
+	// En una esquina que cae en un hueco no hay unión.
+	return e.Join == 1 || !slices.ContainsFunc(ps, func(p Polilinea) bool { return len(p.P) > 4 })
 }
 
 // sinVolver dice si un trazo que no se pisa en las esquinas tampoco puede pisarse en otro sitio, porque siempre avanza hacia el
@@ -186,8 +241,8 @@ func sinVolver(p Polilinea, hw float64) bool {
 
 // tintaConRemates da qué parte de la línea tapan unos guiones finísimos contando sus remates: cada uno se mete
 // medio ancho en los huecos de al lado, y si el hueco es menor que el ancho puede no quedar nada de él.
-func tintaConRemates(g []float64, total, ancho float64, remate int) float64 {
-	vacio := 0.0
+func tintaConRemates(g []float64, ancho float64, remate int) float64 {
+	vacio, total := 0.0, totalGuiones(g)
 	n := len(g)
 	if n%2 == 1 {
 		n *= 2 // con una lista impar, a la segunda vuelta los guiones son huecos
@@ -198,7 +253,9 @@ func tintaConRemates(g []float64, total, ancho float64, remate int) float64 {
 			continue
 		}
 		tapado := min(h, ancho)
-		if remate == 1 {
+		if remate == 0 {
+			tapado = 0
+		} else if remate == 1 {
 			// Dos semicírculos enfrentados: la media, a lo ancho, de lo que tapan del hueco.
 			if u := h / ancho; u < 1 {
 				tapado = ancho * (math.Asin(u) + u*math.Sqrt(1-u*u)) / 2
@@ -223,7 +280,7 @@ const loteTramo = 4096
 // aplana por lotes de subtrazados enteros y hace los contornos de cada lote según sale, en trozos de
 // segmentos que no se copian. Las polilíneas son las mismas que aplanando todo y los segmentos salen en el
 // mismo orden que trazando en secuencia: el rasterizado es idéntico.
-func trazarPorTramos(t *Trazado, hw float64, e Estilo, ctm Matriz, l *Lineas, fino bool, esc, tol float64, nh int, pluma paraTrazo) {
+func trazarPorTramos(t *Trazado, hw float64, e Estilo, antes, ctm Matriz, l *Lineas, fino bool, esc, tol float64, nh int, pluma paraTrazo) {
 	cortes, usa := t.tramos(nh)
 	nt := len(cortes) - 1
 	partes := make([]Lineas, nt)
@@ -244,7 +301,7 @@ func trazarPorTramos(t *Trazado, hw float64, e Estilo, ctm Matriz, l *Lineas, fi
 					b++
 				}
 				pb := pa + numerosOps(ops[a:b])
-				out, buf = t.aplanarOps(ops[a:b], P[pa:pb], Identidad, tol, out[:0], buf[:0], pluma)
+				out, buf = t.aplanarOps(ops[a:b], P[pa:pb], antes, tol, out[:0], buf[:0], pluma)
 				// Un trozo nuevo si lo que se espera no cabe en el actual (si aun así crece, da igual).
 				if est := segsEstimados(out, fino); cap(lh.S)-len(lh.S) < est {
 					if len(lh.S) > 0 {
@@ -383,9 +440,6 @@ func segsEstimados(ps []Polilinea, fino bool) int {
 	return 16*n + 64
 }
 
-// minSalto: periodos seguidos fuera de lo visible a partir de los que se saltan sin cortar los guiones uno a uno.
-const minSalto = 64
-
 // tramoVisible da entre qué posiciones (0 a 1) del segmento está dentro de r; si no lo toca, da 1, 1.
 func tramoVisible(x0, y0, x1, y1 float64, r *Rect) (float64, float64) {
 	a, b := 0.0, 1.0
@@ -403,96 +457,6 @@ func tramoVisible(x0, y0, x1, y1 float64, r *Rect) (float64, float64) {
 		return 1, 1
 	}
 	return a, b
-}
-
-// aplicarGuiones corta las polilíneas en guiones. Los que caen lejos de ver (si no es nil) no se hacen.
-func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate int, ver *Rect) []Polilinea {
-	var out []Polilinea
-	n := len(g)
-	if n%2 == 1 {
-		g = append(append([]float64{}, g...), g...)
-		n *= 2
-	}
-	limite := 5_000_000
-	for _, p := range ps {
-		pts := p.P
-		if p.Cerrada && len(pts) >= 4 {
-			pts = append(append([]float64{}, pts...), pts[0], pts[1])
-		}
-		// Estado del patrón al principio de cada subtrazado.
-		f := math.Mod(fase, total)
-		if f < 0 {
-			f += total
-		}
-		k := 0
-		for f > g[k] || f == g[k] && f > 0 { // un guion de longitud cero al empezar se queda
-			f -= g[k]
-			k = (k + 1) % n
-		}
-		restante := g[k] - f
-		on := k%2 == 0
-		var cur []float64
-		if on {
-			cur = append(cur, pts[0], pts[1])
-		}
-		for i := 0; i+3 < len(pts); i += 2 {
-			x0, y0, x1, y1 := pts[i], pts[i+1], pts[i+2], pts[i+3]
-			lseg := math.Hypot(x1-x0, y1-y0)
-			pos := 0.0
-			va, vb := 0.0, lseg
-			if ver != nil && lseg > minSalto*total {
-				va, vb = tramoVisible(x0, y0, x1, y1, ver)
-				va, vb = va*lseg, vb*lseg
-			}
-			for lseg-pos > restante {
-				if !on && (pos < va || pos > vb) {
-					// En un hueco y fuera de la vista: tantos periodos enteros como quepan hasta lo visible o el final.
-					hasta := lseg
-					if pos < va {
-						hasta = va
-					}
-					if q := math.Floor((hasta-pos)/total) - 2; q >= minSalto {
-						pos += q * total
-					}
-				}
-				pos += restante
-				t := pos / lseg
-				x, y := x0+(x1-x0)*t, y0+(y1-y0)*t
-				if on {
-					if remate == 2 && len(cur) == 2 && cur[0] == x && cur[1] == y {
-						// Un guion de longitud cero con remates cuadrados es un cuadrado orientado como la
-						// línea (8.4.3.6): se le da un largo despreciable para no perder la dirección.
-						x, y = x+(x1-x0)/lseg*1e-6*total, y+(y1-y0)/lseg*1e-6*total
-					}
-					cur = append(cur, x, y)
-					out = append(out, Polilinea{P: cur})
-					cur = nil
-				} else {
-					cur = append(cur[:0], x, y)
-				}
-				on = !on
-				k = (k + 1) % n
-				restante = g[k]
-				if limite--; limite < 0 {
-					return out
-				}
-				if restante <= 0 {
-					restante = 0
-					if g[(k+1)%n] <= 0 {
-						restante = 1e-9 * total
-					}
-				}
-			}
-			restante -= lseg - pos
-			if on {
-				cur = append(cur, x1, y1)
-			}
-		}
-		if on && len(cur) >= 4 {
-			out = append(out, Polilinea{P: cur})
-		}
-	}
-	return out
 }
 
 // poligono añade un polígono (espacio de usuario) transformado, siempre con la misma orientación.

@@ -967,8 +967,12 @@ func (it *Interprete) coberturaTrazo() *Cobertura {
 	if it.tr.Vacio() || lim.Vacio() {
 		return nil
 	}
-	l := it.lineas.Reiniciar()
-	tinta := float32(Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l, lim))
+	return cubreTrazo(&it.tr, it.gs.CTM, it.gs.Estilo, it.lineas.Reiniciar(), lim)
+}
+
+// cubreTrazo da lo que cubre un trazo, ya con su tinta (ver Trazar).
+func cubreTrazo(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim IRect) *Cobertura {
+	tinta := float32(Trazar(t, ctm, e, l, lim))
 	cov := Rasterizar(l, lim, false)
 	if cov != nil && tinta < 1 {
 		for i := range cov.A {

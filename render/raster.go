@@ -103,6 +103,8 @@ type Lineas struct {
 	pisa bool
 	// mirar: puede dar más de una vuelta a algún punto, o unas en un sentido y otras en el otro (ver windings.go).
 	mirar bool
+	// guiones: si no es nil, no hay más que lo que sale de cortarlos, dentro de la caja (ver dashes.go).
+	guiones *dashedStroke
 }
 
 // NSegs: número de segmentos, con los de los trozos.
@@ -147,7 +149,7 @@ func (l *Lineas) Reiniciar() *Lineas {
 	clear(l.Trozos)
 	l.Trozos = l.Trozos[:0]
 	l.MinX, l.MinY, l.MaxX, l.MaxY = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
-	l.ver, l.pisa, l.mirar = nil, false, false
+	l.ver, l.pisa, l.mirar, l.guiones = nil, false, false, nil
 	return l
 }
 
@@ -191,7 +193,7 @@ func (c *Cobertura) Soltar() {
 
 func (l *Lineas) Caja() Rect { return Rect{l.MinX, l.MinY, l.MaxX, l.MaxY} }
 
-func (l *Lineas) Vacia() bool { return len(l.S) == 0 && len(l.Trozos) == 0 }
+func (l *Lineas) Vacia() bool { return len(l.S) == 0 && len(l.Trozos) == 0 && l.guiones == nil }
 
 var poolAcc = sync.Pool{}
 
@@ -233,6 +235,9 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 	r = r.Interseca(lim)
 	if r.Vacio() {
 		return nil
+	}
+	if l.guiones != nil {
+		return l.guiones.rasterize(r)
 	}
 	w, h := r.W(), r.H()
 	cov := &Cobertura{R: r, A: pedirCov(w * h)}

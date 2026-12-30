@@ -197,6 +197,13 @@ func TestTrazadoCrece(t *testing.T) {
 	}
 }
 
+func coberturaEn(c *Cobertura, x, y int) float32 {
+	if x < c.R.X0 || x >= c.R.X1 || y < c.R.Y0 || y >= c.R.Y1 {
+		return 0
+	}
+	return c.A[(y-c.R.Y0)*c.R.W()+x-c.R.X0]
+}
+
 // Saltarse los guiones que no se ven no cambia los que se ven, y una línea larguísima no deja sin pintar las siguientes.
 func TestGuionesLejanos(t *testing.T) {
 	lim := IRect{0, 0, 200, 200}
@@ -214,12 +221,11 @@ func TestGuionesLejanos(t *testing.T) {
 			Trazar(&tr, Identidad, e, a, lim)
 			Trazar(&tr, Identidad, e, b)
 			ca, cb := Rasterizar(a, lim, false), Rasterizar(b, lim, false)
-			if ca.R != cb.R {
-				t.Fatalf("caso %d %v: cajas %v y %v", caso, p, ca.R, cb.R)
-			}
-			for i := range ca.A {
-				if absF(ca.A[i]-cb.A[i]) > 0.001 {
-					t.Fatalf("caso %d %v: en %d da %v y debe ser %v", caso, p, i, ca.A[i], cb.A[i])
+			for y := range lim.Y1 {
+				for x := range lim.X1 {
+					if va, vb := coberturaEn(ca, x, y), coberturaEn(cb, x, y); absF(va-vb) > 0.001 {
+						t.Fatalf("caso %d %v: en %d, %d da %v y debe ser %v", caso, p, x, y, va, vb)
+					}
 				}
 			}
 		}
@@ -261,7 +267,10 @@ func TestTrazoSoloLoVisible(t *testing.T) {
 			Trazar(&tr, ctm, e, l, lim)
 			return Rasterizar(l, lim, false).entera(), l.NSegs()
 		}
-		todo, n := cubre(0)
+		todo, _ := cubre(0)
+		l := NuevasLineas()
+		Trazar(&tr, ctm, e, l)
+		n := l.NSegs()
 		solo, m := cubre(16)
 		if m == 0 || m*10 > n {
 			t.Errorf("caso %d: quedan %d segmentos de %d", caso, m, n)

@@ -254,7 +254,7 @@ func (q *colaFranjas) recortar(e *elemCola, cov []float32, x, y int) {
 // encolarLineasT es encolarLineas; con tinta, el elemento es un trazo de tinta parcial y se agrupa con el
 // anterior si también lo es y del mismo color (ver componerGrupo).
 func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa float32, tinta bool, rec *Cobertura) bool {
-	if sinCola || c.ko || len(l.Trozos) > 0 || len(l.S)/4 > maxSegsCola || alfa <= 0 {
+	if sinCola || c.ko || len(l.Trozos) > 0 || l.guiones != nil || len(l.S)/4 > maxSegsCola || alfa <= 0 {
 		c.vaciarCola()
 		return false
 	}
