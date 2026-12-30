@@ -67,3 +67,12 @@ func TestThousandsOfUpdates(t *testing.T) {
 		t.Errorf("a page %v wide, want 150", w)
 	}
 }
+
+// Lengths that do not fit in the file, or in an integer.
+func TestLengthTooLong(t *testing.T) {
+	for _, length := range []string{"9223372036854775807", "99999999999999999999", "-9223372036854775808", "1e300", "2147483648", "123456789012345678"} {
+		if got := inFile(t, "<< /Length "+length+" >>\nstream\n"+contentInClear+"\nendstream"); got != contentInClear {
+			t.Errorf("length %s: %q", length, got)
+		}
+	}
+}
