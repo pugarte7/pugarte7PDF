@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -348,6 +350,34 @@ func TestGlyphsByCode(t *testing.T) {
 	} {
 		if got := drawn(t, bars(10).with("cmap", cmapOf(c.cmaps...)), c.flags, c.extra, c.text...); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// A symbol font of the system stands in for the one of the same name that is not embedded: it only knows codes.
+func TestSystemSymbolFont(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.ttf")
+	font := bars(10).with("cmap", cmapOf(subtable{1, 0, format0(map[int]int{'A': 1, 0x9F: 2, 0xFC: 3})}, subtable{3, 0, format4(map[int]int{0xF041: 1, 0xF09F: 2, 0xF0FC: 3})}))
+	if err := os.WriteFile(path, montarTT(font, 0), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &fuentesSis
+	s.mu.Lock()
+	old := s.ficheros
+	s.ficheros = func() map[string]string { return map[string]string{"testsymbols": path} }
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.ficheros = old
+		s.mu.Unlock()
+	}()
+	for _, c := range []struct {
+		flags int
+		extra string
+	}{{4, ""}, {4, "/Encoding /WinAnsiEncoding"}, {32, "/Encoding /WinAnsiEncoding"}} {
+		dict := fmt.Sprintf("<< /Type /Font /Subtype /TrueType /BaseFont /TestSymbols /FontDescriptor << /Type /FontDescriptor /FontName /TestSymbols /Flags %d >> %s >>", c.flags, c.extra)
+		if got := drawnWith(t, [][2]string{{dict, ""}}, "A", "\xFC"); got != "1 3" {
+			t.Errorf("flags %d %s: %s, want 1 3", c.flags, c.extra, got)
 		}
 	}
 }

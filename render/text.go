@@ -76,7 +76,7 @@ type Tipo struct {
 	asia      *fuenteAsia  // para pasar de carácter a CID (ver fuenteasia.go)
 	deAsia    bool         // sin incrustar: prog es el de asia
 	media     int          // ver cidMedia
-	propia    bool         // sustituta con su propia codificación (Symbol, ZapfDingbats)
+	propia    bool         // sustituta con su propia codificación (Symbol, ZapfDingbats, Wingdings...)
 	falta     float64      // ancho de los códigos que no están en /Widths (/MissingWidth)
 	// Type3
 	procs      map[int]*pdf.Stream
@@ -335,7 +335,7 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	e := estiloDe(base, flags)
 	if s := fuenteSustituta(base, e); s != nil {
 		f.sf = s.sf
-		if e.familia == "symbol" || e.familia == "dingbats" {
+		if e.familia == "symbol" || e.familia == "dingbats" || s.cmaps.simbolos != nil && s.cmaps.unicode == nil {
 			f.cmaps, f.propia = s.cmaps, true
 		}
 		return
@@ -555,9 +555,9 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		}
 		g := 0
 		if f.propia {
-			// Symbol y ZapfDingbats: por nombre si /Differences lo dice; si no, por el código.
+			// Por nombre si /Differences lo dice; si no, por el código.
 			if dichos[code] && nombres[code] != "" {
-				if g = f.sf.nombres()[nombres[code]]; g == 0 && r != 0 {
+				if g = f.sf.nombres()[nombres[code]]; g == 0 && r != 0 && f.cmaps.unicode != nil {
 					g = f.cmaps.runa(r)
 				}
 			}
