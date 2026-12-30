@@ -107,7 +107,7 @@ func leerIncrustado(d *pdf.Doc, s *pdf.Stream, prof int) *cmap {
 	if u := s.Dict["UseCMap"]; u != nil && prof < 8 {
 		c.padre = leerCMap(d, u, prof+1)
 		c.espacios = append(c.espacios, c.padre.espacios...)
-		c.coleccion, c.vertical = c.padre.coleccion, c.padre.vertical
+		c.coleccion = c.padre.coleccion
 	}
 	if v, ok := pdf.Int(d.Resolver(s.Dict["WMode"])); ok {
 		c.vertical = v == 1

@@ -146,3 +146,29 @@ func TestNotdefMappings(t *testing.T) {
 		}
 	}
 }
+
+// The writing mode is the one that the CMap itself says, 0 if it says none, whatever the one that it uses has (table 120).
+func TestWModeNotInherited(t *testing.T) {
+	const cid = "1 begincidchar <0041> 9 endcidchar"
+	vertical := &pdf.Stream{Dict: pdf.Dict{"WMode": 1}, Raw: []byte("1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <0042> 7 endcidchar")}
+	for _, c := range []struct {
+		name, sections string
+		more           pdf.Dict
+		want           bool
+	}{
+		{"Identity-V", cid, pdf.Dict{"UseCMap": pdf.Name("Identity-V")}, false},
+		{"UniJIS-UTF16-V", cid, pdf.Dict{"UseCMap": pdf.Name("UniJIS-UTF16-V")}, false},
+		{"a stream", cid, pdf.Dict{"UseCMap": vertical}, false},
+		{"Identity-V, 1 in the dictionary", cid, pdf.Dict{"UseCMap": pdf.Name("Identity-V"), "WMode": 1}, true},
+		{"Identity-H, 1 in the file", "/WMode 1 def " + cid, pdf.Dict{"UseCMap": pdf.Name("Identity-H")}, true},
+		{"none, 1 in the dictionary", cid, pdf.Dict{"WMode": 1}, true},
+	} {
+		m := cmapOf(c.sections, c.more)
+		if m.vertical != c.want {
+			t.Errorf("%s: vertical is %v", c.name, m.vertical)
+		}
+		if got := cids(m, "0041"); got[0] != 9 {
+			t.Errorf("%s: CIDs %v", c.name, got)
+		}
+	}
+}
