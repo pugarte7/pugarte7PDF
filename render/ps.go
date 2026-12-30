@@ -3,8 +3,10 @@ package render
 import (
 	"bytes"
 	"math"
+	"runtime"
 	"slices"
 	"strconv"
+	"sync/atomic"
 
 	"gopdf/pdf"
 )
@@ -184,6 +186,11 @@ const maxLineasPS = 4096 // líneas distintas que se recuerdan
 // cerraba sus propios bloques, se copian sus elementos (los bloques se comparten) en vez de volver a
 // leerla.
 func analizarPS(b []byte) ([]psItem, bool) {
+	if len(b) >= 1<<18 {
+		if prog := analizarLlano(b); prog != nil {
+			return prog, true
+		}
+	}
 	// Los elementos se apilan en plano; al cerrar un bloque, sus elementos se copian a un trozo y en
 	// la lista queda el bloque.
 	plano := make([]psItem, 0, min(len(b)/8, 1<<14)+16)
@@ -274,36 +281,105 @@ func analizarPS(b []byte) ([]psItem, bool) {
 		}
 		w := b[i:j]
 		i = j
-		if op, ok := opDeNombre(w); ok {
-			plano = append(plano, psItem{op: op})
-			continue
+		it, ok := elementoPS(w)
+		if !ok {
+			return nil, false
 		}
-		if v, ent, ok := numeroSimple(w); ok {
-			plano = append(plano, psItem{op: psNum, num: v, entero: ent})
-			continue
-		}
-		v, err := strconv.ParseFloat(string(w), 64)
-		if err != nil {
-			// Número con formato raro (p. ej. radix): lo intentamos como entero.
-			if n, err2 := strconv.ParseInt(string(w), 0, 64); err2 == nil {
-				v = float64(n)
-			} else {
-				return nil, false
-			}
-		}
-		ent := true
-		for _, ch := range w {
-			if ch == '.' || ch == 'e' || ch == 'E' {
-				ent = false
-			}
-		}
-		plano = append(plano, psItem{op: psNum, num: v, entero: ent})
+		plano = append(plano, it)
 	}
 	if len(inicios) > 0 {
 		// Bloques sin cerrar: como antes, solo cuenta lo que había antes del primero de ellos.
 		plano = plano[:inicios[0]]
 	}
 	return sinVacia(plano), empezado
+}
+
+// elementoPS lee una palabra del programa: un operador o un número.
+func elementoPS(w []byte) (psItem, bool) {
+	if op, ok := opDeNombre(w); ok {
+		return psItem{op: op}, true
+	}
+	if v, ent, ok := numeroSimple(w); ok {
+		return psItem{op: psNum, num: v, entero: ent}, true
+	}
+	v, err := strconv.ParseFloat(string(w), 64)
+	if err != nil {
+		// Número con formato raro (p. ej. radix): lo intentamos como entero.
+		n, err := strconv.ParseInt(string(w), 0, 64)
+		if err != nil {
+			return psItem{}, false
+		}
+		v = float64(n)
+	}
+	return psItem{op: psNum, num: v, entero: !bytes.ContainsAny(w, ".eE")}, true
+}
+
+// analizarLlano lee en paralelo un programa largo que no tiene bloques ni comentarios dentro. Nil si no es así.
+func analizarLlano(b []byte) []psItem {
+	i := pdf.SaltarBlancos(b, 0)
+	if i >= len(b) || b[i] != '{' {
+		return nil
+	}
+	b = b[i+1:]
+	if i = bytes.IndexAny(b, "{}%"); i < 0 || b[i] != '}' {
+		return nil
+	}
+	b = b[:i]
+	n := 4 * runtime.NumCPU()
+	cortes := make([]int, n+1) // entre palabras
+	for t := 1; t <= n; t++ {
+		k := max(cortes[t-1], t*len(b)/n)
+		for k < len(b) && pdf.EsRegular(b[k]) {
+			k++
+		}
+		cortes[t] = k
+	}
+	palabras := make([]int, n+1)
+	paralelo(0, n, 1<<30, func(t, fin int) {
+		for ; t < fin; t++ {
+			dentro, cuantas := false, 0
+			for _, c := range b[cortes[t]:cortes[t+1]] {
+				r := pdf.EsRegular(c)
+				if r && !dentro {
+					cuantas++
+				}
+				dentro = r
+			}
+			palabras[t+1] = cuantas
+		}
+	})
+	for t := range n {
+		palabras[t+1] += palabras[t]
+	}
+	prog := make([]psItem, palabras[n])
+	var mal atomic.Bool
+	paralelo(0, n, 1<<30, func(t, fin int) {
+		for ; t < fin; t++ {
+			b, k := b[cortes[t]:cortes[t+1]], palabras[t]
+			for i := 0; i < len(b); {
+				if !pdf.EsRegular(b[i]) {
+					i++
+					continue
+				}
+				j := i + 1
+				for j < len(b) && pdf.EsRegular(b[j]) {
+					j++
+				}
+				it, ok := elementoPS(b[i:j])
+				if !ok {
+					mal.Store(true)
+					return
+				}
+				prog[k] = it
+				k++
+				i = j
+			}
+		}
+	})
+	if mal.Load() || len(prog) == 0 {
+		return nil
+	}
+	return prog
 }
 
 // sinVacia devuelve nil si la lista está vacía (como hacía la versión con append).

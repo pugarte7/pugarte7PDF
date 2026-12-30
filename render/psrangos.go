@@ -186,28 +186,27 @@ func rangosPlantilla(p *plantillaPS, ent []rango, prm func(q int) rango, perez [
 
 // rangoParametro: rango del parámetro q de la plantilla j del tramo en todas sus repeticiones.
 func (t *tramoPS) rangoParametro(j, q int) rango {
-	np := len(t.periodo)
-	n := t.reps
-	if t.constante {
-		n = 1
-	}
-	r := rango{}
-	for k := 0; k < n; k++ {
-		v := t.params[k*np+j][q]
-		e := v == math.Trunc(v)
-		if k == 0 {
-			r = rangoDe(v, v, e)
-			if !r.ok {
-				return rangoTodo
+	if t.rgParam == nil {
+		t.rgParam = make([][]rango, len(t.periodo))
+		for k, ps := range t.params {
+			if k < len(t.periodo) {
+				t.rgParam[k] = make([]rango, len(ps))
+				for q, v := range ps {
+					t.rgParam[k][q] = rangoDe(v, v, v == math.Trunc(v))
+				}
+				continue
 			}
-			continue
+			rg := t.rgParam[k%len(t.periodo)]
+			for q, v := range ps {
+				switch r := &rg[q]; {
+				case !r.ok || v >= r.lo && v <= r.hi && (!r.ent || v == math.Trunc(v)):
+				default:
+					*r = unirRangos(*r, rangoDe(v, v, v == math.Trunc(v)))
+				}
+			}
 		}
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return rangoTodo
-		}
-		r.lo, r.hi, r.ent = math.Min(r.lo, v), math.Max(r.hi, v), r.ent && e
 	}
-	return r
+	return t.rgParam[j][q]
 }
 
 // rangosTramo devuelve los rangos del estado al empezar cada repetición del periodo (un punto fijo si

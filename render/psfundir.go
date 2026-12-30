@@ -2,6 +2,7 @@ package render
 
 import (
 	"math"
+	"runtime"
 	"slices"
 )
 
@@ -207,44 +208,75 @@ func fundirInstancias(inst []instanciaPS, porDivisor bool) ([]instanciaPS, []*pl
 		p   *plantillaPS
 		div uint64
 	}
+	cual := make([]int32, len(inst)) // la forma de cada instancia
+	n := max(1, min(4*runtime.NumCPU(), len(inst)/1024))
+	limite := func(t int) int { return t * len(inst) / n }
+	enTrozos := func(f func(t int)) {
+		paralelo(0, n, umbralParalelo*n, func(t, fin int) {
+			for ; t < fin; t++ {
+				f(t)
+			}
+		})
+	}
+	vistas := make([][]clave, n) // las de cada trozo, por orden de aparición
+	enTrozos(func(t int) {
+		num := map[clave]int32{}
+		divisores := map[*plantillaPS][]int32{}
+		for i := limite(t); i < limite(t+1); i++ {
+			x := &inst[i]
+			k := clave{p: x.p}
+			if porDivisor {
+				qs, ok := divisores[x.p]
+				if !ok {
+					for _, in := range x.p.instr {
+						if in.op == psMod && in.b < 0 {
+							qs = append(qs, -in.b-1)
+						}
+					}
+					divisores[x.p] = qs
+				}
+				for _, q := range qs {
+					k.div = mezclaH(k.div, math.Float64bits(x.params[q]))
+				}
+			}
+			m, ok := num[k]
+			if !ok {
+				m = int32(len(num))
+				num[k] = m
+				vistas[t] = append(vistas[t], k)
+				if m == 64 {
+					break // demasiadas
+				}
+			}
+			cual[i] = m
+		}
+	})
 	var formas []*plantillaPS
 	var divs []uint64
-	num := map[clave]int{}
-	cual := make([]int, len(inst)) // la forma de cada instancia
-	partida := false               // una misma plantilla con varios divisores
-	divisores := map[*plantillaPS][]int32{}
-	for i, x := range inst {
-		k := clave{p: x.p}
-		if porDivisor {
-			qs, ok := divisores[x.p]
-			if !ok {
-				for _, in := range x.p.instr {
-					if in.op == psMod && in.b < 0 {
-						qs = append(qs, -in.b-1)
-					}
-				}
-				divisores[x.p] = qs
+	num := map[clave]int32{}
+	partida := false // una misma plantilla con varios divisores
+	for _, v := range vistas {
+		for _, k := range v {
+			if _, ok := num[k]; ok {
+				continue
 			}
-			for _, q := range qs {
-				k.div = mezclaH(k.div, math.Float64bits(x.params[q]))
-			}
-		}
-		n, ok := num[k]
-		if !ok {
 			if len(formas) >= 64 {
 				return nil, nil
 			}
-			n = len(formas)
-			num[k] = n
-			p := x.p
+			num[k] = int32(len(formas))
+			p := k.p
 			if slices.Contains(formas, p) {
 				c := *p
 				p, partida = &c, true
 			}
 			formas, divs = append(formas, p), append(divs, k.div)
 		}
-		cual[i] = n
 	}
+	enTrozos(func(t int) {
+		for i := limite(t); i < limite(t+1); i++ {
+			cual[i] = num[vistas[t][cual[i]]]
+		}
+	})
 	type sitio struct {
 		f *formaFundida
 		m int
@@ -276,8 +308,8 @@ func fundirInstancias(inst []instanciaPS, porDivisor bool) ([]instanciaPS, []*pl
 	if nuevas == nil && !partida {
 		return nil, nil
 	}
-	// Los parámetros que una repetición no usa llevan el último valor visto: así no ensanchan sus rangos.
-	ult := map[*plantillaPS][]float64{}
+	// Los parámetros que una repetición no usa llevan el último valor visto, o el primero que se ve: así no ensanchan sus
+	// rangos.
 	primero := func(f *formaFundida) []float64 {
 		u := make([]float64, len(f.de[0]))
 		falta := len(u)
@@ -302,42 +334,59 @@ func fundirInstancias(inst []instanciaPS, porDivisor bool) ([]instanciaPS, []*pl
 		}
 		return u
 	}
+	primeros := map[*formaFundida][]float64{}
+	for _, d := range destino {
+		if d.f != nil && primeros[d.f] == nil {
+			primeros[d.f] = primero(d.f)
+		}
+	}
 	out := make([]instanciaPS, len(inst))
-	var trozo []float64
-	for i, x := range inst {
-		d := destino[cual[i]]
-		if d.f == nil {
-			out[i] = instanciaPS{formas[cual[i]], x.params}
-			continue
-		}
-		u, ok := ult[d.f.p]
-		if !ok {
-			u = primero(d.f)
-			ult[d.f.p] = u
-		}
-		for q, o := range d.f.de[d.m] {
-			switch {
-			case o >= 0:
-				u[q] = x.params[o]
-			case o == siSi:
-				u[q] = 1
-			case o == siNo:
-				u[q] = 0
+	enTrozos(func(t int) {
+		ult := make([][]float64, len(destino))
+		for k, d := range destino {
+			if d.f == nil {
+				continue
+			}
+			for m := range k { // la misma lista para todas las que se funden en una
+				if destino[m].f == d.f {
+					ult[k] = ult[m]
+				}
+			}
+			if ult[k] == nil {
+				ult[k] = slices.Clone(primeros[d.f])
 			}
 		}
-		if len(trozo) < len(u) {
-			trozo = make([]float64, max(1<<14, len(u)))
+		var trozo []float64
+		for i := limite(t); i < limite(t+1); i++ {
+			x, d, u := &inst[i], &destino[cual[i]], ult[cual[i]]
+			if d.f == nil {
+				out[i] = instanciaPS{formas[cual[i]], x.params}
+				continue
+			}
+			for q, o := range d.f.de[d.m] {
+				switch {
+				case o >= 0:
+					u[q] = x.params[o]
+				case o == siSi:
+					u[q] = 1
+				case o == siNo:
+					u[q] = 0
+				}
+			}
+			if len(trozo) < len(u) {
+				trozo = make([]float64, max(1<<12, len(u)))
+			}
+			copy(trozo, u)
+			out[i] = instanciaPS{d.f.p, trozo[:len(u):len(u)]}
+			trozo = trozo[len(u):]
 		}
-		copy(trozo, u)
-		out[i] = instanciaPS{d.f.p, trozo[:len(u):len(u)]}
-		trozo = trozo[len(u):]
-	}
+	})
 	return out, nuevas
 }
 
 // mascarasARestos cambia x and 2^n - 1 por x mod 2^n donde los rangos demuestran que x es un entero que no es negativo
 // (da lo mismo, y así los dos se funden). Si no cambia nada, devuelve inst.
-func mascarasARestos(inst []instanciaPS, dom []float64) []instanciaPS {
+func mascarasARestos(inst []instanciaPS, dom []float64, n int) []instanciaPS {
 	esMascara := func(in *instrPS) bool { return in.op == psAnd && in.tp == tpInt && in.a >= 0 && in.b < 0 }
 	hay := false
 	conocidas := []*plantillaPS{}
@@ -386,18 +435,19 @@ func mascarasARestos(inst []instanciaPS, dom []float64) []instanciaPS {
 	for k := range S {
 		S[k] = rangoDe(dom[2*k], dom[2*k+1], false)
 	}
-	out := make([]instanciaPS, len(inst))
-	var R []rango
-	for i, x := range inst {
-		out[i] = x
-		if len(S) != x.p.nIn {
-			S = make([]rango, x.p.nIn)
-		}
-		R = append(R[:0], S...)
-		var cuales uint64
-		params := x.params
-		for k := range x.p.instr {
-			in := &x.p.instr[k]
+	out := slices.Clone(inst)
+	cambios := make([]uint64, len(inst))
+	// pasar sigue los rangos por las instancias [a, b), que empiezan en S, y da los del final. Con apuntar, deja en out los
+	// parámetros cambiados y en cambios qué instrucciones cambian.
+	pasar := func(a, b int, S []rango, apuntar bool) []rango {
+		S = slices.Clone(S)
+		var R []rango
+		for i := a; i < b; i++ {
+			x := &inst[i]
+			if len(S) != x.p.nIn {
+				S = make([]rango, x.p.nIn)
+			}
+			R = append(R[:0], S...)
 			r := func(o int32) rango {
 				if o >= 0 {
 					return R[o]
@@ -405,37 +455,67 @@ func mascarasARestos(inst []instanciaPS, dom []float64) []instanciaPS {
 				v := x.params[-o-1]
 				return rangoDe(v, v, v == math.Trunc(v))
 			}
-			var b, c rango
-			conB, conC := leeOperandos(in.op)
-			if conB {
-				b = r(in.b)
+			for k := range x.p.instr {
+				in := &x.p.instr[k]
+				var b, c rango
+				conB, conC := leeOperandos(in.op)
+				if conB {
+					b = r(in.b)
+				}
+				if conC {
+					c = r(in.c)
+				}
+				a := r(in.a)
+				R = append(R, rangoOperacion(in.op, in.tp, a, b, c))
+				if !apuntar || k >= 64 || !esMascara(in) || !a.ok || !a.ent || a.lo < 0 || a.hi >= 1<<52 {
+					continue
+				}
+				m := x.params[-in.b-1]
+				if m < 1 || m >= 1<<31 || m != math.Trunc(m) || int64(m)&(int64(m)+1) != 0 || usosParametro(x.p, in.b) != 1 {
+					continue
+				}
+				if cambios[i] == 0 {
+					out[i].params = slices.Clone(x.params)
+				}
+				out[i].params[-in.b-1] = m + 1
+				cambios[i] |= 1 << k
 			}
-			if conC {
-				c = r(in.c)
+			S = S[:0]
+			for _, s := range x.p.salidas {
+				S = append(S, R[s])
 			}
-			a := r(in.a)
-			R = append(R, rangoOperacion(in.op, in.tp, a, b, c))
-			if k >= 64 || !esMascara(in) || !a.ok || !a.ent || a.lo < 0 || a.hi >= 1<<52 {
-				continue
-			}
-			m := x.params[-in.b-1]
-			if m < 1 || m >= 1<<31 || m != math.Trunc(m) || int64(m)&(int64(m)+1) != 0 || usosParametro(x.p, in.b) != 1 {
-				continue
-			}
-			if cuales == 0 {
-				params = slices.Clone(params)
-			}
-			params[-in.b-1] = m + 1
-			cuales |= 1 << k
 		}
-		if cuales != 0 {
-			out[i] = instanciaPS{nueva(x.p, cuales), params}
+		return S
+	}
+	// En n trozos a la vez: cada uno empieza unas instancias antes con los rangos que hay cerca del principio, y si así llega
+	// a los del final del trozo anterior (cada resto los vuelve a acotar) da lo mismo que ir seguido. Si no, se repite.
+	limite := func(t int) int { return t * len(inst) / n }
+	inicios, finales := make([][]rango, n), make([][]rango, n)
+	supuestos := S
+	if n > 1 {
+		supuestos = pasar(0, min(256, len(inst)), S, false)
+	}
+	paralelo(0, n, umbralParalelo*n, func(t, fin int) {
+		for ; t < fin; t++ {
+			inicios[t] = S
+			if t > 0 {
+				inicios[t] = pasar(max(0, limite(t)-64), limite(t), supuestos, false)
+			}
+			finales[t] = pasar(limite(t), limite(t+1), inicios[t], true)
 		}
-		N := make([]rango, len(x.p.salidas))
-		for k, s := range x.p.salidas {
-			N[k] = R[s]
+	})
+	for t := 1; t < n; t++ {
+		if !slices.Equal(inicios[t], finales[t-1]) {
+			for i := limite(t); i < limite(t+1); i++ {
+				out[i], cambios[i] = inst[i], 0
+			}
+			finales[t] = pasar(limite(t), limite(t+1), finales[t-1], true)
 		}
-		S = N
+	}
+	for i, c := range cambios {
+		if c != 0 {
+			out[i].p = nueva(inst[i].p, c)
+		}
 	}
 	return out
 }

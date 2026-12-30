@@ -2,10 +2,11 @@ package render
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"runtime"
-	"strconv"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -709,6 +710,7 @@ type tramoPS struct {
 	vigilar    []int
 	nEstado    int
 	jit        *tramoJIT // código nativo del tramo (nil: se interpreta)
+	rgParam    [][]rango // rango de cada parámetro, cuando se pide
 }
 
 type funcionPS struct {
@@ -723,18 +725,14 @@ type funcionPS struct {
 // GOPDF_SINFUNDIR=1 desactiva la fusión de plantillas (para medir y comparar).
 var sinFundirPS = os.Getenv("GOPDF_SINFUNDIR") != ""
 
-func compilarPS(prog []psItem, dom, rng []float64) Funcion {
-	nIn := len(dom) / 2
-	nOut := len(rng) / 2
-	if nIn == 0 || nOut == 0 {
-		return nil
-	}
+// instanciar corta el programa en tramos y ejecuta cada uno de forma simbólica, a partir de una pila con esos tipos.
+// Devuelve los tramos y los tipos con que acaba la pila. Si el programa es muy largo y sus pasos casi no se repiten, con
+// puedeParar se para al principio de un tramo y dice por qué elemento va.
+func instanciar(prog []psItem, tipos []uint8, plantillas map[uint64]*plantillaPS, puedeParar bool) (inst []instanciaPS, _ []uint8, hecho int, ok bool) {
 	c := &constructorPS{cse: map[claveNodo]int32{}}
-	tipos := make([]uint8, nIn)
+	tipos = slices.Clone(tipos)
 	c.reiniciar(tipos)
-	plantillas := map[uint64]*plantillaPS{}
-	var inst []instanciaPS
-	inicio := nIn
+	inicio := len(tipos)
 	// Un tramo solo depende de sus elementos y de los tipos con que empieza: si repite los de un tramo
 	// anterior, se reutiliza su plantilla y sus parámetros sin volver a ejecutarlo. Los tramos vistos se
 	// buscan por una huella de sus tipos y sus primeros elementos.
@@ -758,7 +756,7 @@ func compilarPS(prog []psItem, dom, rng []float64) Funcion {
 		return h
 	}
 	segIni, hIni := 0, uint64(0)
-	memo := true
+	memo := puedeParar
 	nBusca, aciertos, revisado := 0, 0, false
 	tiposIni := append([]uint8(nil), tipos...)
 	cerrar := func() {
@@ -774,6 +772,9 @@ func compilarPS(prog []psItem, dom, rng []float64) Funcion {
 			if !revisado && nBusca >= 2048 {
 				revisado = true
 				memo = aciertos >= nBusca/4 // si los tramos casi no se repiten, no compensa
+				if !memo && len(prog)-k >= minTrozosPS {
+					return inst, tipos, k, true
+				}
 			}
 			for memo {
 				nBusca++
@@ -804,7 +805,7 @@ func compilarPS(prog []psItem, dom, rng []float64) Funcion {
 		op := prog[k].op
 		extra := c.elemento(prog, k)
 		if c.fallo {
-			return nil
+			return nil, nil, 0, false
 		}
 		k += extra
 		if k == len(prog)-1 {
@@ -822,23 +823,197 @@ func compilarPS(prog []psItem, dom, rng []float64) Funcion {
 		}
 	}
 	cerrar()
-	if len(tipos) < nOut {
+	return inst, tipos, len(prog), true
+}
+
+// minTrozosPS: elementos que tienen que faltar para que compense seguir en paralelo.
+const minTrozosPS = 1 << 15
+
+// instanciarTrozos es instanciar por trozos, en paralelo. Dónde acaba cada tramo solo depende de la altura de la pila, que
+// se sigue sin ejecutar nada; los tipos con que empieza cada trozo se suponen, que casi siempre son los mismos, y si al
+// acabar el anterior no lo son se hace todo seguido.
+func instanciarTrozos(prog []psItem, tipos []uint8, plantillas map[uint64]*plantillaPS) ([]instanciaPS, []uint8, bool) {
+	seguido := func() ([]instanciaPS, []uint8, bool) {
+		inst, fin, _, ok := instanciar(prog, tipos, plantillas, false)
+		return inst, fin, ok
+	}
+	n := 4 * runtime.NumCPU()
+	type trozo struct {
+		sube, minimo int // la altura al acabar y la menor tras un cálculo, desde la del principio
+		mal          bool
+		ini          int // donde empieza el primer tramo que empieza en él; -1 si ninguno
+		inst         []instanciaPS
+		fin          []uint8
+		nuevas       map[uint64]*plantillaPS
+	}
+	ts := make([]trozo, n)
+	limite := func(t int) int { return t * len(prog) / n }
+	// sigue da la altura tras el elemento k.
+	sigue := func(h, k int) (int, bool) {
+		switch op := prog[k].op; op {
+		case psNum, psTrue, psFalse, psDup:
+			return h + 1, true
+		case psPop:
+			return h - 1, true
+		case psExch, psIndex:
+			return h, true
+		case psRoll:
+			return h - 2, true
+		case psCopy:
+			if k == 0 || prog[k-1].op != psNum {
+				return 0, false
+			}
+			return h - 1 + int(prog[k-1].num), true
+		case psBloque, psIf, psIfelse:
+			return 0, false
+		default:
+			return h + 1 - psAridad(op), true
+		}
+	}
+	paralelo(0, n, 1<<30, func(t, fin int) {
+		for ; t < fin; t++ {
+			h, ok := 0, true
+			ts[t].minimo = math.MaxInt32
+			for k := limite(t); k < limite(t+1); k++ {
+				if h, ok = sigue(h, k); !ok {
+					ts[t].mal = true
+					break
+				}
+				if computacional(prog[k].op) {
+					ts[t].minimo = min(ts[t].minimo, h)
+				}
+			}
+			ts[t].sube = h
+		}
+	})
+	// Un tramo acaba al volver a la altura con que empezó o a otra menor: esta solo baja.
+	alturas, inicios := make([]int, n), make([]int, n)
+	h, inicio := len(tipos), len(tipos)
+	for t := range ts {
+		if ts[t].mal {
+			return seguido()
+		}
+		alturas[t], inicios[t] = h, inicio
+		inicio = min(inicio, h+ts[t].minimo)
+		h += ts[t].sube
+	}
+	if inicio != len(tipos) {
+		return seguido()
+	}
+	paralelo(1, n, 1<<30, func(t, fin int) {
+		for ; t < fin; t++ {
+			ts[t].ini = -1
+			h := alturas[t]
+			for k := limite(t); k < limite(t+1); k++ {
+				h, _ = sigue(h, k)
+				if computacional(prog[k].op) && h <= inicio && k+1 < len(prog) {
+					ts[t].ini = k + 1
+					break
+				}
+			}
+		}
+	})
+	finDe := func(t int) int {
+		for t++; t < n; t++ {
+			if ts[t].ini >= 0 {
+				return ts[t].ini
+			}
+		}
+		return len(prog)
+	}
+	var fallo atomic.Bool
+	paralelo(0, n, 1<<30, func(t, fin int) {
+		for ; t < fin && !fallo.Load(); t++ {
+			x := &ts[t]
+			if x.ini < 0 {
+				continue
+			}
+			x.nuevas = maps.Clone(plantillas)
+			var ok bool
+			if x.inst, x.fin, _, ok = instanciar(prog[x.ini:finDe(t)], tipos, x.nuevas, false); !ok {
+				fallo.Store(true)
+			}
+		}
+	})
+	if fallo.Load() {
+		return seguido() // que falle, si tiene que fallar, por lo mismo
+	}
+	// Cada trozo ha hecho sus plantillas: las iguales tienen que ser una sola.
+	total, ult := 0, 0
+	for t := range ts {
+		if ts[t].ini < 0 {
+			continue
+		}
+		if finDe(t) < len(prog) && !igualesTipos(ts[t].fin, tipos) {
+			return seguido()
+		}
+		total += len(ts[t].inst)
+		ult = t
+	}
+	inst := make([]instanciaPS, 0, total)
+	for t := range ts {
+		cambia := map[*plantillaPS]*plantillaPS{}
+		for h, p := range ts[t].nuevas {
+			if q, ok := plantillas[h]; !ok {
+				plantillas[h] = p
+			} else if q != p {
+				cambia[p] = q
+			}
+		}
+		if len(cambia) > 0 {
+			for i := range ts[t].inst {
+				if q := cambia[ts[t].inst[i].p]; q != nil {
+					ts[t].inst[i].p = q
+				}
+			}
+		}
+		inst = append(inst, ts[t].inst...)
+	}
+	return inst, ts[ult].fin, true
+}
+
+func compilarPS(prog []psItem, dom, rng []float64) Funcion {
+	nIn := len(dom) / 2
+	nOut := len(rng) / 2
+	if nIn == 0 || nOut == 0 {
+		return nil
+	}
+	plantillas := map[uint64]*plantillaPS{}
+	inst, tipos, hecho, ok := instanciar(prog, make([]uint8, nIn), plantillas, true)
+	if ok && hecho < len(prog) {
+		// Los pasos casi no se repiten y falta mucho.
+		var resto []instanciaPS
+		if resto, tipos, ok = instanciarTrozos(prog[hecho:], tipos, plantillas); ok {
+			inst = append(inst, resto...)
+		}
+	}
+	if !ok || len(tipos) < nOut {
 		return nil
 	}
 	f := &funcionPS{nIn: nIn, nOut: nOut, dom: dom, rng: rng}
-	f.tramos = agruparTramos(inst)
-	if len(f.tramos) > 16 && !sinFundirPS {
-		inst = mascarasARestos(inst, dom)
-		for _, porDivisor := range []bool{false, true} {
-			fund, _ := fundirInstancias(inst, porDivisor)
-			if fund == nil {
-				continue
+	cortes := buscarTramos(inst)
+	fundir := len(cortes) > 16 && !sinFundirPS
+	if fundir {
+		restos := mascarasARestos(inst, dom, max(1, min(4*runtime.NumCPU(), len(inst)/1024)))
+		// Fundidas sin separar por divisores y separando.
+		var fund [2][]instanciaPS
+		var suyos [2][]corteTramo
+		paralelo(0, 2, umbralParalelo, func(k, fin int) {
+			for ; k < fin; k++ {
+				if fund[k], _ = fundirInstancias(restos, k == 1); fund[k] != nil {
+					suyos[k] = buscarTramos(fund[k])
+				}
 			}
-			// Separar por divisores compensa mientras no trocee.
-			if t := agruparTramos(fund); len(t) < len(f.tramos)/2 || porDivisor && len(t) <= len(f.tramos)+8 && len(t) <= 32 {
-				f.tramos = t
+		})
+		for k, n := range [2]int{len(suyos[0]), len(suyos[1])} {
+			// Separar compensa mientras no trocee.
+			if fund[k] != nil && (n < len(cortes)/2 || k == 1 && n <= len(cortes)+8 && n <= 32) {
+				inst, cortes = fund[k], suyos[k]
 			}
 		}
+	}
+	f.tramos = montarTramos(inst, cortes)
+	if fundir {
 		f.tramos = partirExtremos(f.tramos)
 		for i := range f.tramos {
 			f.tramos[i].simplificar()
@@ -877,63 +1052,61 @@ func (f *funcionPS) volcar() {
 	}
 }
 
-// agruparTramos busca repeticiones de periodos cortos en la secuencia de instancias.
-func agruparTramos(inst []instanciaPS) []tramoPS {
-	var out []tramoPS
+// corteTramo: desde la instancia ini, reps veces un periodo.
+type corteTramo struct{ ini, periodo, reps int }
+
+// buscarTramos busca repeticiones de periodos cortos en la secuencia de instancias.
+func buscarTramos(inst []instanciaPS) []corteTramo {
+	var out []corteTramo
 	for i := 0; i < len(inst); {
 		mejorP, mejorR := 1, 1
 		for p := 1; p <= 8 && i+p <= len(inst); p++ {
-			r := 1
-			for i+(r+1)*p <= len(inst) {
-				ok := true
-				for j := 0; j < p; j++ {
-					if inst[i+r*p+j].p != inst[i+j].p {
-						ok = false
-						break
-					}
-				}
-				if !ok {
-					break
-				}
-				r++
+			k := i + p
+			for k < len(inst) && inst[k].p == inst[k-p].p {
+				k++
 			}
-			if r*p > mejorR*mejorP && r >= 2 {
+			if r := (k - i) / p; r*p > mejorR*mejorP && r >= 2 {
 				mejorP, mejorR = p, r
 			}
 		}
-		t := tramoPS{reps: mejorR}
-		for j := 0; j < mejorP; j++ {
-			t.periodo = append(t.periodo, inst[i+j].p)
-		}
-		t.nEstado = t.periodo[0].nIn
-		for _, p := range t.periodo {
+		out = append(out, corteTramo{i, mejorP, mejorR})
+		i += mejorR * mejorP
+	}
+	return out
+}
+
+func montarTramos(inst []instanciaPS, cortes []corteTramo) []tramoPS {
+	out := make([]tramoPS, 0, len(cortes))
+	for _, c := range cortes {
+		inst := inst[c.ini : c.ini+c.periodo*c.reps]
+		t := tramoPS{reps: c.reps, periodo: make([]*plantillaPS, c.periodo)}
+		for j := range t.periodo {
+			p := inst[j].p
+			t.periodo[j] = p
 			t.nEstado = max(t.nEstado, p.nIn, len(p.salidas))
 		}
 		// ¿Constantes iguales en todas las repeticiones?
-		t.constante = mejorR >= 2
-		for r := 1; r < mejorR && t.constante; r++ {
-			for j := 0; j < mejorP && t.constante; j++ {
-				a, b := inst[i+j].params, inst[i+r*mejorP+j].params
-				for q := range a {
-					if math.Float64bits(a[q]) != math.Float64bits(b[q]) {
-						t.constante = false
-						break
-					}
+		t.constante = c.reps >= 2
+		for k := c.periodo; k < len(inst) && t.constante; k++ {
+			a, b := inst[k-c.periodo].params, inst[k].params
+			for q := range a {
+				if math.Float64bits(a[q]) != math.Float64bits(b[q]) {
+					t.constante = false
+					break
 				}
 			}
 		}
-		n := mejorR * mejorP
 		if t.constante {
-			n = mejorP
+			inst = inst[:c.periodo]
 		}
-		for k := 0; k < n; k++ {
-			t.params = append(t.params, inst[i+k].params)
+		t.params = make([][]float64, len(inst))
+		for k := range inst {
+			t.params[k] = inst[k].params
 		}
 		if t.constante {
 			t.analizarCiclo()
 		}
 		out = append(out, t)
-		i += mejorR * mejorP
 	}
 	return out
 }
@@ -1499,13 +1672,13 @@ func (f *funcionPS) tramoCiclos(l *lotePS, t *tramoPS, n int) {
 	l.S = append(l.S[:0], fin...)
 }
 
-// razonFalloPS guarda dónde falló la última compilación (para depurar).
-var razonFalloPS string
+// razonFalloPS guarda en qué línea falló la última compilación (para depurar).
+var razonFalloPS atomic.Int64
 
 func (c *constructorPS) fallar() {
 	if !c.fallo {
 		_, _, linea, _ := runtime.Caller(1)
-		razonFalloPS = "linea " + strconv.Itoa(linea)
+		razonFalloPS.Store(int64(linea))
 	}
 	c.fallo = true
 }

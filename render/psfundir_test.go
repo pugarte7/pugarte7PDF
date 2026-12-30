@@ -94,7 +94,7 @@ func TestFundirPlantillas(t *testing.T) {
 		ip := &interpretePS{prog: prog, dom: d, rng: rng, nOut: 2}
 		fc := compilarPS(prog, d, rng)
 		if fc == nil {
-			t.Fatalf("no compila (%s): %.300s", razonFalloPS, src)
+			t.Fatalf("no compila (línea %d): %.300s", razonFalloPS.Load(), src)
 		}
 		f := fc.(*funcionPS)
 		if len(f.tramos) <= 12 {

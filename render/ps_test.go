@@ -33,7 +33,7 @@ func TestCompiladoIgualInterprete(t *testing.T) {
 		t0 := time.Now()
 		fc := compilarPS(prog, dom, rng)
 		if fc == nil {
-			t.Fatalf("%s: no compila (%s)", nombre, razonFalloPS)
+			t.Fatalf("%s: no compila (línea %d)", nombre, razonFalloPS.Load())
 		}
 		f := fc.(*funcionPS)
 		np := 0
