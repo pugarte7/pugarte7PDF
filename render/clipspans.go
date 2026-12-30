@@ -762,39 +762,9 @@ func (it *Interprete) rellenoAplazable() bool {
 	if sinColor(gs.Relleno.Esp) {
 		return false
 	}
-	var p []float64
-	for _, q := range it.tr.Aplanar(gs.CTM, tolAplanado) {
-		if len(q.P) < 6 {
-			continue // subtrazados de un punto o una línea: no pintan
-		}
-		if p != nil {
-			return false
-		}
-		p = q.P
-	}
-	if p == nil {
-		return false
-	}
-	n := len(p) / 2
-	if n > 4 && p[0] == p[2*n-2] && p[1] == p[2*n-1] {
-		n--
-	}
-	if n != 4 {
-		return false
-	}
-	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
-	for k := 0; k < 4; k++ {
-		x0, x1 = min(x0, p[2*k]), max(x1, p[2*k])
-		y0, y1 = min(y0, p[2*k+1]), max(y1, p[2*k+1])
-	}
-	for k := 0; k < 4; k++ {
-		x, y := p[2*k], p[2*k+1]
-		if (x != x0 && x != x1) || (y != y0 && y != y1) {
-			return false
-		}
-	}
+	q, ok := it.rectanguloRecto()
 	r := rc.R
-	return x0 <= float64(r.X0) && x1 >= float64(r.X1) && y0 <= float64(r.Y0) && y1 >= float64(r.Y1)
+	return ok && q.X0 <= float64(r.X0) && q.X1 >= float64(r.X1) && q.Y0 <= float64(r.Y0) && q.Y1 >= float64(r.Y1)
 }
 
 func (it *Interprete) aplazarRelleno() {

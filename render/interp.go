@@ -1590,23 +1590,8 @@ func (it *Interprete) rectanguloRecto() (Rect, bool) {
 		}
 		p = q.P
 	}
-	n := len(p) / 2
-	if n > 4 && p[0] == p[2*n-2] && p[1] == p[2*n-1] {
-		n--
-	}
-	if n != 4 {
-		return Rect{}, false
-	}
-	r := Rect{min(p[0], p[4]), min(p[1], p[5]), max(p[0], p[4]), max(p[1], p[5])}
-	for k := 0; k < 8; k += 2 {
-		if p[k] != r.X0 && p[k] != r.X1 || p[k+1] != r.Y0 && p[k+1] != r.Y1 {
-			return Rect{}, false
-		}
-	}
-	if !(r.X0 < r.X1 && r.Y0 < r.Y1) {
-		return Rect{}, false
-	}
-	return r, true
+	r, ok := rectanguloDe(p)
+	return r, ok && r.X0 < r.X1 && r.Y0 < r.Y1
 }
 
 // estadoExterno aplica un diccionario /ExtGState.
