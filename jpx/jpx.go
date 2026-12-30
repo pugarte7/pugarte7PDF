@@ -46,6 +46,8 @@ type Espacio struct {
 	Enum   int
 	Datos  []byte // los parámetros del enumerado
 	Perfil []byte // si no es nil, vale él
+	prec   int8   // vale el que más tenga
+	aprox  byte   // y, con la misma, el que mejor los represente: 0 es exacto, y 255, que no lo dice
 }
 
 type Canal struct {
@@ -55,7 +57,7 @@ type Canal struct {
 // Imagen es un JPEG 2000 con la cabecera ya leída.
 type Imagen struct {
 	W, H     int
-	Espacios []Espacio
+	Espacios []Espacio // por orden de preferencia
 	Paleta   *Paleta
 	cmap     []byte
 	Canales  []Canal
@@ -158,6 +160,10 @@ func Abrir(b []byte) (im *Imagen, err error) {
 		return im, im.flujo(b)
 	}
 	cod := im.cajas(b, 0)
+	sort.SliceStable(im.Espacios, func(i, j int) bool {
+		a, b := &im.Espacios[i], &im.Espacios[j]
+		return a.prec > b.prec || a.prec == b.prec && a.aprox < b.aprox
+	})
 	if p := im.Paleta; p != nil {
 		for d := im.cmap; len(d) >= 4; d = d[4:] {
 			col := -1
@@ -202,9 +208,9 @@ func (im *Imagen) cajas(b []byte, hondo int) (cod []byte) {
 			im.cajas(d, hondo+1)
 		case "colr":
 			if len(d) >= 7 && d[0] == 1 {
-				im.Espacios = append(im.Espacios, Espacio{Enum: be32(d[3:]), Datos: d[7:]})
+				im.Espacios = append(im.Espacios, Espacio{Enum: be32(d[3:]), Datos: d[7:], prec: int8(d[1]), aprox: d[2] - 1})
 			} else if len(d) > 3 && (d[0] == 2 || d[0] == 3) {
-				im.Espacios = append(im.Espacios, Espacio{Perfil: d[3:]})
+				im.Espacios = append(im.Espacios, Espacio{Perfil: d[3:], prec: int8(d[1]), aprox: d[2] - 1})
 			}
 		case "pclr":
 			im.paleta(d)

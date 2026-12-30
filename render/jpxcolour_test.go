@@ -93,3 +93,21 @@ func TestJPXEnumeratedSpaces(t *testing.T) {
 	photoAs(t, "CIELab with ranges", fmt.Sprintf(lab, -100*120/255., 155*120/255., -50*60/255., 205*60/255.), [][]byte{colr(1, 0, 0,
 		0, 0, 0, 14, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 120, 0, 0, 0, 100, 0, 0, 0, 60, 0, 0, 0, 50, 0, 'D', '5', '0')})
 }
+
+// Of several spaces the one of highest precedence counts, and then the best approximation, 1; 0 is that nobody says (7.4.9).
+func TestJPXColourPrecedence(t *testing.T) {
+	of := func(space, precedence, approximation byte) []byte {
+		return colr(1, precedence, approximation, 0, 0, 0, space)
+	}
+	const ycc, rgb = 18, 16
+	for name, boxes := range map[string][][]byte{
+		"precedence":             {of(ycc, 0, 1), of(rgb, 5, 2)},
+		"negative precedence":    {of(ycc, 0xFF, 1), of(rgb, 0, 1)},
+		"approximation":          {of(ycc, 0, 3), of(rgb, 0, 1)},
+		"approximation not said": {of(ycc, 0, 0), of(rgb, 0, 2)},
+		"all alike":              {of(rgb, 0, 0), of(ycc, 0, 0)},
+		"unknown profile":        {of(ycc, 0, 1), colr(2, 9, 1, bytes.Repeat([]byte{7}, 200)...), of(rgb, 5, 1)},
+	} {
+		photoAs(t, name, "/ColorSpace /DeviceRGB", boxes)
+	}
+}
