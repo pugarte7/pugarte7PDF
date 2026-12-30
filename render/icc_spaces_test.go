@@ -80,3 +80,20 @@ func TestICCLab(t *testing.T) {
 		}
 	}
 }
+
+// The first colour of an ICCBased space is all zeros, also with four components and also when the profile is
+// no good (Table 74). The one of /DeviceCMYK is black, whatever is painted in its place.
+func TestICCInitialColour(t *testing.T) {
+	ink := iccTable(4, 2, func(c []float64) [3]float64 {
+		return [3]float64{100 * (1 - c[0]) * (1 - c[1]) * (1 - c[2]) * (1 - c[3]), 0, 0}
+	})
+	good, bad := stream("/N 4", iccProfile("CMYK", "Lab ", iccTag{"A2B0", ink})), stream("/N 4", "no profile")
+	for name, profile := range map[string]string{"good": good, "bad": bad, "alternate": stream("/N 4 /Alternate /DeviceCMYK", "no profile")} {
+		if p := puntoDe(t, 50, 50, "/ColorSpace << /A [/ICCBased 7 0 R] >>", "0 1 0 rg /A cs"+wholePage, profile); p != [3]int{255, 255, 255} {
+			t.Errorf("%s profile: %v", name, p)
+		}
+		if p := puntoDe(t, 50, 50, "/ColorSpace << /DefaultCMYK [/ICCBased 7 0 R] >>", "0 1 0 rg /DeviceCMYK cs"+wholePage, profile); max(p[0], p[1], p[2]) > 40 {
+			t.Errorf("/DeviceCMYK on a %s profile: %v", name, p)
+		}
+	}
+}

@@ -668,6 +668,9 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 				}
 				esp := it.c.espacio(it.doc, o, it.recursos)
 				col = Color{Esp: esp, C: esp.Inicial()}
+				if o == pdf.Name("DeviceCMYK") { // empieza en negro también con el que los recursos ponen en su lugar
+					col.C = esCMYK{}.Inicial()
+				}
 				if ops[len(ops)-1].t == tNombre {
 					u.nombre = append(u.nombre[:0], ops[len(ops)-1].s...)
 					u.esp, u.ini = esp, col.C

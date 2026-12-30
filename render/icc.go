@@ -54,12 +54,15 @@ func codificarSRGB(t *[1<<14 + 1]float32, v float32) float32 {
 	return t[i] + (t[i+1]-t[i])*(v-float32(i))
 }
 
-func (e *esICC) N() int { return e.n }
-func (e *esICC) Inicial() []float64 {
-	if e.n == 4 {
-		return []float64{0, 0, 0, 1}
+func (e *esICC) N() int             { return e.n }
+func (e *esICC) Inicial() []float64 { return make([]float64, e.n) }
+
+// deICC hace de e, el espacio con que se pinta un ICCBased, uno que empieza por ceros.
+func deICC(e EspacioColor) EspacioColor {
+	if _, ok := e.(esCMYK); ok {
+		return esCMYK{deICC: true}
 	}
-	return make([]float64, e.n)
+	return e
 }
 
 func (e *esICC) RGB(c []float64) (float32, float32, float32) {

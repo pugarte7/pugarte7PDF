@@ -15,7 +15,9 @@ type EspacioColor interface {
 
 type esGray struct{}
 type esRGB struct{}
-type esCMYK struct{}
+type esCMYK struct {
+	deICC bool // está en lugar de un ICCBased
+}
 
 func (esGray) N() int { return 1 }
 func (esGray) RGB(c []float64) (float32, float32, float32) {
@@ -222,7 +224,12 @@ func gammaSRGB(v float64) float32 {
 	}
 	return float32(1.055*math.Pow(v, 1/2.4) - 0.055)
 }
-func (esCMYK) Inicial() []float64 { return []float64{0, 0, 0, 1} }
+func (e esCMYK) Inicial() []float64 {
+	if e.deICC {
+		return make([]float64, 4)
+	}
+	return []float64{0, 0, 0, 1}
+}
 
 type esLab struct {
 	rango  [4]float64 // el de a* y el de b*
@@ -453,23 +460,7 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 		case "ICCBased":
 			if len(v) > 1 {
 				if s := d.Str(v[1]); s != nil {
-					n, _ := pdf.Int(d.Resolver(s.Dict["N"]))
-					if e := espacioICC(d, s, n); e != nil {
-						return e
-					}
-					if alt := s.Dict["Alternate"]; alt != nil && !(prof > 0 && d.Nombre(alt) == "") {
-						// Si no cuadra con /N (o se refiere a sí mismo), manda /N.
-						otro := lectorEspacio{c: l.c, d: d} // no es de los que cambian los recursos
-						if e := otro.leer(alt, prof+1); e.N() == n || n != 1 && n != 3 && n != 4 {
-							return e
-						}
-					}
-					switch n {
-					case 1:
-						return esGray{}
-					case 4:
-						return esCMYK{}
-					}
+					return deICC(l.conPerfil(s, prof))
 				}
 			}
 			return esRGB{}
@@ -515,6 +506,28 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 		}
 	}
 	return esGray{}
+}
+
+// conPerfil da el espacio con que se pinta un ICCBased: el del perfil s o, si no se entiende, el alternativo o el de dispositivo.
+func (l *lectorEspacio) conPerfil(s *pdf.Stream, prof int) EspacioColor {
+	n, _ := pdf.Int(l.d.Resolver(s.Dict["N"]))
+	if e := espacioICC(l.d, s, n); e != nil {
+		return e
+	}
+	if alt := s.Dict["Alternate"]; alt != nil && !(prof > 0 && l.d.Nombre(alt) == "") {
+		// Si no cuadra con /N (o se refiere a sí mismo), manda /N.
+		otro := lectorEspacio{c: l.c, d: l.d} // no es de los que cambian los recursos
+		if e := otro.leer(alt, prof+1); e.N() == n || n != 1 && n != 3 && n != 4 {
+			return e
+		}
+	}
+	switch n {
+	case 1:
+		return esGray{}
+	case 4:
+		return esCMYK{}
+	}
+	return esRGB{}
 }
 
 // funcInversa: 1 - x (para la separación /All).
