@@ -465,6 +465,25 @@ func TestGlyphOutlinesLetGo(t *testing.T) {
 	}
 }
 
+// ISO 32000-1, 9.7.6.3: a CID without a glyph shows the one of CID 0.
+func TestMissingCID(t *testing.T) {
+	font := func(toGID string, more ...[2]string) [][2]string {
+		return append([][2]string{
+			{"<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-H /DescendantFonts [6 0 R] >>", ""},
+			{"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Test /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 7 0 R /DW 500 /CIDToGIDMap " + toGID + " >>", ""},
+			{"<< /Type /FontDescriptor /FontName /Test /Flags 4 /FontFile2 8 0 R >>", ""},
+			{"/Filter /FlateDecode", deflated(montarTT(bars(4), 0))},
+		}, more...)
+	}
+	codes := []string{"\x00\x01", "\x00\x03", "\x00\x04", "\xFF\xFF", "\x00\x02"}
+	if got := drawnWith(t, font("/Identity"), codes...); got != "1 3 0 0 2" {
+		t.Errorf("Identity: %s, want 1 3 0 0 2", got)
+	}
+	if got := drawnWith(t, font("9 0 R", [2]string{"", string(be16(3, 2, 1, 9))}), codes...); got != "2 3 3 3 1" {
+		t.Errorf("a map: %s, want 2 3 3 3 1", got)
+	}
+}
+
 // The glyphs of a font that assembles them can all be the same bytes, and those that fail are kept as they come.
 func TestAssembledGlyphsBounded(t *testing.T) {
 	const n = 1000

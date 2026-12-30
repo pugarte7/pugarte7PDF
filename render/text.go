@@ -845,6 +845,12 @@ func (f *Tipo) glifoDe(code int) *glifo {
 				gid = f.gid[code]
 			}
 		}
+		if f.tipo == 1 && !f.susti && sf.cff == nil && (gid >= sf.ng || f.cidGid != nil && code >= len(f.cidGid)) {
+			gid = 0 // 9.7.6.3: el CID que no tiene glifo sale con el del CID 0
+			if len(f.cidGid) > 0 {
+				gid = int(f.cidGid[0])
+			}
+		}
 		if gid != 0 || !f.susti && f.gidCeroVale(code) {
 			ex := 1 / upem // escala horizontal
 			if f.susti && !f.de14 {
