@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/image/font/sfnt"
@@ -114,6 +115,7 @@ func TestProgramasFuenteHostiles(t *testing.T) {
 		r ^= r << 17
 		return int(r % uint64(n))
 	}
+	var pasos atomic.Int64
 	for _, sem := range semillas {
 		for k := 0; k < 3000; k++ {
 			b := append([]byte(nil), sem...)
@@ -138,6 +140,7 @@ func TestProgramasFuenteHostiles(t *testing.T) {
 			if err != nil {
 				continue
 			}
+			p.pasos = &pasos
 			for g := 0; g < len(p.cs) && g < 64; g++ {
 				p.contorno(azar(len(p.cs)))
 			}
@@ -194,7 +197,7 @@ func TestType1Minima(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := p.glifoNombre(p.codif[65])
+	g := p.codif[65]
 	if g == 0 {
 		t.Fatalf("sin glifo para el código 65: %v", p.nombres)
 	}

@@ -2,8 +2,10 @@ package render
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // programaFuente: un programa de fuente PostScript incrustado —CFF (FontFile3 /Type1C o /CIDFontType0C) o
@@ -11,7 +13,7 @@ import (
 type programaFuente struct {
 	cs      [][]byte       // charstring de cada glifo
 	nombres map[string]int // nombre de glifo -> glifo
-	codif   [256]string    // codificación propia de la fuente
+	codif   [256]int       // glifo de cada código en la codificación propia de la fuente (0 si no lo da)
 	matriz  Matriz         // FontMatrix: de espacio de glifo a em
 	tipo1   bool           // charstrings Type 1 (si no, Type 2)
 	lenIV   int            // Type 1: bytes aleatorios al principio de cada charstring cifrado
@@ -25,8 +27,13 @@ type programaFuente struct {
 	defW    []float64    // defaultWidthX de cada FD (o del único Private)
 	nomW    []float64    // nominalWidthX
 	esCID   bool
-	cidGid  map[int]int // CID -> glifo (CFF CID)
+	cids    []int32       // CID de cada glifo (CFF CID); nil si el CID es el número del glifo
+	deCID   map[int32]int // glifo de cada CID; nil si van en orden
+	pasos   *atomic.Int64 // los de las fuentes del documento que la trae; nil si es del sistema
 }
+
+// milesimas es la FontMatrix de casi todas: 1000 unidades por em.
+var milesimas = Matriz{0.001, 0, 0, 0.001, 0, 0}
 
 // glifoNombre devuelve el glifo con ese nombre (0, .notdef, si no hay).
 func (p *programaFuente) glifoNombre(n string) int {
@@ -59,32 +66,55 @@ func (p *programaFuente) glifoRuna(r rune) int {
 
 // glifoCID: glifo de un CID en una fuente Type0.
 func (p *programaFuente) glifoCID(cid int) int {
-	if p.esCID {
-		return p.cidGid[cid]
+	if p.cids == nil {
+		return cid
 	}
-	return cid
+	if p.deCID != nil {
+		return p.deCID[int32(cid)]
+	}
+	if g, ok := slices.BinarySearch(p.cids, int32(cid)); ok {
+		return g
+	}
+	return 0
 }
 
-// Límites contra programas hostiles.
+// Límites contra programas hostiles: unas pocas subrutinas que se llaman unas a otras son miles de millones de pasos. Un paso es
+// un número o un operador; con maxPuntosGlif puntos hay como mucho un millón.
 const (
-	maxOpsGlifo   = 1 << 18
-	maxProfSubr   = 10
-	maxPuntosGlif = 1 << 18
+	maxPasosContorno  = 1 << 22
+	pasosLibres       = 1 << 15 // los que tiene cualquier glifo, haya gastado lo que haya gastado el documento
+	maxPasosContornos = 1 << 27 // entre todos los glifos de un documento que pasan de los libres
+	maxProfSubr       = 10
+	maxPuntosGlif     = 1 << 18
 )
 
-// contorno devuelve el contorno del glifo en em (y hacia arriba) y su avance en milésimas.
+// contorno devuelve el contorno del glifo en em (y hacia arriba) y su avance en milésimas. El que pasa de los límites sale vacío.
 func (p *programaFuente) contorno(gid int) (*Trazado, float64) {
-	tr := &Trazado{}
-	ancho := p.dibujar(gid, 0, 0, tr, 0)
-	return tr, ancho
+	if gid >= len(p.cs) {
+		gid = 0 // el código o el CID que no tiene glifo sale con .notdef (9.7.6.3)
+	}
+	t := &trazador{p: p, tr: &Trazado{}, quedan: maxPasosContorno}
+	if p.pasos != nil && p.pasos.Load() >= maxPasosContornos {
+		t.quedan = pasosLibres
+	}
+	total := t.quedan
+	ancho := t.dibujar(gid, 0, 0, 0)
+	if n := total - t.quedan; p.pasos != nil && n > pasosLibres {
+		p.pasos.Add(int64(n))
+	}
+	if t.agotado() {
+		return &Trazado{}, ancho
+	}
+	return t.tr, ancho
 }
 
 // dibujar añade el glifo, desplazado (dx, dy) en espacio de glifo, y devuelve su avance en milésimas.
-func (p *programaFuente) dibujar(gid int, dx, dy float64, tr *Trazado, prof int) float64 {
+func (t *trazador) dibujar(gid int, dx, dy float64, prof int) float64 {
+	p := t.p
 	if gid < 0 || gid >= len(p.cs) || prof > 2 {
 		return 0
 	}
-	t := &trazador{p: p, tr: tr, x: dx, y: dy, mat: p.matriz}
+	*t = trazador{p: p, tr: t.tr, quedan: t.quedan, puntos: t.puntos, x: dx, y: dy, dx: dx, dy: dy, mat: p.matriz}
 	if p.tipo1 {
 		t.ejecutar1(p.cs[gid], 0)
 	} else {
@@ -98,14 +128,15 @@ func (p *programaFuente) dibujar(gid int, dx, dy float64, tr *Trazado, prof int)
 		t.ejecutar2(p.cs[gid], 0)
 	}
 	t.cerrar()
-	if t.seac != nil {
-		s := t.seac
+	ancho := t.ancho * t.mat[0] * 1000
+	if s := t.seac; s != nil {
 		base := p.glifoNombre(nombreEstandar(int(s[3])))
 		acento := p.glifoNombre(nombreEstandar(int(s[4])))
-		p.dibujar(base, dx, dy, tr, prof+1)
-		p.dibujar(acento, dx+s[1]-s[0], dy+s[2], tr, prof+1)
+		dx2, dy2 := dx+t.sbx+s[1]-s[0], dy+s[2]
+		t.dibujar(base, dx, dy, prof+1)
+		t.dibujar(acento, dx2, dy2, prof+1)
 	}
-	return t.ancho * t.mat[0] * 1000
+	return ancho
 }
 
 func (p *programaFuente) anchoFD(fd int, nominal bool) float64 {
@@ -119,7 +150,7 @@ func (p *programaFuente) anchoFD(fd int, nominal bool) float64 {
 	return 0
 }
 
-// trazador interpreta un charstring.
+// trazador interpreta el charstring de un glifo y los de sus partes.
 type trazador struct {
 	p       *programaFuente
 	mat     Matriz
@@ -128,11 +159,13 @@ type trazador struct {
 	pila    [64]float64
 	n       int
 	x, y    float64
+	dx, dy  float64 // dónde está el origen del glifo
 	abierto bool
-	ops     int
 	fin     bool
+	quedan  int // pasos que puede dar todavía
 	puntos  int
 	// Type 2
+	guardado   [32]float64 // lo de put y get
 	nStems     int
 	anchoVisto bool
 	ancho      float64
@@ -142,6 +175,7 @@ type trazador struct {
 	flexPts [][2]float64
 	flexIni [2]float64
 	seac    []float64 // asb adx ady bchar achar
+	sbx     float64   // margen izquierdo del propio glifo: desde él se mide adx
 }
 
 func (t *trazador) push(v float64) {
@@ -205,9 +239,12 @@ func (t *trazador) cerrar() {
 	}
 }
 
-func (t *trazador) agotado() bool {
-	t.ops++
-	return t.fin || t.ops > maxOpsGlifo || t.puntos > maxPuntosGlif
+func (t *trazador) agotado() bool { return t.quedan < 0 || t.puntos > maxPuntosGlif }
+
+// sigue apunta un paso y dice si se puede dar.
+func (t *trazador) sigue() bool {
+	t.quedan--
+	return !t.fin && !t.agotado()
 }
 
 // sesgo de los índices de subrutina de Type 2.
@@ -276,7 +313,7 @@ func (t *trazador) ejecutar2(code []byte, prof int) {
 		return
 	}
 	a := func(k int) float64 { return t.pila[k] }
-	for i := 0; i < len(code) && !t.fin; {
+	for i := 0; i < len(code) && t.sigue(); {
 		if v, j := leerNumCS(code, i, false); j >= 0 {
 			t.push(v)
 			i = j
@@ -284,9 +321,6 @@ func (t *trazador) ejecutar2(code []byte, prof int) {
 		}
 		b := code[i]
 		i++
-		if t.agotado() {
-			return
-		}
 		switch b {
 		case 1, 3, 18, 23: // hstem vstem hstemhm vstemhm
 			t.anchoT2(t.n%2 == 1)
@@ -513,9 +547,60 @@ func (t *trazador) escape2(e byte) {
 		if t.n >= 2 {
 			t.pila[t.n-1], t.pila[t.n-2] = t.pila[t.n-2], t.pila[t.n-1]
 		}
+	case 3, 4, 15: // and or eq
+		y := t.pop()
+		x := t.pop()
+		t.push(siUno(e == 3 && x != 0 && y != 0 || e == 4 && (x != 0 || y != 0) || e == 15 && x == y))
+	case 5: // not
+		t.push(siUno(t.pop() == 0))
+	case 20: // put
+		k := int(t.pop())
+		if v := t.pop(); k >= 0 && k < len(t.guardado) {
+			t.guardado[k] = v
+		}
+	case 21: // get
+		k := int(t.pop())
+		v := 0.0
+		if k >= 0 && k < len(t.guardado) {
+			v = t.guardado[k]
+		}
+		t.push(v)
+	case 22: // ifelse
+		v2 := t.pop()
+		v1 := t.pop()
+		s2 := t.pop()
+		if v1 > v2 {
+			t.pop()
+			t.push(s2)
+		}
+	case 23: // random: cualquiera entre 0 y 1, sin el 0
+		t.push(0.5)
+	case 29: // index: con uno negativo, el de encima
+		k := max(0, int(t.pop()))
+		if k < t.n {
+			t.push(t.pila[t.n-1-k])
+		}
+	case 30: // roll
+		j := int(t.pop())
+		n := int(t.pop())
+		if n > 0 && n <= t.n {
+			t.quedan -= n / 4
+			v := t.pila[t.n-n : t.n]
+			j = ((j % n) + n) % n
+			slices.Reverse(v)
+			slices.Reverse(v[:j])
+			slices.Reverse(v[j:])
+		}
 	default:
 		t.n = 0
 	}
+}
+
+func siUno(si bool) float64 {
+	if si {
+		return 1
+	}
+	return 0
 }
 
 // ---------------------------------------------------------------- Type 1
@@ -525,7 +610,7 @@ func (t *trazador) ejecutar1(code []byte, prof int) {
 		return
 	}
 	a := func(k int) float64 { return t.pila[k] }
-	for i := 0; i < len(code) && !t.fin; {
+	for i := 0; i < len(code) && t.sigue(); {
 		if v, j := leerNumCS(code, i, true); j >= 0 {
 			t.push(v)
 			i = j
@@ -533,12 +618,10 @@ func (t *trazador) ejecutar1(code []byte, prof int) {
 		}
 		b := code[i]
 		i++
-		if t.agotado() {
-			return
-		}
 		switch b {
 		case 13: // hsbw
 			if t.n >= 2 {
+				t.sbx = a(0)
 				t.x += a(0)
 				t.ancho = a(1)
 			}
@@ -625,6 +708,7 @@ func (t *trazador) escape1(e byte) {
 	switch e {
 	case 7: // sbw
 		if t.n >= 4 {
+			t.sbx = a(0)
 			t.x += a(0)
 			t.y += a(1)
 			t.ancho = a(2)
@@ -653,7 +737,7 @@ func (t *trazador) escape1(e byte) {
 		if k < 0 || k > t.n {
 			k = t.n
 		}
-		args := append([]float64(nil), t.pila[t.n-k:t.n]...)
+		args := t.pila[t.n-k : t.n]
 		t.n -= k
 		switch otro {
 		case 0: // fin de flex: dos curvas con los 7 puntos recogidos
@@ -693,7 +777,7 @@ func (t *trazador) escape1(e byte) {
 		t.push(v)
 	case 33: // setcurrentpoint
 		if t.n >= 2 {
-			t.x, t.y = a(0), a(1)
+			t.x, t.y = t.dx+a(0), t.dy+a(1)
 		}
 		t.n = 0
 	default: // dotsection vstem3 hstem3
@@ -792,14 +876,10 @@ func codificacionExperta() [256]int {
 	return c
 }
 
-// charsetExperto: el charset predefinido Expert (CFF, apéndice C), desde el glifo 1.
-var charsetExperto = func() []uint16 {
-	s := []uint16{1}
-	for _, r := range [][2]uint16{{229, 238}, {13, 15}, {99, 99}, {239, 248}, {27, 28}, {249, 266}, {109, 110}, {267, 318}, {158, 158},
-		{155, 155}, {163, 163}, {319, 326}, {150, 150}, {164, 164}, {169, 169}, {327, 378}} {
-		for v := r[0]; v <= r[1]; v++ {
-			s = append(s, v)
-		}
-	}
-	return s
-}()
+// charsetsExpertos: los charset predefinidos Expert y ExpertSubset (CFF, apéndice C), en tramos de SID desde el glifo 1.
+var charsetsExpertos = [2][][2]int32{
+	{{1, 1}, {229, 238}, {13, 15}, {99, 99}, {239, 248}, {27, 28}, {249, 266}, {109, 110}, {267, 318}, {158, 158}, {155, 155}, {163, 163},
+		{319, 326}, {150, 150}, {164, 164}, {169, 169}, {327, 378}},
+	{{1, 1}, {231, 232}, {235, 238}, {13, 15}, {99, 99}, {239, 248}, {27, 28}, {249, 251}, {253, 266}, {109, 110}, {267, 270}, {272, 272},
+		{300, 302}, {305, 305}, {314, 315}, {158, 158}, {155, 155}, {163, 163}, {320, 326}, {150, 150}, {164, 164}, {169, 169}, {327, 346}},
+}
