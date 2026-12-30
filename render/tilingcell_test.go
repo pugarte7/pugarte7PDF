@@ -81,3 +81,37 @@ func TestZeroWidthLineInCell(t *testing.T) {
 		}
 	}
 }
+
+// Big cells that touch are drawn in place. In the pixels that two of them share there is neither a seam nor less of what is painted on the
+// border.
+func TestTouchingCellsInPlace(t *testing.T) {
+	const states = "/ExtGState << /B << /BM /Multiply >> /Half << /ca .5 >> >>"
+	const page = "1 .8 .6 rg 0 0 1000 1000 re f "
+	for _, c := range []struct {
+		name, cell, whole string // whole is what all the cells together paint: GRID, the lines of their borders; ALL, everything
+		before, state     string
+	}{
+		{"lines on the border", "4 w 0 0 300.3 300.3 re S", "4 w GRID S", "", ""},
+		{"lines cut by the border", "4 w 0 1 m 300.3 1 l 1 0 m 1 300.3 l S", "1 0 0 1 1.5 1.5 cm 3 w GRID S", "", ""},
+		{"solid", "0 .3 1 rg 0 0 300.3 300.3 re f", "0 .3 1 rg ALL f", page, ""},
+		{"solid beyond the cell", "0 .3 1 rg -50 -50 500 500 re f", "0 .3 1 rg ALL f", page, ""},
+		{"solid with lines", "0 .3 1 rg 0 0 300.3 300.3 re f 1 G 4 w 0 0 300.3 300.3 re S", "0 .3 1 rg ALL f 1 G 4 w GRID S", page, ""},
+		{"solid, half opaque", "0 .3 1 rg 0 0 300.3 300.3 re f", "/Half gs 0 .3 1 rg ALL f", page, "/Half gs"},
+		{"solid that blends", "/B gs 0 .3 1 rg 0 0 300.3 300.3 re f", "/B gs 0 .3 1 rg ALL f", page, ""},
+	} {
+		for _, angle := range []float64{0, .3} {
+			p := tiling{step: 300.3, angle: angle, cell: c.cell, resources: states}
+			grid := ""
+			for i := -5; i <= 8; i++ {
+				at := float64(i) * p.step
+				grid += fmt.Sprintf("%g -2000 m %g 3000 l -2000 %g m 3000 %g l ", at, at, at, at)
+			}
+			whole := strings.NewReplacer("GRID", grid, "ALL", "-2000 -2000 5000 5000 re").Replace(c.whole)
+			got, _ := drawOf(t, 700, "/Pattern << /P 5 0 R >> "+states, [2]string{"", c.before + c.state + " /Pattern cs /P scn 0 0 1000 1000 re f"}, p.object())
+			want, _ := drawOf(t, 700, states, [2]string{"", c.before + p.matrix() + " cm " + whole})
+			if mean, worst := apart(got, want, 700); mean > .02 || worst > .8 {
+				t.Errorf("%s, turned %g: %.3f away from the drawing without cells, and %.2f in the worst row", c.name, angle, mean, worst)
+			}
+		}
+	}
+}

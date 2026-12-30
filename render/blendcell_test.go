@@ -59,6 +59,7 @@ func TestCellBlendsWithPage(t *testing.T) {
 		{"darken", "Darken", 200, 40, 0, "", all},
 		{"darken, half opaque", "Darken", 200, 40, 0, "/Half gs", corner},
 		{"luminosity", "Luminosity", 200, 40, 0, "", all},
+		{"difference, turned", "Difference", 200, 40, .5, "", all},
 	} {
 		a, b := blending(c.mode, c.step, c.angle).group(t, c.side, page, c.state, c.shape)
 		if mean, worst := apart(a, b, c.side); mean > .3 || worst > 1 {

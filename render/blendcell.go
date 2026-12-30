@@ -23,7 +23,7 @@ type blendSource struct {
 	Fuente
 	over   [2]Fuente // over black and over white
 	uneven bool      // there are modes for which three drawings are not enough
-	area   float64   // of a cell, in pixels
+	w, h   float64   // of a cell, in pixels
 }
 
 // groupRow gives what a group leaves over the pixels [x0, x1) of a row, which had back, and in the last of each four of own, its opacity.
@@ -180,14 +180,14 @@ const maxUnevenCells = 1 << 12
 // inPlace says if the cells have to be painted one by one over r because their modes do not fit in a tile.
 func (it *Interprete) inPlace(f Fuente, p *Patron, r IRect) bool {
 	b, ok := f.(*blendSource)
-	if !ok || !b.uneven {
+	if !ok || !b.uneven || min(b.w, b.h) < 4 { // smaller cells share too many of their pixels
 		return false
 	}
 	n := float64(r.W()) * float64(r.H())
 	if it.enBandas != nil {
 		n = it.enBandas.pixeles // r is only what falls in the band, and all of them have to do the same
 	}
-	n = n/b.area + 1
+	n = n/(b.w*b.h) + 1
 	return n < maxUnevenCells && it.spare(int64(n)*int64(len(it.c.contenido(it.doc, p.St))+64))
 }
 
