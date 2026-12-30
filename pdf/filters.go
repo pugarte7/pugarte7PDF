@@ -74,13 +74,11 @@ func (d *Doc) Lector(s *Stream) (io.Reader, error) {
 				r = conPredictor(r, p, d)
 			}
 		case "LZWDecode", "LZW":
-			early := 1
-			if p != nil {
-				if v, ok := Int(p["EarlyChange"]); ok {
-					early = v
-				}
+			early := p["EarlyChange"]
+			if d != nil {
+				early = d.Resolver(early)
 			}
-			if early == 0 {
+			if v, ok := Int(early); ok && v == 0 {
 				r = lzw.NewReader(r, lzw.MSB, 8)
 			} else {
 				r = newLZW(r)

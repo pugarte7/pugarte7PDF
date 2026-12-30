@@ -1,8 +1,11 @@
 package pdf
 
 import (
+	"bytes"
+	"compress/lzw"
 	"fmt"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -240,5 +243,25 @@ func TestXrefStreamInflated(t *testing.T) {
 	runtime.ReadMemStats(&b)
 	if used := (b.TotalAlloc - a.TotalAlloc) >> 20; w != 150 || used > 8 {
 		t.Errorf("a page %v wide, %d MB", w, used)
+	}
+}
+
+// The parameters of a filter can be references.
+func TestFilterParametersByReference(t *testing.T) {
+	var z bytes.Buffer
+	w := lzw.NewWriter(&z, lzw.MSB, 8) // it changes the length of the codes late
+	data := strings.Repeat(contentInClear+" ", 200)
+	for i := range data {
+		w.Write([]byte{data[i] + byte(i%7)}) // it needs codes of 10 bits
+	}
+	w.Close()
+	f := newFile().page(200, "/Contents 4 0 R").obj(5, "0")
+	f.obj(4, streamOf("/Filter /LZWDecode /DecodeParms << /EarlyChange 5 0 R >>", z.String()))
+	got := []byte(contentOf(t, f.end(f.table("", 1, 2, 3, 4, 5))))
+	for i := range got {
+		got[i] -= byte(i % 7)
+	}
+	if string(got) != data {
+		t.Errorf("%d bytes, want %d", len(got), len(data))
 	}
 }
