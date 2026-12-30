@@ -28,7 +28,7 @@ const masNombresGlifo = "" +
 	"Uhungarumlaut 170 uhungarumlaut 171 Uogonek 172 uogonek 173 Wcircumflex 174 wcircumflex 175 Ycircumflex 176 " +
 	"ycircumflex 177 Ydieresis 178 Zacute 179 zacute 17a Zdotaccent 17b zdotaccent 17c Zcaron 17d zcaron 17e " +
 	"longs 17f Ohorn 1a0 ohorn 1a1 Uhorn 1af uhorn 1b0 Aringacute 1fa aringacute 1fb AEacute 1fc aeacute 1fd " +
-	"Oslashacute 1fe oslashacute 1ff Scommaaccent 218 scommaaccent 219 circumflex 2c6 caron 2c7 macron 2c9 " +
+	"Oslashacute 1fe oslashacute 1ff Scommaaccent 218 scommaaccent 219 circumflex 2c6 caron 2c7 macron af " +
 	"breve 2d8 dotaccent 2d9 ring 2da ogonek 2db tilde 2dc hungarumlaut 2dd gravecomb 300 acutecomb 301 " +
 	"tildecomb 303 hookabovecomb 309 dotbelowcomb 323 soliduslongoverlaycmb 338 tonos 384 dieresistonos 385 " +
 	"Alphatonos 386 anoteleia 387 Epsilontonos 388 Etatonos 389 Iotatonos 38a Omicrontonos 38c Upsilontonos 38e " +

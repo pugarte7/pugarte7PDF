@@ -727,8 +727,11 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 				r = '•' // los códigos sin usar son viñetas (anexo D.2, nota 3)
 			}
 		}
-		if r == 0xA0 {
-			r = ' ' // el espacio duro es el mismo signo (anexo D.2, nota 6)
+		switch r { // el espacio duro y el guion blando son los mismos signos (anexo D.2, notas 5 y 6)
+		case 0xA0:
+			r = ' '
+		case 0xAD:
+			r = '-'
 		}
 		if r != 0 {
 			n[c], dichos[c] = nombreDeRuna(r), dicha
@@ -1505,7 +1508,7 @@ var runaANombre = func() map[rune]string {
 
 // gemela da el otro código de los signos que Unicode tiene dos veces (una fuente puede traer solo uno), o 0.
 func gemela(r rune) rune {
-	for _, p := range [...][2]rune{{' ', 0xA0}} {
+	for _, p := range [...][2]rune{{' ', 0xA0}, {'-', 0xAD}, {0xAF, 0x2C9}} {
 		switch r {
 		case p[0]:
 			return p[1]

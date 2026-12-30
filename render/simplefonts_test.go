@@ -36,3 +36,29 @@ func TestMissingGlyphDrawsNotdef(t *testing.T) {
 		}
 	}
 }
+
+// Both hyphens of WinAnsiEncoding are the same glyph (annex D.2, note 5), and the macron has its name in both encodings.
+func TestSoftHyphenAndMacron(t *testing.T) {
+	low, high, full := [][4]int{{100, 0, 900, 200}}, [][4]int{{100, 700, 900, 900}}, [][4]int{{100, 0, 900, 900}}
+	glyphs := []boxGlyph{{".notdef", full}, {"hyphen", low}, {"macron", high}, {"guilsinglright", full}, {"fl", full}, {"lslash", full}}
+	standard := map[int]string{0xAD: "guilsinglright", 0xAF: "fl", 0xF8: "lslash"}
+	for _, c := range []struct {
+		name string
+		font boxFont
+	}{
+		{"Type 1", boxFont{"Type1", "FontFile", "", "/Flags 32", boxType1(standard, glyphs...)}},
+		{"Type1C", boxFont{"Type1", "FontFile3", "", "/Flags 32", boxCFF(glyphs...)}},
+		{"TrueType", boxFont{"TrueType", "FontFile2", "", "/Flags 32", boxTrueType(false, []boxCmap{{3, 1, map[int]int{'-': 1, 0xAF: 2}}}, glyphs...)}},
+		{"TrueType by name", boxFont{"TrueType", "FontFile2", "", "/Flags 32", boxTrueType(true, []boxCmap{{3, 1, map[int]int{'A': 3}}}, glyphs...)}},
+	} {
+		win, mac := c.font, c.font
+		win.entries, mac.entries = "/Encoding /WinAnsiEncoding", "/Encoding /MacRomanEncoding"
+		d, p := boxDoc(t, "BT /F1 100 Tf 0 900 Td <2DADAF> Tj /F2 100 Tf <2DF8> Tj ET", win, mac)
+		at := boxPage(t, d, p)
+		for i, want := range []string{"low", "low", "high", "low", "high"} {
+			if x := 100*i + 50; (at(x, 910)[0] < 128) != (want == "low") || (at(x, 980)[0] < 128) != (want == "high") {
+				t.Errorf("%s, glyph %d: low %v, high %v, want %s", c.name, i, at(x, 910)[0] < 128, at(x, 980)[0] < 128, want)
+			}
+		}
+	}
+}
