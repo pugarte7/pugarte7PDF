@@ -614,3 +614,19 @@ func TestType1Subrs(t *testing.T) {
 		}
 	}
 }
+
+// The predefined charsets of a CFF, Expert (1) and ExpertSubset (2), whose last glyph is the last one of the font here.
+func TestCFFPredefinedCharsets(t *testing.T) {
+	for i, want := range []map[string]int{{"space": 1, "onesuperior": 111, "Ydieresissmall": 165}, {"space": 1, "onesuperior": 64, "commainferior": 86}} {
+		f := cffFont{charset: i + 1, glyphs: slices.Repeat([]string{"space", "endchar"}, 1+[]int{165, 86}[i])}
+		p, err := leerCFF(f.bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, g := range want {
+			if p.glifoNombre(name) != g {
+				t.Errorf("charset %d: %s is glyph %d, want %d", i+1, name, p.glifoNombre(name), g)
+			}
+		}
+	}
+}

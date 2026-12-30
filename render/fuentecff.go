@@ -224,9 +224,13 @@ func leerCFF(b []byte) (*programaFuente, error) {
 				sids[g] = int32(g)
 			}
 		}
-	case cso == 1: // Expert
-		for g := 1; g < ng && g <= len(charsetExperto); g++ {
-			sids[g] = int32(charsetExperto[g-1])
+	case cso == 1 || cso == 2: // Expert, ExpertSubset
+		g := 1
+		for _, r := range charsetsExpertos[cso-1] {
+			for sid := r[0]; sid <= r[1] && g < ng; sid++ {
+				sids[g] = sid
+				g++
+			}
 		}
 	case cso > 2 && cso < len(b):
 		formato := b[cso]
