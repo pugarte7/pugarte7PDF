@@ -97,7 +97,7 @@ type truetype struct {
 	nombres  func() map[string]int // el glifo de cada nombre de post
 	montada  bool                  // sus glifos ya salen en su sitio (ver ttprograma.go)
 	cff      *sfnt.Font            // OpenType con CFF: sus contornos los da sfnt
-	ocupa    int                   // octetos del programa, si va incrustado
+	ocupa    int                   // octetos del programa, si va incrustado, y de lo que se ha rehecho
 }
 
 // abrirTrueType abre una fuente sfnt, o da nil si le falta algo sin lo que no hay glifos. Devuelve también sus cmap.
@@ -123,7 +123,7 @@ func abrirTrueType(b []byte, pasos *atomic.Int64) (*truetype, *cmapsTT) {
 	}
 	if f.cff == nil {
 		if h := t.montar(pasos); h != nil {
-			f.t, f.montada = h, true
+			f.t, f.montada, f.ocupa = h, true, len(h["glyf"])
 		}
 	}
 	f.nombres = sync.OnceValue(func() map[string]int { return nombresPost(t["post"], f.ng) })

@@ -364,7 +364,7 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*truetype, *programaFuente, *
 			p, err = leerType1(b)
 		} else {
 			if f, cm := abrirTrueType(b, &d.PasosFuentes); f != nil {
-				f.ocupa = len(b)
+				f.ocupa += len(b)
 				return f, nil, cm
 			}
 			if cff := leerTablasTT(b)["CFF "]; cff != nil { // OpenType que sfnt no entiende: su CFF

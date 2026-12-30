@@ -475,7 +475,7 @@ func (t tablasTT) montar(dados *atomic.Int64) tablasTT {
 	})
 	var glyf []byte
 	loca := make([]byte, 4*(ng+1))
-	k := 0
+	k, crudos := 0, 0
 	for g := range ng {
 		be.PutUint32(loca[4*g:], uint32(len(glyf)))
 		if k == len(hay) || hay[k] != g {
@@ -484,8 +484,9 @@ func (t tablasTT) montar(dados *atomic.Int64) tablasTT {
 		d := hechos[k]
 		if k++; d == nil {
 			d = t.datosGlifo(g)
+			crudos += len(d)
 		}
-		if len(glyf)+len(d) > maxGlyf {
+		if len(glyf)+len(d) > maxGlyf || crudos > 2*len(t["glyf"])+1<<20 {
 			return nil // muchos glifos en los mismos octetos: por separado no caben
 		}
 		glyf = append(glyf, d...)

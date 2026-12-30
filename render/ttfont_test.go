@@ -214,12 +214,17 @@ func post2(names ...any) []byte {
 // drawn tells what the font shows for each of the texts: the numbers of the bars there are, or -.
 func drawn(t *testing.T, program tablasTT, flags int, extra string, texts ...string) string {
 	t.Helper()
+	return drawnWith(t, fontObjects(5, flags, extra, montarTT(program, 0)), texts...)
+}
+
+// drawnWith is drawn for the font that object 5 is, the first of those objects.
+func drawnWith(t *testing.T, font [][2]string, texts ...string) string {
+	t.Helper()
 	var c strings.Builder
 	for i, s := range texts {
 		fmt.Fprintf(&c, "BT /F 100 Tf 0 %d Td <%x> Tj ET\n", 900-80*i, s)
 	}
-	objs := append([][2]string{{"", c.String()}}, fontObjects(5, flags, extra, montarTT(program, 0))...)
-	d, p := docOf(t, "/Font << /F 5 0 R >>", objs...)
+	d, p := docOf(t, "/Font << /F 5 0 R >>", append([][2]string{{"", c.String()}}, font...)...)
 	b := DibujarPagina(d, p, 1000, 1000, NuevasCaches())
 	var out []string
 	for i := range texts {
@@ -457,5 +462,21 @@ func TestGlyphOutlinesLetGo(t *testing.T) {
 	}
 	if !bytes.Equal(want, got) {
 		t.Error("the page changes when outlines are let go")
+	}
+}
+
+// The glyphs of a font that assembles them can all be the same bytes, and those that fail are kept as they come.
+func TestAssembledGlyphsBounded(t *testing.T) {
+	const n = 1000
+	f := fuenteTT(bytes.Repeat([]byte{0x18}, minMontadora), nil, append([]byte{0x4F}, make([]byte, 16<<10)...), 1)
+	one := len(f["glyf"])
+	copy(f["maxp"][4:], be16(2*n))
+	f["loca"] = nil
+	for range n {
+		f["loca"] = append(f["loca"], be16(0, 0, 0, one)...)
+	}
+	f["loca"] = append(f["loca"], be16(0, one)...)
+	if h := f.montar(nil); len(h["glyf"]) > 4*one {
+		t.Errorf("%d KB of glyphs become %d KB", one>>10, len(h["glyf"])>>10)
 	}
 }
