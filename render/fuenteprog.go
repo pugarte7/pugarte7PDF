@@ -90,6 +90,9 @@ const (
 
 // contorno devuelve el contorno del glifo en em (y hacia arriba) y su avance en milésimas. El que pasa de los límites sale vacío.
 func (p *programaFuente) contorno(gid int) (*Trazado, float64) {
+	if gid >= len(p.cs) {
+		gid = 0 // el código o el CID que no tiene glifo sale con .notdef (9.7.6.3)
+	}
 	t := &trazador{p: p, tr: &Trazado{}, quedan: maxPasosContorno}
 	if p.pasos != nil && p.pasos.Load() >= maxPasosContornos {
 		t.quedan = pasosLibres

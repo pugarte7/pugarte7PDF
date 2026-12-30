@@ -431,6 +431,7 @@ func TestOpenTypeSize(t *testing.T) {
 }
 
 // Which glyph a CID is (9.7.4.2): the charset says it in a CIDFontType0; in a CIDFontType2 it is a glyph index, after its CIDToGIDMap.
+// One with no glyph shows that of CID 0 (9.7.6.3).
 func TestCFFCIDs(t *testing.T) {
 	glyphs := func(names ...string) (g []string) {
 		for i, n := range names {
@@ -440,7 +441,7 @@ func TestCFFCIDs(t *testing.T) {
 	}
 	cids := cffFont{cid: true, glyphs: glyphs("0", "3", "700", "1200")}
 	names := cffFont{glyphs: glyphs(".notdef", "A", "B", "C")}
-	stream := [2]string{"", string(append(make([]byte, 1402), 0, 1))} // CID 701 is glyph 1
+	stream := [2]string{"", string(append(make([]byte, 1402), 0, 1, 0, 9))} // CID 701 is glyph 1, and 702, one that is not there
 	for _, c := range []struct {
 		what, subtype, toGID string
 		font                 cffFont
@@ -458,6 +459,9 @@ func TestCFFCIDs(t *testing.T) {
 		{"bare, map of a type 2", "CIDFontType0", "/CIDToGIDMap 8 0 R", cids, false, 1200, 300},
 		{"bare, type 2", "CIDFontType2", "", cids, false, 1200, 300},
 		{"bare, type 2, map", "CIDFontType2", "/CIDToGIDMap 8 0 R", cids, false, 701, 100},
+		{"bare, names, no glyph", "CIDFontType0", "", names, false, 4, 0},
+		{"wrapped, type 2, no glyph", "CIDFontType2", "/CIDToGIDMap /Identity", cids, true, 4, 0},
+		{"wrapped, type 2, map, no glyph", "CIDFontType2", "/CIDToGIDMap 8 0 R", names, true, 702, 0},
 	} {
 		b := c.font.bytes()
 		if c.wrapped {
