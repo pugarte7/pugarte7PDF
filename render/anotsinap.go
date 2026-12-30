@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 
 	"gopdf/pdf"
 )
@@ -116,9 +117,13 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 			paso := max(alto*0.1, 1)
 			n := int(min(max((x1-x0)/paso, 1), 10000))
 			fmt.Fprintf(&b, "%g w %g %g m", max(alto*0.04, 0.4), x0, y0)
+			// Puede haber cientos de miles de líneas: sin más decimales de los que se notan.
+			var num [64]byte
 			for i := 1; i <= n; i++ {
 				t := float64(i) / float64(n)
-				fmt.Fprintf(&b, " %g %g l", x0+(x1-x0)*t, y0+(y1-y0)*t+paso*float64(i&1))
+				q := strconv.AppendFloat(append(num[:0], ' '), x0+(x1-x0)*t, 'f', 3, 64)
+				q = strconv.AppendFloat(append(q, ' '), y0+(y1-y0)*t+paso*float64(i&1), 'f', 3, 64)
+				b.Write(append(q, " l"...))
 			}
 			b.WriteString(" S\n")
 		}
