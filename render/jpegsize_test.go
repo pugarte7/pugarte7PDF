@@ -6,7 +6,12 @@ import "testing"
 func TestHugeJPEGIsStoredSmaller(t *testing.T) {
 	defer func(a, b, c int) { muestrasJPEG, maxMuestrasJPEG, maxCoefsJPEG = a, b, c }(muestrasJPEG, maxMuestrasJPEG, maxCoefsJPEG)
 	block := func(k int) func(x, y int) []int {
-		return func(x, y int) []int { return []int{x*k + y - 20, 9, -7, x % 5, y % 3} }
+		return func(x, y int) []int {
+			if (x+y)%4 == 0 {
+				return []int{x*k + y - 20}
+			}
+			return []int{x*k + y - 20, 9, -7, x % 5, y % 3}
+		}
 	}
 	const w, h, samples = 125, 120, 128 * 128 * 3 / 2
 	start := func() *testJPEG {

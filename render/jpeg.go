@@ -999,7 +999,7 @@ func (l *lectorJPEG) transformar(s *pasadaJPEG, t *loteJPEG) {
 				b := (*[64]int16)(t.c[64*k:])
 				dst, x := l.fila(c.compJPEG, my*c.uv+j/c.uh), mx*c.uh+j%c.uh
 				if l.esc > 0 {
-					l.reducido(b, c.q, dst, x, c.bw)
+					l.reducido(b, c.q, t.lleno[k], dst, x, c.bw)
 				} else if t.lleno[k] {
 					idctBloque(b, c.q, dst[8*x:], paso)
 				} else {
@@ -1011,21 +1011,38 @@ func (l *lectorJPEG) transformar(s *pasadaJPEG, t *loteJPEG) {
 	}
 }
 
-// reducido deja en dst, una fila de bw bloques, el bloque x con la media de cada cuadro de 1<<esc píxeles de lado.
-func (l *lectorJPEG) reducido(b *[64]int16, q *[64]int32, dst []byte, x, bw int) {
-	if l.esc == 3 {
-		dst[x] = byte(max(0, min(255, (int32(b[0])*q[0]+4)>>3+128)))
+// reducido deja en dst, una fila de bw bloques, el bloque x con la media de cada cuadro de 1<<esc píxeles de lado. Si no está lleno,
+// solo trae el primer coeficiente.
+func (l *lectorJPEG) reducido(b *[64]int16, q *[64]int32, lleno bool, dst []byte, x, bw int) {
+	lado := 8 >> l.esc
+	paso := lado * bw
+	dst = dst[lado*x:]
+	if l.esc == 3 || !lleno {
+		v := byte(max(0, min(255, (int32(b[0])*q[0]+4)>>3+128)))
+		for y := range lado {
+			f := dst[y*paso:][:lado]
+			for i := range f {
+				f[i] = v
+			}
+		}
 		return
 	}
 	var t [64]byte
 	idctBloque(b, q, t[:], 8)
-	n, lado := 1<<l.esc, 8>>l.esc
-	for i := range lado * lado {
-		suma := 1 << (2*l.esc - 1)
-		for k := range n * n {
-			suma += int(t[8*(i/lado*n+k/n)+i%lado*n+k%n])
+	const pares = 0x00FF00FF00FF00FF
+	for y := range lado {
+		suma := uint64(0) // cuatro sumas de 16 bits, o dos de 32
+		for k := range 1 << l.esc {
+			f := binary.LittleEndian.Uint64(t[8*(y<<l.esc+k):])
+			suma += f&pares + f>>8&pares
 		}
-		dst[i/lado*lado*bw+lado*x+i%lado] = byte(suma >> (2 * l.esc))
+		if l.esc == 2 {
+			suma = suma&0xFFFF0000FFFF + suma>>16&0xFFFF0000FFFF
+		}
+		f := dst[y*paso:][:lado]
+		for i := range f {
+			f[i] = byte((suma>>(64/lado*i)&0xFFFF + 1<<(2*l.esc-1)) >> (2 * l.esc))
+		}
 	}
 }
 
@@ -1096,7 +1113,7 @@ func (l *lectorJPEG) acabar() error {
 					}
 					var b [64]int16
 					copy(b[:], f[l.porBloque*x:][:l.porBloque])
-					l.reducido(&b, q, dst, x, c.bw)
+					l.reducido(&b, q, true, dst, x, c.bw)
 				}
 			}
 		})
