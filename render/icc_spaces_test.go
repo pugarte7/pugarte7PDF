@@ -1,0 +1,82 @@
+package render
+
+import (
+	"encoding/binary"
+	"math"
+	"testing"
+)
+
+type iccTag struct {
+	name string
+	data []byte
+}
+
+func iccProfile(space, pcs string, tags ...iccTag) string {
+	b := make([]byte, 132+12*len(tags))
+	copy(b[16:], space+pcs)
+	copy(b[36:], "acsp")
+	binary.BigEndian.PutUint32(b[128:], uint32(len(tags)))
+	for i, tag := range tags {
+		entry := b[132+12*i:]
+		copy(entry, tag.name)
+		binary.BigEndian.PutUint32(entry[4:], uint32(len(b)))
+		binary.BigEndian.PutUint32(entry[8:], uint32(len(tag.data)))
+		b = append(b, tag.data...)
+	}
+	return string(b)
+}
+
+// iccTable is an mft2 table with straight curves, from n components to the L*, a* and b* that node gives.
+func iccTable(n, side int, node func(c []float64) [3]float64) []byte {
+	b := append([]byte("mft2\x00\x00\x00\x00"), byte(n), 3, byte(side), 0)
+	b = append(b, make([]byte, 36)...)
+	b = append(b, 0, 2, 0, 2)
+	straight := []byte{0, 0, 255, 255}
+	for range n {
+		b = append(b, straight...)
+	}
+	c := make([]float64, n)
+	for k := range int(math.Pow(float64(side), float64(n))) {
+		for i := n - 1; i >= 0; i-- {
+			c[i] = float64(k%side) / float64(side-1)
+			k /= side
+		}
+		v := node(c)
+		for _, x := range [3]float64{v[0] * 652.8, (v[1] + 128) * 256, (v[2] + 128) * 256} {
+			b = binary.BigEndian.AppendUint16(b, uint16(math.Round(x)))
+		}
+	}
+	for range 3 {
+		b = append(b, straight...)
+	}
+	return b
+}
+
+// A profile may take L*, a* and b* (Table 68), in their own ranges and not from 0 to 1.
+func TestICCLab(t *testing.T) {
+	v2 := iccTable(3, 2, func(c []float64) [3]float64 {
+		return [3]float64{c[0] * 65535 / 652.8, c[1]*65535/256 - 128, c[2]*65535/256 - 128}
+	})
+	v4 := append([]byte("mAB \x00\x00\x00\x00\x03\x03\x00\x00\x00\x00\x00\x20"), make([]byte, 16)...) // only the last curves
+	for range 3 {
+		v4 = append(v4, "curv\x00\x00\x00\x00\x00\x00\x00\x00"...)
+	}
+	const resources = "/ColorSpace << /A [/ICCBased 7 0 R] /I [/Indexed [/ICCBased 7 0 R] 1 <00000080BC80>] >> /XObject << /M 8 0 R >>"
+	image := stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/ICCBased 7 0 R]", "\x80\xbc\x80")
+	for name, table := range map[string][]byte{"version 2": v2, "version 4": v4} {
+		for _, extra := range []string{"", "/Range [0 100 -128 127 -128 127]", "/Alternate /DeviceRGB"} {
+			profile := stream("/N 3 "+extra, iccProfile("Lab ", "Lab ", iccTag{"A2B0", table}))
+			for content, want := range map[string][3]int{
+				"/A cs 50 60 0 scn" + wholePage:   {206, 63, 122},
+				"/A cs 80 -40 50 scn" + wholePage: {141, 217, 98},
+				"/A cs" + wholePage:               {0, 0, 0},
+				"/I cs 1 scn" + wholePage:         {206, 63, 122},
+				"100 0 0 100 0 0 cm /M Do":        {206, 63, 122},
+			} {
+				if p := puntoDe(t, 50, 50, resources, content, profile, image); !pareceA(p, want) {
+					t.Errorf("%s, %s, %s: %v instead of %v", name, extra, content, p, want)
+				}
+			}
+		}
+	}
+}

@@ -13,10 +13,13 @@ import (
 
 type esICC struct {
 	n      int
+	lab    bool         // las componentes son L*, a* y b*
 	curvas [4]*curvaICC // a la entrada
 	matriz [9]float32   // RGB: a sRGB lineal
 	tabla  []float32    // tabla de colores ya en sRGB, si va por tabla; el último componente es el que más corre
 	lados  [4]int
+	// exacta lleva a sRGB lo que sale de la tabla (o de las curvas, si no hay) cuando no lo es aún.
+	exacta func(v [3]float64) (r, g, b float32)
 }
 
 // curvaICC: una curva muestreada en [0, 1].
@@ -64,6 +67,9 @@ func (e *esICC) RGB(c []float64) (float32, float32, float32) {
 	for i := 0; i < e.n; i++ {
 		v[i] = float32(c[i])
 	}
+	if e.lab {
+		v[0], v[1], v[2] = v[0]/100, (v[1]+128)/255, (v[2]+128)/255
+	}
 	return e.aplicar(aSRGB(), v)
 }
 
@@ -72,6 +78,11 @@ func (e *esICC) aplicar(t *[1<<14 + 1]float32, v [4]float32) (float32, float32, 
 		v[i] = e.curvas[i].en(v[i])
 	}
 	switch {
+	case e.exacta != nil:
+		if e.tabla != nil {
+			v[0], v[1], v[2] = e.buscar(v)
+		}
+		return e.exacta([3]float64{float64(v[0]), float64(v[1]), float64(v[2])})
 	case e.tabla != nil:
 		return e.buscar(v)
 	case e.n == 1:
@@ -157,7 +168,7 @@ func espacioICC(d *pdf.Doc, s *pdf.Stream, n int) EspacioColor {
 // simple devuelve esRGB o esGray si el perfil da lo mismo que ellos, o el propio perfil.
 func (e *esICC) simple() EspacioColor {
 	const m = 6
-	if e.n == 4 {
+	if e.n == 4 || e.lab {
 		return e
 	}
 	t := aSRGB()
@@ -211,7 +222,8 @@ func leerICC(b []byte, n int) *esICC {
 	if pcs != "XYZ " && pcs != "Lab " {
 		return nil
 	}
-	if datos != map[int]string{1: "GRAY", 3: "RGB ", 4: "CMYK"}[n] {
+	e.lab = n == 3 && datos == "Lab "
+	if !e.lab && datos != map[int]string{1: "GRAY", 3: "RGB ", 4: "CMYK"}[n] {
 		return nil
 	}
 	if n == 1 {
@@ -232,10 +244,10 @@ func leerICC(b []byte, n int) *esICC {
 			if e.leerTabla(t, etiqueta("B2A0"), pcs == "Lab ") {
 				return e
 			}
-			*e = esICC{n: n}
+			*e = esICC{n: n, lab: e.lab}
 		}
 	}
-	if n != 3 || pcs != "XYZ " {
+	if n != 3 || pcs != "XYZ " || e.lab {
 		return nil
 	}
 	var m [9]float64
@@ -343,6 +355,15 @@ func labAXYZ(l, a, b float64) (x, y, z float64) {
 	return 0.9642 * g(fy+a/500), g(fy), 0.8249 * g(fy-b/200)
 }
 
+// curvaRecta deja el valor como está.
+var curvaRecta = sync.OnceValue(func() *curvaICC {
+	c := new(curvaICC)
+	for i := range c {
+		c[i] = float32(i) / pasosICC
+	}
+	return c
+})
+
 // maxNodosICC: nodos de una tabla de colores como mucho.
 const maxNodosICC = 1 << 21
 
@@ -356,7 +377,7 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 	var salida [3]*curvaICC
 	var medio [3]*curvaICC
 	var mat []float64
-	nodos := 1
+	nodos, sinTabla := 1, false
 	lado := func(d, l int) bool {
 		e.lados[d] = l
 		nodos *= max(l, 1)
@@ -386,10 +407,14 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 			}
 			return float64(be.Uint16(t[o+2*i:])) / 65535
 		}
-		curva := func(ini, n int) *curvaICC {
+		escala := 1.0
+		if e.lab && ancho == 2 { // la codificación de la versión 2
+			escala = 65280.0 / 65535
+		}
+		curva := func(ini, n int, escala float64) *curvaICC {
 			c := new(curvaICC)
 			for i := range c {
-				x := float64(i) / pasosICC * float64(n-1)
+				x := escala * float64(i) / pasosICC * float64(n-1)
 				k := min(int(x), n-2)
 				p, q := leer(ini+k), leer(ini+k+1)
 				c[i] = float32(p + (q-p)*(x-float64(k)))
@@ -397,10 +422,10 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 			return c
 		}
 		for d := range e.n {
-			e.curvas[d] = curva(d*ne, ne)
+			e.curvas[d] = curva(d*ne, ne, escala)
 		}
 		for d := range salida {
-			salida[d] = curva(e.n*ne+3*nodos+d*ns, ns)
+			salida[d] = curva(e.n*ne+3*nodos+d*ns, ns, 1)
 		}
 		valor = func(i int) float64 { return leer(e.n*ne + i) }
 	case "mAB ":
@@ -419,10 +444,7 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 			}
 			return true
 		}
-		if oC == 0 || oA == 0 || uint64(oC)+20 > uint64(len(t)) || !curvas(oA, e.curvas[:e.n]) || !curvas(oB, salida[:]) {
-			return false
-		}
-		if oM != 0 && !curvas(oM, medio[:]) {
+		if !curvas(oB, salida[:]) || oM != 0 && !curvas(oM, medio[:]) {
 			return false
 		}
 		if oMat != 0 {
@@ -432,6 +454,16 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 			for i := range 12 {
 				mat = append(mat, float64(int32(be.Uint32(t[int(oMat)+4*i:])))/65536)
 			}
+		}
+		if sinTabla = oC == 0; sinTabla {
+			if e.n != 3 {
+				return false
+			}
+			e.curvas = [4]*curvaICC{curvaRecta(), curvaRecta(), curvaRecta()}
+			break
+		}
+		if oA == 0 || uint64(oC)+20 > uint64(len(t)) || !curvas(oA, e.curvas[:e.n]) {
+			return false
 		}
 		for d := range e.n {
 			if !lado(d, int(t[int(oC)+d])) {
@@ -451,12 +483,8 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 	default:
 		return false
 	}
-	// Los nodos, a XYZ.
-	xyz := make([]float64, 3*nodos)
-	for k := range nodos {
-		var v [3]float64
+	aXYZ := func(v [3]float64) [3]float64 {
 		for i := range v {
-			v[i] = valor(3*k + i)
 			if medio[i] != nil {
 				v[i] = float64(medio[i].en(float32(v[i])))
 			}
@@ -477,10 +505,39 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 			}
 			x, y, z = labAXYZ(100*v[0], f*v[1]-128, f*v[2]-128)
 		}
-		xyz[3*k], xyz[3*k+1], xyz[3*k+2] = x, y, z
+		return [3]float64{x, y, z}
+	}
+	negro := 1.0
+	// color da el sRGB de un color, con el negro del perfil llevado al de la pantalla.
+	gama, blanco := aSRGB(), [3]float64{0.9642, 1, 0.8249}
+	color := func(v [3]float64) (r, g, b float32) {
+		for i := range v {
+			v[i] = (v[i] - negro*blanco[i]) / (1 - negro)
+		}
+		v = por3x3(d50ASRGB, v)
+		return codificarSRGB(gama, float32(v[0])), codificarSRGB(gama, float32(v[1])), codificarSRGB(gama, float32(v[2]))
+	}
+	if sinTabla || e.lab {
+		// Entre los nodos de una tabla de L*, a* y b* cabe todo el color: no se puede interpolar en sRGB.
+		if !sinTabla {
+			e.tabla = make([]float32, 3*nodos)
+			for i := range e.tabla {
+				e.tabla[i] = float32(valor(i))
+			}
+		}
+		negro = 0
+		if !e.lab {
+			negro = recortar(aXYZ([3]float64{})[1], 0, 0.2)
+		}
+		e.exacta = func(v [3]float64) (r, g, b float32) { return color(aXYZ(v)) }
+		return true
+	}
+	xyz := make([]float64, 0, 3*nodos)
+	for k := range nodos {
+		v := aXYZ([3]float64{valor(3 * k), valor(3*k + 1), valor(3*k + 2)})
+		xyz = append(xyz, v[:]...)
 	}
 	// Compensación del punto negro: la tinta más oscura del perfil va al negro de la pantalla.
-	negro := 1.0
 	for k := range nodos {
 		negro = min(negro, xyz[3*k+1])
 	}
@@ -503,15 +560,8 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 	}
 	negro = recortar(negro, 0, 0.2)
 	e.tabla = make([]float32, 3*nodos)
-	blanco := [3]float64{0.9642, 1, 0.8249}
 	for k := range nodos {
-		var v [3]float64
-		for i := range v {
-			v[i] = (xyz[3*k+i] - negro*blanco[i]) / (1 - negro)
-		}
-		for i := range 3 {
-			e.tabla[3*k+i] = gammaSRGB(d50ASRGB[3*i]*v[0] + d50ASRGB[3*i+1]*v[1] + d50ASRGB[3*i+2]*v[2])
-		}
+		e.tabla[3*k], e.tabla[3*k+1], e.tabla[3*k+2] = color([3]float64(xyz[3*k:]))
 	}
 	return true
 }

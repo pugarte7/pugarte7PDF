@@ -165,6 +165,22 @@ func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
 	return r
 }
 
+// limites: entre qué valores va la componente i de e, que es lo que da una imagen sin /Decode (tabla 90).
+func limites(e EspacioColor, i int) (float64, float64) {
+	switch e := e.(type) {
+	case esLab:
+		if i > 0 {
+			return e.rango[2*i-2], e.rango[2*i-1]
+		}
+		return 0, 100
+	case *esICC:
+		if e.lab {
+			return [...]float64{0, -128, -128}[i], [...]float64{100, 127, 127}[i]
+		}
+	}
+	return 0, 1
+}
+
 // blancoSRGB: D65.
 var blancoSRGB = [3]float64{0.9505, 1, 1.089}
 
@@ -283,17 +299,11 @@ func (e *esIndexado) enBase(indice float64, comp []float64) {
 		i = int(min(math.Floor(indice+0.5), float64(max(e.hival, 0))))
 	}
 	for k := range comp {
-		comp[k] = 0
+		a, b := limites(e.base, k)
+		comp[k] = a
 		if p := i*len(comp) + k; p < len(e.tabla) {
-			comp[k] = float64(e.tabla[p]) / 255
+			comp[k] = a + float64(e.tabla[p])/255*(b-a)
 		}
-	}
-	if l, ok := e.base.(esLab); ok {
-		// Lab indexado: los bytes se escalan al rango.
-		r := l.rango
-		comp[0] *= 100
-		comp[1] = r[0] + comp[1]*(r[1]-r[0])
-		comp[2] = r[2] + comp[2]*(r[3]-r[2])
 	}
 }
 func (esIndexado) Inicial() []float64 { return []float64{0} }

@@ -625,12 +625,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if indexado {
 			dmin[c], dmax[c] = 0, maxv
 		} else {
-			dmin[c], dmax[c] = 0, 1
-			if l, ok := esp.(esLab); ok {
-				if dmax[c] = 100; c > 0 {
-					dmin[c], dmax[c] = l.rango[2*c-2], l.rango[2*c-1]
-				}
-			}
+			dmin[c], dmax[c] = limites(esp, c)
 		}
 		if len(dec) >= 2*c+2 {
 			dmin[c], dmax[c] = dec[2*c], dec[2*c+1]
@@ -676,6 +671,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	rapido := bpc == 8 && !indexado && (n == 3 || n == 1) && esDecodeNormal(dmin, dmax)
 	// Con un perfil ICC también: se reduce tal cual y se convierten los píxeles que salen.
 	icc, _ := esp.(*esICC)
+	if icc != nil && icc.lab {
+		icc = nil
+	}
 	if _, ok := esp.(esRGB); n == 3 && !ok && icc == nil {
 		rapido = false
 	}
