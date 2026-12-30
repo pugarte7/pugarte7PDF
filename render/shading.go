@@ -163,7 +163,11 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 			f := 1 / float64(n)
 			inv = Matriz{f, 0, 0, f, 0, 0}.Mul(inv)
 		}
-		return &fuenteFuncion{n: n, inv: inv, dom: [4]float64{dom[0], dom[1], dom[2], dom[3]}, f: sh.F, esp: sh.Esp}
+		s := &fuenteFuncion{n: n, inv: inv, dom: [4]float64{dom[0], dom[1], dom[2], dom[3]}, f: sh.F, esp: sh.Esp}
+		if n <= 1 {
+			s.fino = newToDomain(m, ctm)
+		}
+		return s
 	case 2, 3:
 		if sh.F == nil {
 			return nil
@@ -218,9 +222,19 @@ const maxMuestrasFuncion = 16 << 10
 type fuenteFuncion struct {
 	n   int // muestras por eje y píxel (0: 1); inv va de muestras al espacio del sombreado
 	inv Matriz
-	dom [4]float64
-	f   Funcion
-	esp EspacioColor
+	// fino, si no es nil, hace lo mismo que inv con menos redondeos.
+	fino *toDomain
+	dom  [4]float64
+	f    Funcion
+	esp  EspacioColor
+}
+
+// punto lleva un punto del lienzo al espacio de la función.
+func (s *fuenteFuncion) punto(x, y float64) (float64, float64) {
+	if s.fino != nil {
+		return s.fino.apply(x, y)
+	}
+	return s.inv.Aplicar(x, y)
 }
 
 // FuncionLote evalúa muchos puntos a la vez.
@@ -271,7 +285,7 @@ func (s *fuenteFuncion) Fila(y, x0, x1 int, out []float32) {
 	}
 	py := float64(y) + 0.5
 	for x := x0; x < x1; x++ {
-		u, v := s.inv.Aplicar(float64(x)+0.5, py)
+		u, v := s.punto(float64(x)+0.5, py)
 		o := out[4*(x-x0) : 4*(x-x0)+4]
 		if u < s.dom[0] || u > s.dom[1] || v < s.dom[2] || v > s.dom[3] {
 			o[3] = 0
@@ -1058,7 +1072,7 @@ func (s *fuenteFuncion) Filas(ya, yb, x0, x1 int, out []float32) {
 		py := float64(y) + 0.5
 		for x := x0; x < x1; x++ {
 			i := (y-ya)*w + (x - x0)
-			a, b := s.inv.Aplicar(float64(x)+0.5, py)
+			a, b := s.punto(float64(x)+0.5, py)
 			if a < s.dom[0] || a > s.dom[1] || b < s.dom[2] || b > s.dom[3] {
 				out[4*i+3] = 0
 				continue
@@ -1117,7 +1131,7 @@ func (s *fuenteFuncion) filaLote(fl FuncionLote, y, x0, x1 int, out []float32) {
 	py := float64(y) + 0.5
 	k := 0
 	for x := x0; x < x1; x++ {
-		a, b := s.inv.Aplicar(float64(x)+0.5, py)
+		a, b := s.punto(float64(x)+0.5, py)
 		if a < s.dom[0] || a > s.dom[1] || b < s.dom[2] || b > s.dom[3] {
 			out[4*(x-x0)+3] = 0
 			continue
