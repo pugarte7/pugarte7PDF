@@ -31,7 +31,7 @@ type elemCola struct {
 	grupo int32
 	col   Solida
 	alfa  float32
-	modo  uint8
+	modo  uint8 // con mirarVueltas, si hay que mirarlas
 	tipo  uint8
 	rec   uint16 // recorte por el que se multiplica su cobertura: cola.recs[rec-1]; 0, ninguno (solo elemSegs, elemFuturo, elemCeldas y elemJunta)
 }
@@ -49,6 +49,9 @@ const (
 	elemCuadrado        // un rectángulo diminuto (ver encolarCuadrado)
 	elemJunta           // el lado que comparten dos rellenos (ver juntas.go)
 )
+
+// mirarVueltas se suma al modo de un elemento con Lineas.mirar.
+const mirarVueltas = 0x80
 
 // cajaCola es un IRect en 16 bytes.
 type cajaCola struct{ x0, y0, x1, y1 int32 }
@@ -251,7 +254,7 @@ func (q *colaFranjas) recortar(e *elemCola, cov []float32, x, y int) {
 // encolarLineasT es encolarLineas; con tinta, el elemento es un trazo de tinta parcial y se agrupa con el
 // anterior si también lo es y del mismo color (ver componerGrupo).
 func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa float32, tinta bool, rec *Cobertura) bool {
-	if sinCola || c.ko || len(l.Trozos) > 0 || len(l.S)/4 > maxSegsCola || alfa <= 0 {
+	if sinCola || c.ko || len(l.Trozos) > 0 || l.guiones != nil || len(l.S)/4 > maxSegsCola || alfa <= 0 {
 		c.vaciarCola()
 		return false
 	}
@@ -271,11 +274,14 @@ func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa
 	nr := q.recorteCola(rec)
 	s0 := len(q.segs)
 	q.segs = append(conSitio(q.segs, len(l.S)), l.S...)
+	if l.mirar {
+		modo |= mirarVueltas
+	}
 	grupo := int32(-1)
 	if tinta && !sinGrupos {
 		grupo = int32(len(q.elems))
 		if n := len(q.elems); n > 0 {
-			if p := &q.elems[n-1]; p.grupo >= 0 && p.col == col && p.modo == uint8(modo) && p.rec == nr {
+			if p := &q.elems[n-1]; p.grupo >= 0 && p.col == col && (p.modo^uint8(modo))&^mirarVueltas == 0 && p.rec == nr {
 				grupo = p.grupo
 			}
 		}
@@ -444,6 +450,8 @@ type trabajoFranja struct {
 	pix    []float32
 	tinta  [][]tintaPix
 	mask   mascarasPunto
+	// vueltas mira las filas de lo que puede pisarse (ver windings.go).
+	vueltas windings
 	// Grupo de trazos de tinta parcial (ver componerGrupo), en las filas de la franja y el ancho del lienzo:
 	// suma de coberturas con tinta, suma de coberturas, y 1 - producto de (1 - cobertura con tinta).
 	gS, gC, gU []float32
@@ -1209,7 +1217,12 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			segs = segs[e.s0:e.s1]
 		}
 		acumular(segs, acc, rng, ox, oy, w, hh, 0, hh)
-		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo))
+		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo&^mirarVueltas))
+		if e.modo&mirarVueltas != 0 {
+			t.vueltas.start(ox, oy, w, 0, hh)
+			t.vueltas.add(segs)
+			t.vueltas.finish(rng, cov, e.modo&^mirarVueltas == modoParImpar)
+		}
 		if e.grupo >= 0 {
 			// Miembro de un grupo: su cobertura se suma a la del grupo, que se compone de una vez al acabar.
 			for k := 0; k < hh; k++ {

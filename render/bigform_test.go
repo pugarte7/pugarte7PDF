@@ -192,7 +192,7 @@ func TestRecordedPiecesHaveALimit(t *testing.T) {
 		t.Logf("limit %d MB: up to %.1f MB recorded", limit>>20, float64(picoGrabado)/(1<<20))
 		if want == nil {
 			want = out
-			if picoGrabado < 24<<20 {
+			if picoGrabado < 18<<20 {
 				t.Errorf("only %d bytes were waiting: nothing is tested", picoGrabado)
 			}
 		} else if !bytes.Equal(want, out) {

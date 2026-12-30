@@ -173,6 +173,7 @@ func (it *Interprete) paintGroup(l []heldGlyph) {
 			orientarPiezas(ps, areas)
 			LineasRelleno(ps, lines)
 		}
+		lines.mirar = true
 		it.rellenarLineas(lines, it.limite(), it.gs.AlfaR)
 		return
 	}

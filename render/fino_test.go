@@ -8,6 +8,13 @@ import (
 	"testing"
 )
 
+// finaConMenos hace que t mire como geometría fina la que tenga la cuadragésima parte de perímetro.
+func finaConMenos(t *testing.T) {
+	antes := minPerimFino
+	minPerimFino /= 40
+	t.Cleanup(func() { minPerimFino = antes })
+}
+
 func rasterFino(ps []Polilinea) (*Cobertura, int) {
 	modo := modoNoNulo
 	if geometriaFina(ps) && solapeFino(ps) < 0.97 {
@@ -74,6 +81,7 @@ func mediaCob(c *Cobertura, x0, y0, x1, y1 int) float64 {
 
 // Un mosaico de piezas finas que no se tocan cubre su zona entera: nada de densidad.
 func TestFinoMosaico(t *testing.T) {
+	finaConMenos(t)
 	var ps []Polilinea
 	// Tiras de 0,05 px de alto que tapizan [10,90]²: finas, sin solapes.
 	for y := 10.0; y < 90; y += 0.05 {
@@ -177,6 +185,7 @@ func TestFinoMezcla(t *testing.T) {
 
 // Piezas finas que se montan un poco unas en otras, sin dejar huecos, cubren la zona entera; la densidad, no.
 func TestFinoMontadas(t *testing.T) {
+	finaConMenos(t)
 	lim := IRect{0, 0, 100, 100}
 	var ps []Polilinea
 	// Inclinadas, para que no caigan igual en todos los píxeles.

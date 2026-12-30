@@ -143,7 +143,6 @@ type Interprete struct {
 	prof    int
 	activos *activo        // ver entrar
 	trabajo *trabajoPagina // ver gastar
-	pisados *atomic.Int64  // ver trazosolape.go
 	enGlifo bool           // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c       *Caches
 	txt     textoActivo
@@ -219,7 +218,7 @@ const maxPila = 1 << 15
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(trabajoPagina), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(trabajoPagina), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	return it
@@ -974,8 +973,9 @@ func (it *Interprete) limite() IRect {
 const tolAplanado = 0.03
 
 func (it *Interprete) lineasRelleno() *Lineas {
-	l := NuevasLineas()
-	LineasRelleno(it.tr.Aplanar(it.gs.CTM, tolAplanado), l)
+	l, ps := NuevasLineas(), it.tr.Aplanar(it.gs.CTM, tolAplanado)
+	LineasRelleno(ps, l)
+	l.mirar = !goesAroundOnce(ps)
 	return l
 }
 
@@ -1007,8 +1007,12 @@ func (it *Interprete) coberturaTrazo() *Cobertura {
 	if it.tr.Vacio() || lim.Vacio() {
 		return nil
 	}
-	l := it.lineas.Reiniciar()
-	tinta := float32(Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l, lim))
+	return cubreTrazo(&it.tr, it.gs.CTM, it.gs.Estilo, it.lineas.Reiniciar(), lim)
+}
+
+// cubreTrazo da lo que cubre un trazo, ya con su tinta (ver Trazar).
+func cubreTrazo(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim IRect) *Cobertura {
+	tinta := float32(Trazar(t, ctm, e, l, lim))
 	cov := Rasterizar(l, lim, false)
 	if cov != nil && tinta < 1 {
 		for i := range cov.A {
@@ -1096,6 +1100,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	}
 	l := it.lineas.Reiniciar()
 	LineasRelleno(ps, l)
+	l.mirar = solape == nil && !goesAroundOnce(ps)
 	if solape != nil {
 		if seSolapa = <-solape; seSolapa {
 			modo = modoDensidad
@@ -1148,8 +1153,12 @@ func (it *Interprete) rellenar(parImpar bool) {
 	}
 }
 
+// minPerimFino: píxeles de perímetro a partir de los que un relleno se mira como geometría fina. Con menos, se hace fila a
+// fila (ver windings.go), que es exacto.
+var minPerimFino = 4e6
+
 // geometriaFina dice si un relleno no nulo está hecho de piezas mucho más finas que un píxel: grosor medio
-// (2·área / perímetro) por debajo de un cuarto de píxel, con bastante perímetro para que importe. Las
+// (2·área / perímetro) por debajo de un cuarto de píxel, con tanto perímetro que no se puede ir borde a borde. Las
 // piezas se orientan todas igual (ver orientarPiezas).
 func geometriaFina(ps []Polilinea) bool {
 	areas, fina := medirFinura(ps)
@@ -1181,7 +1190,7 @@ func medirFinura(ps []Polilinea) ([]float64, bool) {
 		areas[i] = a / 2
 		area += math.Abs(a / 2)
 	}
-	return areas, perim >= 1e5 && 2*area/perim <= maxGrosorFino
+	return areas, perim >= minPerimFino && 2*area/perim <= maxGrosorFino
 }
 
 // orientarPiezas da la vuelta a las piezas de área negativa: con esa finura, dos de sentido contrario casi nunca se
@@ -1321,12 +1330,7 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t1 = time.Now()
 	}
-	hondo := it.trazoHondo(l)
-	pisado, sePisa := []Polilinea(nil), hondo != nil
-	if !sePisa {
-		pisado, sePisa = it.trazoPisado(l)
-	}
-	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok && !sePisa {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok {
 		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
 		}
@@ -1336,11 +1340,6 @@ func (it *Interprete) trazar() {
 	cov := Rasterizar(l, lim, false)
 	if cov == nil {
 		return
-	}
-	if hondo != nil {
-		cubrirHondo(hondo, cov)
-	} else if sePisa {
-		quitarPisado(pisado, cov)
 	}
 	if tiempos {
 		t2 = time.Now()
@@ -1630,23 +1629,8 @@ func (it *Interprete) rectanguloRecto() (Rect, bool) {
 		}
 		p = q.P
 	}
-	n := len(p) / 2
-	if n > 4 && p[0] == p[2*n-2] && p[1] == p[2*n-1] {
-		n--
-	}
-	if n != 4 {
-		return Rect{}, false
-	}
-	r := Rect{min(p[0], p[4]), min(p[1], p[5]), max(p[0], p[4]), max(p[1], p[5])}
-	for k := 0; k < 8; k += 2 {
-		if p[k] != r.X0 && p[k] != r.X1 || p[k+1] != r.Y0 && p[k+1] != r.Y1 {
-			return Rect{}, false
-		}
-	}
-	if !(r.X0 < r.X1 && r.Y0 < r.Y1) {
-		return Rect{}, false
-	}
-	return r, true
+	r, ok := rectanguloDe(p)
+	return r, ok && r.X0 < r.X1 && r.Y0 < r.Y1
 }
 
 // estadoExterno aplica un diccionario /ExtGState.

@@ -96,7 +96,7 @@ func (it *Interprete) diminutoPintable(col *Color) bool {
 // Quien llama comprueba antes diminutoPintable.
 func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool {
 	n := len(p) / 2
-	if n < 3 || n > 16 {
+	if n < 3 || n > maxTiny {
 		return false
 	}
 	bx0, by0, bx1, by1 := p[0], p[1], p[0], p[1]
@@ -104,8 +104,8 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 		bx0, bx1 = min(bx0, p[2*k]), max(bx1, p[2*k])
 		by0, by1 = min(by0, p[2*k+1]), max(by1, p[2*k+1])
 	}
-	if !(bx1-bx0 <= ladoDiminuto && by1-by0 <= ladoDiminuto) {
-		return false
+	if !(bx1-bx0 <= ladoDiminuto && by1-by0 <= ladoDiminuto) || crosses(p) {
+		return false // si se cruza, lo que rodea no es lo que cubre (ver windings.go)
 	}
 	x0, y0 := int(math.Floor(bx0)), int(math.Floor(by0))
 	x1, y1 := int(math.Ceil(bx1)), int(math.Ceil(by1))
