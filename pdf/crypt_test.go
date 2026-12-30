@@ -100,6 +100,31 @@ func contentOf(t *testing.T, data []byte) string {
 
 const filterV2 = "/V 4 /CF << /F << /CFM /V2 /Length 5 >> >> /StmF /F /StrF /F"
 
+// The length of the key is the one with which /U comes out right, whatever /Length says.
+func TestKeyLengths(t *testing.T) {
+	for name, e := range map[string]encryption{
+		"40 bits, V 1":            {"/V 1", 2, 5, false, false},
+		"40 bits, V 2":            {"/V 2 /Length 40", 3, 5, false, false},
+		"128 bits, in bytes":      {"/V 2 /Length 16", 3, 16, false, false},
+		"64 bits, no length":      {"/V 2", 3, 8, false, false},
+		"40 bits, V 4":            {filterV2 + " /Length 40", 4, 5, false, false},
+		"64 bits, V 4":            {filterV2 + " /Length 64", 4, 8, false, false},
+		"40 bits, V 4, padded":    {filterV2 + " /Length 40", 4, 5, true, false},
+		"48 bits, V 4, padded":    {filterV2 + " /Length 48", 4, 6, true, false},
+		"128 bits, V 4":           {filterV2, 4, 16, false, false},
+		"AES that says 40 bits":   {strings.Replace(filterV2, "/V2", "/AESV2", 1) + " /Length 40", 4, 16, false, true},
+		"AES that says 16":        {strings.Replace(filterV2, "/V2", "/AESV2", 1) + " /Length 16", 4, 16, false, true},
+		"AES with a key of 40":    {strings.Replace(filterV2, "/V2", "/AESV2", 1) + " /Length 40", 4, 5, true, true},
+		"AES with 40, not padded": {strings.Replace(filterV2, "/V2", "/AESV2", 1) + " /Length 40", 4, 5, false, true},
+	} {
+		for _, dic := range []string{"/Filter /FlateDecode", ""} {
+			if c := contentOf(t, e.file(dic, false)); c != contentInClear {
+				t.Errorf("%s %s: the content is %q", name, dic, c)
+			}
+		}
+	}
+}
+
 // A stream has its own Crypt filter, written directly or by reference.
 func TestCryptFilterByReference(t *testing.T) {
 	for _, own := range []string{"/Identity", "/F"} {
