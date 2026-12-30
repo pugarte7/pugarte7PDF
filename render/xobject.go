@@ -25,7 +25,9 @@ func (it *Interprete) xobjeto(nombre pdf.Name) {
 	case "Form":
 		it.formulario(s, nil)
 	case "Image":
-		it.imagen(s)
+		if !it.soloCopias {
+			it.imagen(s)
+		}
 	case "PS":
 	}
 }
@@ -36,7 +38,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		gs.Rec.compartido = true
 	}
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos}
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos, soloEstado: it.soloCopias, soloCopias: it.soloCopias, previas: it.previas}
 	if dest == it.dest {
 		h.borde = it.borde
 	}
@@ -189,6 +191,18 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	if it.prof > 0 && !it.gastar(int64(min(lim.W()*lim.H(), 1<<20)/16)) {
 		return
 	}
+	if it.soloCopias && it.previas.sobran.Load() {
+		return
+	}
+	if it.soloCopias {
+		if extra != nil || !aislado || excluye || it.soloAlfa || !it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
+			h := it.subinterprete(it.dest, it.estadoGrupo(ctm, it.gs.Rec), recursos)
+			h.baseFija = &ctm
+			h.recortarCaja(caja)
+			h.ejecutarContenido(contenido)
+		}
+		return
+	}
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
 	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || usaOpacidad(d, recursos) || !aislado && usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
 		it.grupoEnExclusion(ctm, lim, recursos, contenido.todo(), caja, excluye, aislado)
@@ -208,6 +222,16 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 			return
 		}
 		repetible = false // las otras copias promedian
+		if extra == nil && !excluye && !it.dest.ko && it.dest.grab == nil && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && it.dest.vacioEn(lim) {
+			// Sobre un lienzo aún vacío, como arriba, da lo mismo dibujarlo directamente.
+			h := it.subinterprete(it.dest, it.estadoGrupo(ctm, it.gs.Rec), recursos)
+			h.tomarMemoria()
+			defer h.devolverMemoria()
+			h.baseFija = &ctm
+			h.recortarCaja(caja)
+			h.ejecutarContenido(contenido)
+			return
+		}
 	}
 	if extra == nil && repetible && it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
 		return
@@ -265,6 +289,9 @@ type mascHecha struct {
 // mascaraSuave da la máscara de un /SMask de ExtGState con la CTM actual. Si es una de las últimas no se dibuja otra vez:
 // con máscaras dentro de máscaras, cada nivel que la repite multiplicaría el trabajo de todos los de dentro.
 func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
+	if it.soloCopias {
+		return nil
+	}
 	h := mascHecha{sm: sm, ctm: it.gs.CTM, lim: it.limite()}
 	for _, u := range it.ultMasc {
 		if u.cov != nil && u.ctm == h.ctm && u.lim == h.lim && reflect.ValueOf(u.sm).Pointer() == reflect.ValueOf(sm).Pointer() {

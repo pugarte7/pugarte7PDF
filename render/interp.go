@@ -185,7 +185,10 @@ type Interprete struct {
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con
 	// it.tr cuando hace falta su geometría.
 	soloEstado     bool
-	recorteCortado bool // se ha estrechado un recorte con recCortado
+	soloCopias     bool           // con soloEstado: solo se hacen las copias que van a hacer falta (ver copiasPrevias)
+	previas        *copiasPrevias // lo que se ha visto al hacerlas
+	finOp          int            // dónde acaba el operador en curso, en su contenido
+	recorteCortado bool           // se ha estrechado un recorte con recCortado
 	// colorFijo: dentro de un glifo Type 3 que empieza con d1 (solo da la forma), los colores no cuentan.
 	colorFijo bool
 	prefijo   []*parteTrazado
@@ -478,6 +481,7 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 			n++
 			continue
 		}
+		it.finOp = i
 		if it.apunte != nil {
 			it.operadorApuntado(op, ops[:n], i)
 		} else {
@@ -910,8 +914,15 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		}
 	// ------------------------------------------------ objetos externos
 	case "Do":
-		if len(ops) >= 1 && ops[len(ops)-1].t == tNombre && !it.soloEstado {
-			it.xobjeto(pdf.Name(ops[len(ops)-1].s))
+		if len(ops) >= 1 && ops[len(ops)-1].t == tNombre && (!it.soloEstado || it.soloCopias) {
+			if !it.soloCopias || it.prof > 0 {
+				it.xobjeto(pdf.Name(ops[len(ops)-1].s))
+				break
+			}
+			n := it.previas.n.Load()
+			if it.xobjeto(pdf.Name(ops[len(ops)-1].s)); it.previas.n.Load() > n {
+				it.previas.fin = it.finOp
+			}
 		}
 	case "sh":
 		if len(ops) >= 1 && ops[len(ops)-1].t == tNombre && !it.soloEstado {

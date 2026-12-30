@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"testing"
+	"unsafe"
 
 	"gopdf/pdf"
 )
@@ -48,7 +49,7 @@ func TestComponerPuntos(t *testing.T) {
 						mk[i] = m.A[y*n+i]
 					}
 				}
-				f := filaPuntos{d: &enGo.P[4*n*y], s: &s.P[0], mk: &mk[0], n: n, v: int64(y) << 32, du: 1 << 32, sw: n, alfa: alfa}
+				f := filaPuntos{d: &enGo.P[4*n*y], s: unsafe.Pointer(&s.P[0]), mk: &mk[0], n: n, v: int64(y) << 32, du: 1 << 32, sw: n, alfa: alfa}
 				f.componerGo(modo)
 			}
 			for i := range g.P {
