@@ -1,7 +1,6 @@
 package render
 
 import (
-	"image"
 	"math"
 	"math/rand"
 	"testing"
@@ -62,24 +61,3 @@ func TestReducirBytes(t *testing.T) {
 }
 
 // Los JPEG en color, con cualquier submuestreo, salen igual que píxel a píxel.
-func TestPixelesYCbCr(t *testing.T) {
-	r := rand.New(rand.NewSource(8))
-	for _, s := range []image.YCbCrSubsampleRatio{image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio440, image.YCbCrSubsampleRatio411, image.YCbCrSubsampleRatio410} {
-		im := image.NewYCbCr(image.Rect(0, 0, 331, 207), s)
-		r.Read(im.Y)
-		r.Read(im.Cb)
-		r.Read(im.Cr)
-		px, n, w, h := pixelesJPEG(im)
-		if n != 3 || w != 331 || h != 207 {
-			t.Fatal(n, w, h)
-		}
-		for y := range h {
-			for x := range w {
-				a, b, c, _ := im.At(x, y).RGBA()
-				if q := [3]byte(px[3*(y*w+x):]); q != [3]byte{byte(a >> 8), byte(b >> 8), byte(c >> 8)} {
-					t.Fatalf("%v en %d,%d: %v", s, x, y, q)
-				}
-			}
-		}
-	}
-}

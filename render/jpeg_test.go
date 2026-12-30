@@ -81,16 +81,12 @@ func TestFilasVectoriales(t *testing.T) {
 }
 
 func comparaJPEG(t *testing.T, nombre string, b []byte) bool {
-	m, err := leerJPEGPropio(b)
+	m, err := leerJPEG(b, 0, 0, rejilla{})
 	if err != nil {
 		return false
 	}
 	im, err := jpeg.Decode(bytes.NewReader(b))
-	if m.nc == 4 && !bytes.Contains(b, []byte("Adobe")) {
-		return true
-	}
 	if err != nil {
-		t.Errorf("%s: se lee y no debería: %v", nombre, err)
 		return true
 	}
 	px, nc, w, h := pixelesJPEG(im)
@@ -103,6 +99,71 @@ func comparaJPEG(t *testing.T, nombre string, b []byte) bool {
 		t.Errorf("%s: distinta (%d x %d, %d)", nombre, w, h, nc)
 	}
 	return true
+}
+
+// compruebaRoto: de un JPEG estropeado, de una pasada y sin marcas de reinicio, sale lo mismo que leyéndolo despacio y en orden.
+func compruebaRoto(t *testing.T, nombre string, b []byte) {
+	t.Helper()
+	var s *pasadaJPEG
+	espiaArranques = func(x *pasadaJPEG, _ []arranqueJPEG) { s = x }
+	defer func() { espiaArranques = nil }()
+	im, err := leerJPEG(b, 0, 0, rejilla{})
+	if err != nil {
+		return
+	}
+	r, ant, planos := bitsJPEG{b: s.tramos[0]}, [4]int32{}, make([][]byte, len(s.comp))
+	hay := len(r.b) > 0
+	for m := range s.total {
+		for i := range s.comp {
+			c := &s.comp[i]
+			if m == 0 {
+				planos[i] = make([]byte, 64*c.bw*c.bh)
+			}
+			for j := range c.uh * c.uv {
+				var x [64]int16
+				if hay {
+					r.bloqueRoto(&x, c.dc, c.ac, &ant[i])
+				}
+				idctGo(&x, c.q, planos[i][8*((m/s.ancho*c.uv+j/c.uh)*8*c.bw+m%s.ancho*c.uh+j%c.uh):], 8*c.bw)
+			}
+		}
+		hay = hay && !r.pasado()
+	}
+	for i, p := range planos {
+		for y := 0; len(p) > 0; y++ {
+			f := im.deComp(i, y)
+			if !bytes.Equal(p[:len(f)], f) {
+				t.Errorf("%s: componente %d distinto en la fila %d", nombre, i, y)
+				break
+			}
+			p = p[len(f):]
+		}
+	}
+}
+
+func pixelesJPEG(im image.Image) (px []byte, nc, w, h int) {
+	b := im.Bounds()
+	w, h, nc = b.Dx(), b.Dy(), 3
+	switch v := im.(type) {
+	case *image.Gray:
+		nc = 1
+		for y := range h {
+			px = append(px, v.Pix[y*v.Stride:][:w]...)
+		}
+	case *image.CMYK:
+		nc = 4
+		for y := range h {
+			px = append(px, v.Pix[y*v.Stride:][:4*w]...)
+		}
+	default:
+		for y := range h {
+			for x := range w {
+				r, g, b, _ := im.At(b.Min.X+x, b.Min.Y+y).RGBA()
+				px = append(px, byte(r>>8), byte(g>>8), byte(b>>8))
+			}
+		}
+	}
+	return
 }
 
 func TestJPEGComoElDeGo(t *testing.T) {
@@ -127,12 +188,12 @@ func TestJPEGComoElDeGo(t *testing.T) {
 				if !comparaJPEG(t, "hecho aquí", b.Bytes()) {
 					t.Error("no se lee", d, q)
 				}
-				if d[0] > 600 { // roto: que no se cuelgue ni dé algo distinto
-					for range 25 {
+				if d[0] > 600 {
+					for range 12 {
 						r := bytes.Clone(b.Bytes())
 						r[600+az.Intn(len(r)-600)] ^= byte(1 + az.Intn(255))
-						comparaJPEG(t, "roto", r)
-						comparaJPEG(t, "cortado", r[:az.Intn(len(r))])
+						compruebaRoto(t, "roto", r)
+						compruebaRoto(t, "cortado", r[:az.Intn(len(r))])
 					}
 				}
 			}

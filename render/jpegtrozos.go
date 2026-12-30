@@ -167,8 +167,10 @@ func (s *pasadaJPEG) encontrar(a *arranqueJPEG, marcas []marcaJPEG) int {
 func lugarJPEG(b []byte, p, n int) int {
 	for ; n > 0 && p > 0; n -= 8 {
 		p--
-		if p > 0 && b[p] == 0 && b[p-1] == 0xFF {
-			p--
+		if b[p] == 0 {
+			for p > 0 && b[p-1] == 0xFF {
+				p--
+			}
 		}
 	}
 	return 8*p - n
@@ -177,7 +179,7 @@ func lugarJPEG(b []byte, p, n int) int {
 func (s *pasadaJPEG) saltarUnidad(r *bitsJPEG, ant *[4]int32) bool {
 	for i := range s.comp {
 		c := &s.comp[i]
-		for range c.h * c.v {
+		for range c.uh * c.uv {
 			if !r.saltarBloque(c.dc, c.ac, &ant[i]) {
 				return false
 			}

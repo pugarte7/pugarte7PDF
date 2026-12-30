@@ -70,7 +70,7 @@ func TestImagenJPX(t *testing.T) {
 func TestCanalesJPX(t *testing.T) {
 	g := rejilla{rx: 1, ry: 1}
 	gris, rgb := leerPrueba(t, "gris.j2k"), leerPrueba(t, "lrcp.j2k")
-	base := leerJPX(gris, nil, g, 0)
+	base := leerJPX(gris, nil, g, 0, nil)
 	if base == nil || base.n != 1 || base.w != 83 || base.h != 61 {
 		t.Fatalf("gris: %+v", base)
 	}
@@ -80,7 +80,7 @@ func TestCanalesJPX(t *testing.T) {
 		pal = append(pal, byte(i), byte(255-i), 7)
 	}
 	con := jp2(gris, caja("pclr", pal...), caja("cmap", 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 2))
-	p := leerJPX(con, nil, g, 0)
+	p := leerJPX(con, nil, g, 0, nil)
 	if p == nil || p.n != 3 {
 		t.Fatalf("paleta: %+v", p)
 	}
@@ -90,13 +90,13 @@ func TestCanalesJPX(t *testing.T) {
 		}
 	}
 	// Si el PDF da un espacio indexado, la paleta de dentro no cuenta.
-	if q := leerJPX(con, &esIndexado{}, g, 0); q == nil || q.n != 1 || !bytes.Equal(q.px, base.px) {
+	if q := leerJPX(con, &esIndexado{}, g, 0, nil); q == nil || q.n != 1 || !bytes.Equal(q.px, base.px) {
 		t.Error("con un espacio indexado se esperaban los índices tal cual")
 	}
 	// El tercer canal es la opacidad y el primero el gris.
 	cdef := caja("cdef", 0, 2, 0, 0, 0, 0, 0, 1, 0, 2, 0, 1, 0, 0)
-	color := leerJPX(rgb, nil, g, 0)
-	a := leerJPX(jp2(rgb, cdef), esGray{}, g, 1)
+	color := leerJPX(rgb, nil, g, 0, nil)
+	a := leerJPX(jp2(rgb, cdef), esGray{}, g, 1, nil)
 	if a == nil || a.n != 1 || a.alfa == nil {
 		t.Fatalf("opacidad: %+v", a)
 	}
@@ -105,11 +105,11 @@ func TestCanalesJPX(t *testing.T) {
 			t.Fatalf("opacidad: muestra %d", i)
 		}
 	}
-	if s := leerJPX(jp2(rgb, cdef), esGray{}, g, 0); s == nil || s.alfa != nil {
+	if s := leerJPX(jp2(rgb, cdef), esGray{}, g, 0, nil); s == nil || s.alfa != nil {
 		t.Error("sin /SMaskInData la opacidad no se usa")
 	}
 	for _, roto := range [][]byte{nil, gris[:40], []byte("nada"), jp2(nil)} {
-		if leerJPX(roto, nil, g, 0) != nil {
+		if leerJPX(roto, nil, g, 0, nil) != nil {
 			t.Error("un fichero roto debería dar nil")
 		}
 	}

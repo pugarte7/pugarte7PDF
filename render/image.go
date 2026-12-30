@@ -3,9 +3,6 @@ package render
 import (
 	"bufio"
 	"bytes"
-	"image"
-	"image/color"
-	"image/jpeg"
 	"io"
 	"maps"
 	"math"
@@ -450,6 +447,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	porFilasBits, porFilasOct := g.porFilas, g.porFilas
 	prestada := g.prestada
 	g.porFilas, g.prestada = false, false // las máscaras, no
+	pedida := g
 	d := it.doc
 	get := func(largo, corto pdf.Name) any {
 		if v, ok := dic[largo]; ok {
@@ -482,7 +480,6 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	filtro, _ := d.UltimoFiltro(s)
 	var r io.Reader
 	var err error
-	jpegRGB := false
 	var jp *imagenJPX
 	var jb *filasBits         // la página de un JBIG2
 	var enMemoria []byte      // los píxeles, si están ya enteros
@@ -494,50 +491,30 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		}
 		raw, _ := io.ReadAll(r)
-		var px []byte
-		var nc int
-		if m, err := leerJPEGPropio(raw); err == nil {
-			_, prm := d.UltimoFiltro(s)
-			if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok && ct == 0 {
-				m.sinTransformar()
-			}
-			nc, w, h = m.nc, m.w, m.h
-			foto = m
-			porFilas = &filasImagen{n: nc, nueva: func() func(int, []byte) { return m.lector().fila }}
-			r = &lectorFilas{f: porFilas, w: w, h: h}
-		} else {
-			im, err := leerJPEG(raw)
-			if err != nil {
-				return nil
-			}
-			px, nc, w, h = pixelesJPEG(im)
-			r = bytes.NewReader(px)
+		if foto, err = leerJPEG(raw, w, h, g); err != nil {
+			return nil
 		}
-		bpc = 8
+		_, prm := d.UltimoFiltro(s)
+		if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok {
+			foto.colorTransform(ct != 0)
+		}
+		w, h, bpc, g = foto.w, foto.h, 8, foto.g
+		if foto.nc == 2 && esp.N() != 2 {
+			foto.nc = 1 // nadie dice qué es el segundo
+		}
 		// El espacio que dice el diccionario vale si cuadra con los componentes que trae.
-		propio := cso != nil && esp.N() == nc
-		if nc == 3 {
-			if !propio {
-				esp = esRGB{}
-			}
-			jpegRGB = true
-		} else if nc == 1 {
-			if !propio {
+		if cso == nil || esp.N() != foto.nc {
+			switch foto.nc {
+			case 1:
 				esp = esGray{}
-			}
-		} else {
-			if !propio {
+			case 3:
+				esp = esRGB{}
+			default:
 				esp = esCMYK{}
 			}
-			// Los JPEG CMYK de Adobe van invertidos.
-			if bytes.Contains(raw[:min(len(raw), 4096)], []byte("Adobe")) {
-				for i := range px {
-					px[i] = 255 - px[i]
-				}
-			}
 		}
-		_ = jpegRGB
-		enMemoria = px
+		porFilas = &filasImagen{n: foto.nc, nueva: func() func(int, []byte) { return foto.lector().fila }}
+		r = &lectorFilas{f: porFilas, w: w, h: h}
 	} else if filtro == "CCITTFaxDecode" || filtro == "CCF" {
 		if s == nil {
 			return nil
@@ -555,17 +532,29 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if !esMascara && (cso == nil || esp.N() != 1) {
 			esp = esGray{}
 		}
-	} else if filtro == "JPXDecode" && !esMascara {
+	} else if filtro == "JPXDecode" {
 		if r, err = d.Lector(s); err != nil {
 			return nil
 		}
 		raw, _ := io.ReadAll(r)
-		if jp = leerJPX(raw, espacioJPX(cso, esp), g, opacidadJPX(d, dic), d.Nums(dic["Matte"])...); jp == nil {
+		if esMascara {
+			var bits []byte
+			if bits, w, h = bitsJPX(raw); bits == nil {
+				return nil
+			}
+			r = bytes.NewReader(bits)
+		} else if jp = leerJPX(raw, espacioJPX(cso, esp), g, opacidadJPX(d, dic), clavesColor(d, dic), d.Nums(dic["Matte"])...); jp == nil {
 			return nil
+		} else {
+			w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
+			// Fuera de una /ImageMask no cuenta (7.4.9), salvo en las tintas: un JPX las guarda como grises, al revés, y los PDF de verdad
+			// les dan la vuelta con él.
+			if _, tintas := esp.(*esSeparacion); !tintas {
+				dec = nil
+			}
+			r = bytes.NewReader(jp.px)
+			enMemoria = jp.px
 		}
-		w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
-		r = bytes.NewReader(jp.px)
-		enMemoria = jp.px
 	} else if filtro == "JBIG2Decode" && s != nil {
 		if jb = leerJBIG2(d, s, w, h); jb == nil {
 			return nil
@@ -574,10 +563,6 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if !esMascara && esp.N() != 1 {
 			esp = esGray{}
 		}
-	} else if filtro == "JPXDecode" || filtro == "JBIG2Decode" {
-		// Una máscara en JPEG 2000 no es legal: un gris neutro.
-		img := &imagenDec{w: 1, h: 1, px: []float32{0.5, 0.5, 0.5, 1}, mascara: esMascara}
-		return img
 	} else {
 		if s != nil {
 			r, err = d.Lector(s)
@@ -685,14 +670,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if _, ok := esp.(esGray); n == 1 && !ok && icc == nil {
 		rapido = false
 	}
-	// Máscara por clave de color (8.9.6.4): no se pintan las muestras con todos los componentes, sin
-	// decodificar, dentro de sus rangos. Solo si no hay una /SMask, que manda sobre /Mask.
 	var claves []uint32
-	if mk, ok := d.Resolver(dic["Mask"]).(pdf.Array); ok && !esMascara && len(mk) >= 2*n && d.Str(dic["SMask"]) == nil {
-		for _, v := range d.Nums(mk)[:2*n] {
-			claves = append(claves, uint32(max(v, 0)))
-		}
-		rapido = false
+	if k := clavesColor(d, dic); !esMascara && jp == nil && len(k) >= 2*n {
+		claves, rapido = k[:2*n], false
 	}
 	// La máscara se decodifica a la vez que el color: no dependen una del otro.
 	var mascara func() *imagenDec
@@ -705,7 +685,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if m != nil {
 			gm := it.rejillaMascara(g, m)
 			if !ven.entera() {
-				gm = rejilla{rx: g.rx, ry: g.ry, ven: ven} // miden lo mismo (ver mascaraIgual)
+				gm = rejilla{rx: pedida.rx, ry: pedida.ry, ven: pedida.ven} // miden lo mismo (ver mascaraIgual)
 			}
 			gm.prestada = true
 			mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, recursos) })
@@ -716,8 +696,12 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if jb != nil {
 		pesadas = min(pesadas, 1<<24+2*jb.w*jb.h)
 	}
-	if !esMascara && claves == nil && s != nil && ven.entera() && w <= pesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
-		pesos = leerPesos(d, dic)
+	if !esMascara && claves == nil && s != nil && ven.entera() && w <= pesadas/h && (ow < w || oh < h) {
+		if jp != nil && jp.alfa != nil {
+			pesos = &pesosMascara{w: w, h: h, a: jp.alfa}
+		} else {
+			pesos = leerPesos(d, dic)
+		}
 	}
 	if jb != nil && pesos != nil {
 		porFilas = jb.crudas(bytesFila)
@@ -885,7 +869,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	img.opaca = !esMascara && claves == nil && (!hecha && leidas == h || hecha && (!unBit || leidasBits >= h))
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {
-		aplicarMascaraImagen(img, jp.mascara(), false)
+		aplicarMascaraImagen(img, jp.mascara(img), false)
 	} else if mascara != nil {
 		if m := mascara(); m != nil {
 			aplicarMascaraImagen(img, m, esStencil)
@@ -899,6 +883,17 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	return img
+}
+
+// clavesColor: la máscara por clave de color (8.9.6.4). No se pintan las muestras con todos los componentes, sin decodificar, dentro
+// de sus rangos. Una /SMask manda más.
+func clavesColor(d *pdf.Doc, dic pdf.Dict) (claves []uint32) {
+	if mk, ok := d.Resolver(dic["Mask"]).(pdf.Array); ok && d.Str(dic["SMask"]) == nil {
+		for _, v := range d.Nums(mk) {
+			claves = append(claves, uint32(max(v, 0)))
+		}
+	}
+	return
 }
 
 // aLaVez empieza a hacer f en otro hilo; lo que devuelve espera a que acabe y da el resultado.
@@ -1105,95 +1100,6 @@ func leerMuestra(fila []byte, i, bpc int) uint32 {
 	}
 	sh := 8 - bpc - (bit & 7)
 	return uint32(fila[b]>>uint(sh)) & (1<<uint(bpc) - 1)
-}
-
-// leerJPEG decodifica un JPEG. Si lleva basura detrás de los datos o le falta el final, vale lo que haya.
-func leerJPEG(b []byte) (image.Image, error) {
-	if k := bytes.Index(b[:min(len(b), 1024)], []byte{0xFF, 0xD8}); k > 0 {
-		b = b[k:] // algo delante de la marca de inicio
-	}
-	im, err := jpeg.Decode(bytes.NewReader(b))
-	if err == nil {
-		return im, nil
-	}
-	// Se recorren los segmentos y sus datos hasta el primer marcador que no puede ir ahí, y se acaba en él.
-	i, datos, reinicios := 2, false, false
-	for i+4 <= len(b) {
-		if b[i] != 0xFF {
-			if !datos {
-				break
-			}
-			i++
-			continue
-		}
-		m := b[i+1]
-		switch {
-		case m == 0xFF:
-			i++
-			continue
-		case datos && (m == 0 || m >= 0xD0 && m <= 0xD7):
-			i += 2
-			continue
-		case m >= 0xC0 && m <= 0xFE && (m < 0xD0 || m > 0xD9):
-			largo := int(b[i+2])<<8 | int(b[i+3])
-			if largo < 2 || i+2+largo > len(b) {
-				break
-			}
-			datos = m == 0xDA
-			reinicios = reinicios || m == 0xDD
-			i += 2 + largo
-			continue
-		}
-		break
-	}
-	i = min(i, len(b))
-	cola := []byte{0xFF, 0xD9}
-	if !reinicios { // los bloques que falten, a cero
-		cola = append(make([]byte, 1<<16), cola...)
-	}
-	if im, err2 := jpeg.Decode(bytes.NewReader(append(b[:i:i], cola...))); err2 == nil {
-		return im, nil
-	}
-	return nil, err
-}
-
-func pixelesJPEG(im image.Image) ([]byte, int, int, int) {
-	b := im.Bounds()
-	w, h := b.Dx(), b.Dy()
-	switch v := im.(type) {
-	case *image.Gray:
-		out := make([]byte, w*h)
-		for y := 0; y < h; y++ {
-			copy(out[y*w:], v.Pix[y*v.Stride:y*v.Stride+w])
-		}
-		return out, 1, w, h
-	case *image.CMYK:
-		out := make([]byte, 4*w*h)
-		for y := 0; y < h; y++ {
-			copy(out[4*y*w:], v.Pix[y*v.Stride:y*v.Stride+4*w])
-		}
-		return out, 4, w, h
-	}
-	out := make([]byte, 3*w*h)
-	yc, _ := im.(*image.YCbCr)
-	paralelo(0, h, 8*w*h, func(ya, yb int) {
-		for y := ya; y < yb; y++ {
-			fila := out[3*w*y : 3*w*(y+1)]
-			if yc != nil {
-				lum := yc.Y[yc.YOffset(b.Min.X, b.Min.Y+y):][:w]
-				for x, l := range lum {
-					c := yc.COffset(b.Min.X+x, b.Min.Y+y)
-					fila[3*x], fila[3*x+1], fila[3*x+2] = color.YCbCrToRGB(l, yc.Cb[c], yc.Cr[c])
-				}
-				continue
-			}
-			for x := range w {
-				r, g, bb, _ := im.At(b.Min.X+x, b.Min.Y+y).RGBA()
-				fila[3*x], fila[3*x+1], fila[3*x+2] = byte(r>>8), byte(g>>8), byte(bb>>8)
-			}
-		}
-	})
-	return out, 3, w, h
 }
 
 // abreviaturaEspacio traduce los nombres abreviados de las imágenes en línea.

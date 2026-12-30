@@ -13,21 +13,14 @@ import (
 	"sync/atomic"
 )
 
-// Espacios de color que puede declarar un JP2 (los enumerados del anexo I y de la parte 2).
-const (
-	ColorDesconocido = 0
-	ColorCMYK        = 12
-	ColorRGB         = 16
-	ColorGris        = 17
-	ColorYCC         = 18
-)
-
 // Topes: por encima no se intenta (un fichero de cien bytes puede declarar 2^32 x 2^32).
 const (
 	maxMuestras = 1 << 27
-	maxBloques  = 1 << 22
 	maxVistas   = 1 << 24 // distritos recorridos en una tesela, sumando todas sus progresiones
 )
+
+// maxBloques: los de todas las teselas. Cada resolución de un componente de una tesela, aunque esté vacía, ocupa como cuatro.
+var maxBloques = 1 << 22
 
 var errMal = errors.New("jpx: fichero mal formado")
 
@@ -49,6 +42,16 @@ type Paleta struct {
 	Comp, Col []int
 }
 
+// Espacio es una de las maneras que da un JP2 de entender los colores (caja colr): el número de un espacio de los enumerados en
+// el anexo I y en la parte 2, o un perfil ICC.
+type Espacio struct {
+	Enum   int
+	Datos  []byte // los parámetros del enumerado
+	Perfil []byte // si no es nil, vale él
+	prec   int8   // vale el que más tenga
+	aprox  byte   // y, con la misma, el que mejor los represente: 0 es exacto, y 255, que no lo dice
+}
+
 type Canal struct {
 	Indice, Tipo, Asoc int // Tipo: 0 color, 1 opacidad, 2 opacidad premultiplicada
 }
@@ -56,8 +59,9 @@ type Canal struct {
 // Imagen es un JPEG 2000 con la cabecera ya leída.
 type Imagen struct {
 	W, H     int
-	Color    int
+	Espacios []Espacio // por orden de preferencia
 	Paleta   *Paleta
+	cmap     []byte
 	Canales  []Canal
 	comps    []infoComp
 	x0, y0   int
@@ -65,6 +69,7 @@ type Imagen struct {
 	tw, th   int
 	tx, ty   int
 	par      parametros
+	propios  int
 	teselas  []*tesela
 	ppm      []byte
 	hayPPM   bool
@@ -99,17 +104,26 @@ type parametros struct {
 	mct          bool
 	c            []parComp
 	progs        []progresion
-	hayCOD       bool
-	hayQCD       bool
+	// Una tesela los comparte con la imagen hasta que trae los suyos: puede haber miles, y miles de componentes.
+	cAjenos, progsAjenas bool
+	propios              *int // componentes de todas las teselas que los han cambiado
+	hayCOD               bool
+	hayQCD               bool
 }
 
-func (p *parametros) copia() parametros {
-	q := *p
-	q.c = append([]parComp(nil), p.c...)
-	for i := range q.c {
-		q.c[i].coc, q.c[i].qcc = false, false
+// separar da a una tesela su copia de los parámetros por componente, que va a cambiar.
+func (p *parametros) separar() error {
+	if !p.cAjenos {
+		return nil
 	}
-	return q
+	if *p.propios += len(p.c); *p.propios > maxBloques/4 {
+		return errMal
+	}
+	p.c, p.cAjenos = append([]parComp(nil), p.c...), false
+	for i := range p.c {
+		p.c[i].coc, p.c[i].qcc = false, false
+	}
+	return nil
 }
 
 type compTesela struct {
@@ -156,6 +170,19 @@ func Abrir(b []byte) (im *Imagen, err error) {
 		return im, im.flujo(b)
 	}
 	cod := im.cajas(b, 0)
+	sort.SliceStable(im.Espacios, func(i, j int) bool {
+		a, b := &im.Espacios[i], &im.Espacios[j]
+		return a.prec > b.prec || a.prec == b.prec && a.aprox < b.aprox
+	})
+	if p := im.Paleta; p != nil {
+		for d := im.cmap; len(d) >= 4; d = d[4:] {
+			col := -1
+			if d[2] == 1 {
+				col = int(d[3])
+			}
+			p.Comp, p.Col = append(p.Comp, be16(d)), append(p.Col, col)
+		}
+	}
 	if cod == nil {
 		// Sin cajas legibles: se busca el principio del flujo (SOC y SIZ seguidos).
 		for i := 0; i+3 < len(b); i++ {
@@ -190,21 +217,15 @@ func (im *Imagen) cajas(b []byte, hondo int) (cod []byte) {
 		case "jp2h":
 			im.cajas(d, hondo+1)
 		case "colr":
-			if len(d) >= 7 && d[0] == 1 && im.Color == 0 {
-				im.Color = be32(d[3:])
+			if len(d) >= 7 && d[0] == 1 {
+				im.Espacios = append(im.Espacios, Espacio{Enum: be32(d[3:]), Datos: d[7:], prec: int8(d[1]), aprox: d[2] - 1})
+			} else if len(d) > 3 && (d[0] == 2 || d[0] == 3) {
+				im.Espacios = append(im.Espacios, Espacio{Perfil: d[3:], prec: int8(d[1]), aprox: d[2] - 1})
 			}
 		case "pclr":
 			im.paleta(d)
 		case "cmap":
-			if p := im.Paleta; p != nil {
-				for ; len(d) >= 4; d = d[4:] {
-					col := -1
-					if d[2] == 1 {
-						col = int(d[3])
-					}
-					p.Comp, p.Col = append(p.Comp, be16(d)), append(p.Col, col)
-				}
-			}
+			im.cmap = d // puede ir antes que la paleta
 		case "cdef":
 			if len(d) >= 2 {
 				for d = d[2:]; len(d) >= 6; d = d[6:] {
@@ -294,7 +315,8 @@ func (im *Imagen) flujo(b []byte) error {
 		}
 		t := im.teselas[num]
 		if t == nil {
-			t = &tesela{par: im.par.copia()}
+			t = &tesela{par: im.par}
+			t.par.cAjenos, t.par.progsAjenas, t.par.propios = true, true, &im.propios
 			im.teselas[num] = t
 		}
 		j := i + 12
@@ -383,6 +405,12 @@ func (p *parametros) marca(m byte, d []byte) error {
 		return int(d[0]), d[1:]
 	}
 	switch m {
+	case 0x52, 0x53, 0x5C, 0x5D, 0x5E:
+		if err := p.separar(); err != nil {
+			return err
+		}
+	}
+	switch m {
 	case 0x52: // COD
 		if len(d) < 10 {
 			return errMal
@@ -438,6 +466,9 @@ func (p *parametros) marca(m byte, d []byte) error {
 			p.c[i].roi = int(r[1])
 		}
 	case 0x5F: // POC
+		if p.progsAjenas {
+			p.progs, p.progsAjenas = nil, false
+		}
 		n := 7
 		if len(p.c) > 256 {
 			n = 9
@@ -503,12 +534,14 @@ func leerCuanto(d []byte) (q cuanto, err error) {
 
 // Niveles que se pueden saltar: cada uno divide el tamaño por dos.
 func (im *Imagen) Niveles() int {
-	n := 32
+	n, comunes := 32, false
 	for _, t := range im.teselas {
-		if t != nil {
-			for i := range t.par.c {
-				n = min(n, t.par.c[i].niveles)
-			}
+		if t == nil || t.par.cAjenos && comunes {
+			continue
+		}
+		comunes = comunes || t.par.cAjenos
+		for i := range t.par.c {
+			n = min(n, t.par.c[i].niveles)
 		}
 	}
 	return n
@@ -682,12 +715,18 @@ func (im *Imagen) montar(t *tesela, num int, bloques *int) error {
 	if (t.ppt != nil || im.hayPPM) && t.cabeceras == nil {
 		t.cabeceras = []byte{}
 	}
+	if *bloques > maxBloques {
+		return errMal
+	}
 	t.comp = make([]compTesela, len(im.comps))
 	for c := range t.comp {
 		tc, ic := &t.comp[c], &im.comps[c]
 		tc.dx, tc.dy, tc.par = ic.dx, ic.dy, &t.par.c[c]
 		tc.x0, tc.y0, tc.x1, tc.y1 = techo(t.x0, ic.dx), techo(t.y0, ic.dy), techo(t.x1, ic.dx), techo(t.y1, ic.dy)
 		nl := tc.par.niveles
+		if *bloques += 4 * (nl + 1); *bloques > maxBloques {
+			return errMal
+		}
 		tc.res = make([]resolucion, nl+1)
 		for r := range tc.res {
 			rs := &tc.res[r]
