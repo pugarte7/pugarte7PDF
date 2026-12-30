@@ -147,3 +147,24 @@ func TestSeacSidebearing(t *testing.T) {
 		}
 	}
 }
+
+// The flex of an accent ends in setcurrentpoint, whose point is in the coordinates of the accent, not of the composite.
+func TestSeacFlex(t *testing.T) {
+	p := readType1(t, type1Font{
+		subrs: []string{"3 0 callothersubr pop pop setcurrentpoint return", "0 1 callothersubr return", "0 2 callothersubr return", "return"},
+		glyphs: []string{
+			".notdef", "0 700 hsbw endchar",
+			"A", "0 700 hsbw " + psRect(0, 0, 50, 0, 650, 700) + "closepath endchar",
+			"acute", "0 700 hsbw 250 750 rmoveto 0 150 rlineto 1 callsubr 100 0 rmoveto 2 callsubr -60 0 rmoveto 2 callsubr 30 20 rmoveto 2 callsubr " +
+				"30 0 rmoveto 2 callsubr 30 0 rmoveto 2 callsubr 30 -20 rmoveto 2 callsubr 40 0 rmoveto 2 callsubr 50 450 900 0 callsubr " +
+				"0 -150 rlineto closepath endchar",
+			"Aacute", "0 700 hsbw 0 100 40 65 194 seac"}})
+	const alone = "| 250,750 250,900 290,900 320,920 350,920 380,920 410,900 450,900 450,750"
+	if s := glyphPoints(p, "acute"); s != alone {
+		t.Fatalf("the accent alone: %s", s)
+	}
+	const moved = "| 350,790 350,940 390,940 420,960 450,960 480,960 510,940 550,940 550,790"
+	if s := glyphPoints(p, "Aacute"); s != glyphPoints(p, "A")+" "+moved {
+		t.Errorf("%s, want %s", s, moved)
+	}
+}

@@ -84,7 +84,7 @@ func (p *programaFuente) dibujar(gid int, dx, dy float64, tr *Trazado, prof int)
 	if gid < 0 || gid >= len(p.cs) || prof > 2 {
 		return 0
 	}
-	t := &trazador{p: p, tr: tr, x: dx, y: dy, mat: p.matriz}
+	t := &trazador{p: p, tr: tr, x: dx, y: dy, dx: dx, dy: dy, mat: p.matriz}
 	if p.tipo1 {
 		t.ejecutar1(p.cs[gid], 0)
 	} else {
@@ -128,6 +128,7 @@ type trazador struct {
 	pila    [64]float64
 	n       int
 	x, y    float64
+	dx, dy  float64 // dónde está el origen del glifo
 	abierto bool
 	ops     int
 	fin     bool
@@ -696,7 +697,7 @@ func (t *trazador) escape1(e byte) {
 		t.push(v)
 	case 33: // setcurrentpoint
 		if t.n >= 2 {
-			t.x, t.y = a(0), a(1)
+			t.x, t.y = t.dx+a(0), t.dy+a(1)
 		}
 		t.n = 0
 	default: // dotsection vstem3 hstem3
