@@ -294,7 +294,7 @@ func (f *Flujo) inflarEn(donde chan int, raw []byte) (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	if total > max(maxDripped/2, 100*int64(len(raw))) {
+	if total > max(maxDripped/2, min(3*maxDripped, 100*int64(len(raw)))) {
 		f.mu.Lock()
 		clear(f.hechos)
 		f.mu.Unlock()

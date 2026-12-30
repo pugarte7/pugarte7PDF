@@ -58,12 +58,18 @@ func (d *Doc) UltimoFiltro(s *Stream) (Name, Dict) {
 	return fs[len(fs)-1], ps[len(fs)-1]
 }
 
+// maxFiltros: los que puede llevar un stream. Cada uno gasta memoria, y los de verdad llevan dos o tres.
+const maxFiltros = 32
+
 // Lector devuelve los datos del stream con todos los filtros aplicados salvo los de imagen (DCT, JPX...),
 // que se dejan para quien sepa tratarlos. Para streams grandes conviene leer de aquí en vez de usar
 // Decodificar.
 func (d *Doc) Lector(s *Stream) (io.Reader, error) {
 	var r io.Reader = bytes.NewReader(s.Raw)
 	fs, ps := d.filtros(s)
+	if len(fs) > maxFiltros {
+		return nil, fmt.Errorf("%d filtros", len(fs))
+	}
 	for k, f := range fs {
 		p := ps[k]
 		var err error
@@ -137,7 +143,7 @@ func DecodificarHasta(s *Stream, d *Doc, tope int) ([]byte, error) { return deco
 func (d *Doc) soloFlate(s *Stream) *Stream {
 	fs, ps := d.filtros(s)
 	k := len(fs) - 1
-	if k < 1 || fs[k] != "FlateDecode" && fs[k] != "Fl" || !sinPredictor(d, ps[k]) {
+	if k < 1 || k >= maxFiltros || fs[k] != "FlateDecode" && fs[k] != "Fl" || !sinPredictor(d, ps[k]) {
 		return s
 	}
 	b, err := decodificar(primeros(s, fs, ps, k), d, s.Tope())

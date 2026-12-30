@@ -265,3 +265,25 @@ func TestFilterParametersByReference(t *testing.T) {
 		t.Errorf("%d bytes, want %d", len(got), len(data))
 	}
 }
+
+// Each filter needs its memory: a stream with hundreds of them is refused.
+func TestTooManyFilters(t *testing.T) {
+	filters := func(n int) *Stream {
+		all, data := Array{}, []byte(contentInClear)
+		for range n {
+			all = append(all, Name("Fl"))
+			data = zlibLevel(data, 0)
+		}
+		return &Stream{Dict: Dict{"Filter": all}, Raw: data}
+	}
+	if b, err := Decodificar(filters(20), nil); string(b) != contentInClear {
+		t.Errorf("20 filters: %q, %v", b, err)
+	}
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	data, err := Decodificar(filters(500), nil)
+	runtime.ReadMemStats(&b)
+	if used := (b.TotalAlloc - a.TotalAlloc) >> 20; err == nil {
+		t.Errorf("500 filters: %d bytes, %d MB", len(data), used)
+	}
+}

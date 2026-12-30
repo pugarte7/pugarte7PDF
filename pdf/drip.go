@@ -279,7 +279,7 @@ func (d *Doc) Contents(s *Stream, most int) ([]byte, error) {
 			return s.Raw, nil
 		}
 	} else if len(s.Raw) < 64<<10 || !d.flateRapido(s) || !muyComprimido(s.Raw) {
-		usual := min(most, max(4<<20, 100*len(s.Raw)))
+		usual := min(most, maxDripped, max(4<<20, 100*len(s.Raw)))
 		if b, err := decodificar(s, d, usual); err != nil || len(b) < usual {
 			return b, err
 		}
