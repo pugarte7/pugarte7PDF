@@ -581,21 +581,23 @@ func TestType1Eexec(t *testing.T) {
 	}
 }
 
-// The encoding of a Type 1 program can be a literal array, or ISOLatin1Encoding, and its codes, numbers in any base.
+// The encoding of a Type 1 program can be a literal array, or ISOLatin1Encoding, and its codes, numbers in any base. A string
+// before it that never closes does not take it away.
 func TestType1Encoding(t *testing.T) {
 	glyphs := []string{".notdef", "0 0 hsbw endchar"}
 	for i, n := range []string{"A", "odd", "minus", "hyphen", "quoteleft", "dotlessi", "Aacute", "macron"} {
 		glyphs = append(glyphs, n, "0 700 hsbw "+psBar(100*(i+1)))
 	}
 	for _, c := range []struct {
-		encoding string
-		want     map[int]int
+		clear, encoding string
+		want            map[int]int
 	}{
-		{"256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 8#101 /A put\ndup 16#4a /odd put\ndup 67 /A put\nreadonly def", map[int]int{'A': 100, 'J': 200, 'C': 100}},
-		{"[" + strings.Repeat("/.notdef ", 65) + "/A/odd /.notdef\n/minus] def", map[int]int{'A': 100, 'B': 200, 'C': -1, 'D': 300}},
-		{"ISOLatin1Encoding def", map[int]int{'A': 100, 45: 300, 96: 500, 144: 600, 0xAD: 400, 0xAF: 800, 0xC1: 700}},
+		{"", "256 array\n0 1 255 {1 index exch /.notdef put} for\ndup 8#101 /A put\ndup 16#4a /odd put\ndup 67 /A put\nreadonly def", map[int]int{'A': 100, 'J': 200, 'C': 100}},
+		{"", "[" + strings.Repeat("/.notdef ", 65) + "/A/odd /.notdef\n/minus] def", map[int]int{'A': 100, 'B': 200, 'C': -1, 'D': 300}},
+		{"", "ISOLatin1Encoding def", map[int]int{'A': 100, 45: 300, 96: 500, 144: 600, 0xAD: 400, 0xAF: 800, 0xC1: 700}},
+		{"/FullName (Test (Regular) def\n/Weight (Medium) def\n", "256 array\ndup 90 /odd put\nreadonly def", map[int]int{'Z': 200, 'A': -1}},
 	} {
-		f := pdfFont(t, "/Subtype /Type1 /FontDescriptor 6 0 R", "FontFile", type1Font{encoding: c.encoding, glyphs: glyphs}.bytes())
+		f := pdfFont(t, "/Subtype /Type1 /FontDescriptor 6 0 R", "FontFile", type1Font{clear: c.clear, encoding: c.encoding, glyphs: glyphs}.bytes())
 		for code, want := range c.want {
 			if x := barLength(f.glifoDe(code).tr); x != want {
 				t.Errorf("%.20q: code %d is %d, want %d", c.encoding, code, x, want)

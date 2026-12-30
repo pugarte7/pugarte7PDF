@@ -56,8 +56,9 @@ func segmentosPFB(b []byte) []byte {
 
 // lexT1 recorre fichas PostScript sencillas (sin interpretar nada).
 type lexT1 struct {
-	b []byte
-	i int
+	b       []byte
+	i       int
+	abierta bool // hay una cadena que no se cierra
 }
 
 func blancoT1(c byte) bool {
@@ -139,9 +140,15 @@ func (l *lexT1) binario(n int) []byte {
 	return d
 }
 
-// cadena salta lo que queda de una cadena tras su paréntesis.
+// cadena salta lo que queda de una cadena tras su paréntesis. La que no se cierra no se lleva el resto del programa: desde ahí
+// ya no se salta ninguna.
 func (l *lexT1) cadena() {
-	for hondo := 1; l.i < len(l.b) && hondo > 0; l.i++ {
+	ini := l.i
+	for hondo := 1; hondo > 0 && !l.abierta; l.i++ {
+		if l.i >= len(l.b) {
+			l.i, l.abierta = ini, true
+			return
+		}
 		switch l.b[l.i] {
 		case '\\':
 			l.i++
