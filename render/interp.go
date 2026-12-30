@@ -71,6 +71,7 @@ type Estado struct {
 	recPropio bool // en la pila: el recorte no estaba compartido antes de este q
 	// recCortado: el recorte solo está compartido por haber empezado un trozo (ver interpar.go).
 	recCortado bool
+	alfaForma  bool // AIS: los alfas y la máscara son forma, y no opacidad (11.6.4.3)
 	CTM        Matriz
 	Rec        *Recorte
 	Relleno    Color
@@ -80,6 +81,7 @@ type Estado struct {
 	AlfaT      float32
 	Modo       Fusion
 	Mascara    *Cobertura
+	apartadas  *opacidades // ver soloForma
 	Texto      EstadoTexto
 }
 
@@ -96,7 +98,8 @@ type Interprete struct {
 	enCopia   bool        // dibuja una copia para las cachés (ver copiaBandas)
 	liso      rellenoLiso // ver juntas.go
 	soloAlfa  bool        // sin modos de fusión: solo importa la opacidad (ver grupoFundido)
-	soloForma bool        // sin opacidades, máscaras ni modos (ver exclusionforma.go)
+	soloForma bool        // todo opaco, sin modos: solo importa la forma (ver exclusionforma.go)
+	vivos     int         // octetos de los lienzos de los grupos que tiene por encima, y del suyo (ver porFranjas)
 	puntos    int         // si no es cero, la página se dibuja punto a punto, con estos de lado por píxel (ver puntoapunto.go)
 	alDoble   bool        // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
 	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).
@@ -183,8 +186,6 @@ type Interprete struct {
 		m   *Cobertura
 		res *Cobertura
 	}
-	// Últimas máscaras suaves de este contenido: suele elegir la misma varias veces seguidas (ver mascaraSuave).
-	ultMasc [2]mascHecha
 	// Interpretación por trozos (ver interpar.go). soloEstado: la pasada que solo lleva el estado, sin
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con
 	// it.tr cuando hace falta su geometría.
@@ -213,8 +214,8 @@ const profMax = 1024
 // memoria: de los que no caben se lleva la cuenta, para que sus Q no saquen los de otros.
 const maxPila = 1 << 15
 
-// profHonda: a partir de aquí, lo que se rellena cuenta como trabajo (ver gastar). Con unos pocos niveles que se llaman diez veces
-// cada uno, el contenido no llega al tope y los rellenos tardan minutos.
+// profHonda: a partir de aquí, lo que se rellena en lo repetido cuenta como trabajo (ver gastar). Con unos pocos niveles que se
+// llaman diez veces cada uno, el contenido no llega al tope y los rellenos tardan minutos.
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
@@ -300,6 +301,7 @@ func (it *Interprete) soltarMarcos() {
 		}
 		it.covs.l = nil
 	}
+	it.trabajo.mascaras.soltar()
 }
 
 func estadoInicial(ctm Matriz, rec *Recorte) Estado {
@@ -994,20 +996,20 @@ func (it *Interprete) rellenarYTrazar(parImpar bool) {
 	it.trazar()
 }
 
-// trazoTransparente dice si por debajo de un trazo se ve algo.
+// trazoTransparente dice si por debajo de un trazo se ve algo. Si el alfa es forma, deja ver también el relleno.
 func (it *Interprete) trazoTransparente() bool {
 	gs := &it.gs
-	return gs.AlfaT < 1 || gs.Modo != FNormal || gs.Mascara != nil
+	return gs.Modo != FNormal || !gs.alfaForma && (gs.AlfaT < 1 || gs.Mascara != nil)
 }
 
-// coberturaTrazo es lo que cubriría el trazo del trazado actual, sin recortar; nil si nada.
+// coberturaTrazo es la forma del trazo del trazado actual, sin recortar; nil si nada.
 func (it *Interprete) coberturaTrazo() *Cobertura {
 	it.materializar()
 	lim := it.limite()
 	if it.tr.Vacio() || lim.Vacio() {
 		return nil
 	}
-	return cubreTrazo(&it.tr, it.gs.CTM, it.gs.Estilo, it.lineas.Reiniciar(), lim)
+	return it.sinHuecos(cubreTrazo(&it.tr, it.gs.CTM, it.gs.Estilo, it.lineas.Reiniciar(), lim), &it.gs.Trazo)
 }
 
 // cubreTrazo da lo que cubre un trazo, ya con su tinta (ver Trazar).
@@ -1015,9 +1017,7 @@ func cubreTrazo(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim IRect) *Cobertu
 	tinta := float32(Trazar(t, ctm, e, l, lim))
 	cov := Rasterizar(l, lim, false)
 	if cov != nil && tinta < 1 {
-		for i := range cov.A {
-			cov.A[i] *= tinta
-		}
+		cov.aclarar(tinta)
 	}
 	return cov
 }
@@ -1071,7 +1071,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if toca.Vacio() {
 		return
 	}
-	if it.prof >= profHonda && !it.gastar(int64(toca.W()*toca.H()/32)) {
+	if it.prof >= profHonda && it.repite() && !it.gastar(int64(toca.W()*toca.H()/32)) {
 		return
 	}
 	var t0, t1, t2, t3 time.Time
@@ -1530,16 +1530,24 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	if cov == nil {
 		return
 	}
+	var forma *Lienzo
+	if it.dest.ko {
+		if a := it.alfaDe(col); a > 0 && alfa < a { // lo que le falta no es opacidad: es lo que cubre de los píxeles algo muy fino
+			cov.aclarar(alfa / a)
+			alfa = a
+		}
+		forma = it.formaPatron(cov, col)
+	}
 	var f Fuente
 	if col.Patron != nil {
 		if it.mejorDirecto(col.Patron, cov.R) {
-			it.pintarPatronDirecto(cov, col.Patron, col, alfa)
+			it.pintarPatronDirecto(cov, col.Patron, col, alfa, forma)
 			return
 		}
 		f = it.fuentePatron(col.Patron, col, cov.R)
 		if f == nil {
 			if col.Patron.Tipo == 1 {
-				it.pintarPatronDirecto(cov, col.Patron, col, alfa)
+				it.pintarPatronDirecto(cov, col.Patron, col, alfa, forma)
 			}
 			return
 		}
@@ -1548,7 +1556,14 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	} else {
 		f = Solida{col.r, col.g, col.b}
 	}
-	it.dest.Componer(cov, cov.R, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
+	p := it.pintura(f, alfa)
+	p.Forma = forma
+	it.dest.Componer(cov, cov.R, p)
+}
+
+// pintura es la de una fuente con el estado gráfico actual.
+func (it *Interprete) pintura(f Fuente, alfa float32) Pintura {
+	return Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera(), AlfaForma: it.gs.alfaForma}
 }
 
 // recortar interseca el recorte con el trazado actual.
@@ -1641,11 +1656,12 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 		return
 	}
 	gs := &it.gs
+	if it.soloForma {
+		gs.ponerOpacidades()
+		defer gs.apartarOpacidades()
+	}
 	for k, v := range ext {
-		if it.soloAlfa && k == "BM" {
-			continue
-		}
-		if it.soloForma && (k == "CA" || k == "ca" || k == "BM" || k == "SMask") {
+		if (it.soloAlfa || it.soloForma) && k == "BM" {
 			continue
 		}
 		switch k {
@@ -1668,10 +1684,8 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 		case "D":
 			arr := d.Arr(v)
 			if len(arr) == 2 {
-				g := d.Nums(arr[0])
-				f, _ := d.Num(arr[1])
-				gs.Estilo.Guiones = g
-				gs.Estilo.Fase = f
+				gs.Estilo.Guiones = it.c.guiones(d, d.Arr(arr[0]))
+				gs.Estilo.Fase, _ = d.Num(arr[1])
 			}
 		case "CA":
 			if f, ok := d.Num(v); ok {
@@ -1682,24 +1696,9 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 				gs.AlfaR = float32(recortar(f, 0, 1))
 			}
 		case "BM":
-			var n pdf.Name
-			switch b := d.Resolver(v).(type) {
-			case pdf.Name:
-				n = b
-			case pdf.Array:
-				// El primero que se conozca.
-				for _, x := range b {
-					n = d.Nombre(x)
-					if _, ok := nombresFusion[string(n)]; ok {
-						break
-					}
-				}
-			}
-			if m, ok := nombresFusion[string(n)]; ok {
-				gs.Modo = m
-			} else {
-				gs.Modo = FNormal
-			}
+			gs.Modo = it.c.modoFusion(d, v)
+		case "AIS":
+			gs.alfaForma, _ = d.Resolver(v).(bool)
 		case "SMask":
 			if d.Nombre(v) == "None" {
 				gs.Mascara = nil

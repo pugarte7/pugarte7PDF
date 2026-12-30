@@ -51,7 +51,7 @@ func (it *Interprete) anotacion(a pdf.Dict, giro int) {
 		// Con /AP que no dice nada para su estado, no hay nada que dibujar.
 		if a["AP"] == nil {
 			if s = aparienciaPropia(d, a); s != nil {
-				it.formulario(s, nil)
+				it.formulario(s)
 			}
 		}
 		return
@@ -72,7 +72,7 @@ func (it *Interprete) anotacion(a pdf.Dict, giro int) {
 	}
 	previo := it.gs.CTM
 	it.gs.CTM = m.Mul(previo)
-	it.formulario(s, nil)
+	it.formulario(s)
 	it.gs.CTM = previo
 }
 

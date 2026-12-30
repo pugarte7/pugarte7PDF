@@ -20,17 +20,13 @@ var sinDoble = os.Getenv("GOPDF_SINDOBLE") != ""
 
 // nivelesFundidos cuenta cuántos formularios anidados, hasta tope, usan modos de fusión que no son Normal, empezando por
 // el de esos recursos.
-func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.Stream]int) int {
+func (c *Caches) nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.Stream]int) int {
 	if tope == 0 || recursos == nil {
 		return 0
 	}
 	funde := false
 	for _, v := range d.Dic(recursos["ExtGState"]) {
-		bm := d.Resolver(d.Dic(v)["BM"])
-		if a, ok := bm.(pdf.Array); ok && len(a) > 0 {
-			bm = d.Resolver(a[0])
-		}
-		if n, ok := bm.(pdf.Name); ok && n != "Normal" && n != "Compatible" && nombresFusion[string(n)] != FNormal {
+		if c.modoFusion(d, d.Dic(v)["BM"]) != FNormal {
 			funde = true
 			break
 		}
@@ -48,21 +44,21 @@ func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.St
 		if d.Nombre(d.Dic(s.Dict["Group"])["S"]) != "Transparency" {
 			continue
 		}
-		if dentro = max(dentro, nivelesFundidos(d, d.Dic(s.Dict["Resources"]), tope-1, vistos)); dentro == tope-1 {
+		if dentro = max(dentro, c.nivelesFundidos(d, d.Dic(s.Dict["Resources"]), tope-1, vistos)); dentro == tope-1 {
 			break
 		}
 	}
 	return 1 + dentro
 }
 
-// grupoDoble dibuja un grupo aislado de muchos niveles al doble de tamaño y lo compone reducido. Falso si no es de esos,
-// y entonces no ha hecho nada.
-func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) bool {
-	lim = lim.Interseca(it.dest.R)
-	if sinDoble || it.alDoble || lim.Vacio() || 4*lim.W()*lim.H() > maxPixDoble ||
-		nivelesFundidos(it.doc, recursos, nivelesDoble, map[*pdf.Stream]int{}) < nivelesDoble {
-		return false
-	}
+// vaAlDoble dice si un grupo aislado con esos recursos es de los de muchos niveles.
+func (it *Interprete) vaAlDoble(lim IRect, recursos pdf.Dict) bool {
+	return !sinDoble && !it.alDoble && 4*lim.W()*lim.H() <= maxPixDoble &&
+		it.c.nivelesFundidos(it.doc, recursos, nivelesDoble, map[*pdf.Stream]int{}) >= nivelesDoble
+}
+
+// grupoDoble dibuja un grupo de esos al doble de tamaño y lo compone reducido.
+func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) {
 	m := ctm.Mul(Matriz{2, 0, 0, 2, 0, 0})
 	g := NuevoLienzo(IRect{2 * lim.X0, 2 * lim.Y0, 2 * lim.X1, 2 * lim.Y1})
 	h := it.subinterprete(g, it.estadoGrupo(m, nil), recursos)
@@ -71,6 +67,7 @@ func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, conte
 	h.alDoble = true
 	// Las copias de los grupos de dentro, tan finas como sin doblar: más no mejora y cuesta el doble.
 	h.sobre = 2 * max(it.sobre, 1)
+	h.gs.Estilo.fino = 2 * max(it.gs.Estilo.fino, 1)
 	h.recortarCaja(caja)
 	h.ejecutarContenido(contenido)
 	h.vaciarPend()
@@ -92,5 +89,4 @@ func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, conte
 	g.Liberar()
 	it.dest.ComponerLienzo(r, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), lim)
 	r.Liberar()
-	return true
 }

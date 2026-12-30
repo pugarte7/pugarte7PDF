@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"gopdf/pdf"
 )
@@ -26,7 +27,6 @@ type Caches struct {
 	fuentes    map[any]*Tipo
 	imagenes   map[imgClave]*imagenDec
 	teselas    map[teselaClave]*tesela
-	grupos     map[grupoClave]*Lienzo
 	gruposRem  map[grupoRemClave]*Lienzo
 	copias     map[grupoRemClave]*copiaPuntos // ver grupoPorPuntos
 	enCopias   int                            // puntos de las de esta página
@@ -39,9 +39,18 @@ type Caches struct {
 
 	estadoCapas *estadoCapas
 
-	pag    uint32 // páginas empezadas (ver nuevaPagina)
-	vez    uint32 // usos de las entradas (ver marcar)
-	nuevos int    // octetos guardados desde que se miró si sobraban (ver guardado)
+	// De la página que se está dibujando.
+	pagina  *pdf.Pagina
+	muUsos  sync.RWMutex
+	usosDe  map[claveUso]*nodoUso // ver usos
+	listas  sync.Map              // ver modoFusion y guiones
+	muVeces sync.Mutex
+	veces   *repeticiones // ver vecesRaiz
+
+	pag    uint32    // páginas empezadas (ver nuevaPagina)
+	inicio time.Time // de la última (ver gastar)
+	vez    uint32    // usos de las entradas (ver marcar)
+	nuevos int       // octetos guardados desde que se miró si sobraban (ver guardado)
 }
 
 // usada: la última página que usó una entrada, y en qué orden (con Caches.mu cogido).
@@ -140,7 +149,6 @@ func (c *Caches) cadaEntrada(ver func(v guardable, quitar func())) {
 	entradas(c.contenidos, ver)
 	entradas(c.imagenes, ver)
 	entradas(c.teselas, ver)
-	entradas(c.grupos, ver)
 	entradas(c.gruposRem, ver)
 	entradas(c.copias, ver)
 	entradas(c.mallas, ver)
@@ -202,6 +210,9 @@ func (c *Caches) nuevaPagina() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.enCopias, c.leidas = 0, nil
+	c.inicio = time.Now()
+	c.pagina, c.usosDe, c.veces = nil, nil, nil
+	c.listas.Clear()
 	peso := map[uint32]int{}
 	total := 0
 	c.cadaEntrada(func(v guardable, _ func()) {
@@ -234,7 +245,6 @@ func NuevasCaches() *Caches {
 		fuentes:    map[any]*Tipo{},
 		imagenes:   map[imgClave]*imagenDec{},
 		teselas:    map[teselaClave]*tesela{},
-		grupos:     map[grupoClave]*Lienzo{},
 		gruposRem:  map[grupoRemClave]*Lienzo{},
 		copias:     map[grupoRemClave]*copiaPuntos{},
 		mallas:     map[mallaClave]*Lienzo{},

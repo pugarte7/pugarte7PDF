@@ -31,11 +31,8 @@ func (it *Interprete) patron(nombre pdf.Name) *Patron {
 	if dic == nil {
 		return nil
 	}
-	p := &Patron{St: st, Dict: dic, M: Identidad, Base: it.base()}
+	p := &Patron{St: st, Dict: dic, M: matrizDe(d, dic), Base: it.base()}
 	p.Tipo, _ = pdf.Int(d.Resolver(dic["PatternType"]))
-	if v := d.Nums(dic["Matrix"]); len(v) == 6 {
-		p.M = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
-	}
 	p.Recursos = d.Dic(dic["Resources"])
 	if p.Recursos == nil {
 		p.Recursos = pdf.Dict{}
@@ -58,6 +55,7 @@ type teselaClave struct {
 	r, g, bb   int32
 	exacta     Matriz     // ver claveExacta
 	color      [3]float32 // lo mismo
+	forma      bool       // dibujada con soloForma, y no es lo mismo
 }
 
 type tesela struct {
@@ -103,7 +101,7 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color, r IRect) Fuente {
 		return f
 	}
 	d := it.doc
-	caja := d.Nums(p.Dict["BBox"])
+	caja := cajaDe(d, p.Dict)
 	xs, _ := d.Num(p.Dict["XStep"])
 	ys, _ := d.Num(p.Dict["YStep"])
 	if len(caja) < 4 || xs == 0 || ys == 0 {
@@ -223,6 +221,7 @@ func celdasCerca(a, b, origen float64) (float64, float64) {
 // teselaPatron dibuja (o recupera) una celda del patrón.
 func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs, ys, sx, sy float64) *tesela {
 	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3]), exacta: it.claveExacta(Matriz{D[0], D[1], D[2], D[3]})}
+	k.forma = it.soloForma && it.c.usos(it.doc, p.Recursos)&(usoOpacidad|usoFusion) != 0
 	pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"]))
 	if pt == 2 {
 		k.r, k.g, k.bb = int32(col.r*1e4), int32(col.g*1e4), int32(col.b*1e4)
@@ -259,7 +258,7 @@ func medidaTesela(D Matriz, bx0, by0, xs, ys, sx, sy float64) (w, h int, T Matri
 func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs, ys, sx, sy float64) *tesela {
 	w, h, T := medidaTesela(p.M.Mul(p.Base), bx0, by0, xs, ys, sx, sy)
 	l := NuevoLienzo(IRect{0, 0, w, h})
-	caja := it.doc.Nums(p.Dict["BBox"])
+	caja := cajaDe(it.doc, p.Dict)
 	contenido := it.c.contenido(it.doc, p.St)
 	// Copias desplazadas por si la caja se sale de la celda.
 	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
@@ -281,7 +280,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 			}
 			h := it.subinterprete(l, gs, p.Recursos)
 			h.baseFija = &ctm
-			h.enCopia = true
+			h.enCopia, h.soloAlfa = true, false
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
 		}
@@ -1026,8 +1025,8 @@ func (l *Lienzo) unirJuntas(js []junta, fondo [][4]float32) {
 	}
 }
 
-// pintarPatronDirecto dibuja un patrón de celdas enormes celda a celda, dentro de la cobertura.
-func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color, alfa float32) {
+// pintarPatronDirecto dibuja un patrón de celdas enormes celda a celda, dentro de la cobertura. forma: ver Pintura.
+func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color, alfa float32, forma *Lienzo) {
 	if p.Tipo != 1 || !it.entrar(p.St) {
 		return
 	}
@@ -1038,7 +1037,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	if !ok {
 		return
 	}
-	caja := d.Nums(p.Dict["BBox"])
+	caja := cajaDe(d, p.Dict)
 	xs, _ := d.Num(p.Dict["XStep"])
 	ys, _ := d.Num(p.Dict["YStep"])
 	if len(caja) < 4 || xs == 0 || ys == 0 {
@@ -1061,7 +1060,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	// en orden es lo mismo que componer el lienzo intermedio, que es opaco donde se pintó.
 	px, py := math.Hypot(D[0], D[1]), math.Hypot(D[2], D[3]) // píxeles por unidad
 	contiguas := math.Abs(cb.X1-cb.X0-xs)*px < 0.01 && math.Abs(cb.Y1-cb.Y0-ys)*py < 0.01
-	directo := (!contiguas || it.dest.grab == nil) && alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && coberturaLlena(cov)
+	directo := (!contiguas || it.dest.grab == nil) && alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && !it.dest.ko && coberturaLlena(cov)
 	dest := it.dest
 	var rec *Recorte
 	if directo {
@@ -1112,7 +1111,9 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	if it.dest.grab != nil {
 		dest.retenido = true
 	}
-	it.dest.Componer(cov, cov.R, Pintura{Fuente: &fuenteLienzo{dest}, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
+	pin := it.pintura(&fuenteLienzo{dest}, alfa)
+	pin.Forma = forma
+	it.dest.Componer(cov, cov.R, pin)
 	dest.Liberar()
 }
 

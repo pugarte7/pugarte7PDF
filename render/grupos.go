@@ -1,29 +1,76 @@
 package render
 
-import "gopdf/pdf"
+import (
+	"reflect"
+
+	"gopdf/pdf"
+)
 
 // Grupos de transparencia no aislados y de exclusión (knockout), ISO 32000-1 11.4.
 
 // componerExcluyente es Componer en un lienzo de un grupo de exclusión: cada elemento se compone con el fondo
 // inicial del grupo (c.baseKO, o transparente si es nil), no con los elementos anteriores, y sustituye a lo
-// que hubiera en la medida de su forma (la cobertura). La opacidad (alfa, máscara) no es forma: un elemento a
-// medio transparente también borra los de debajo.
+// que hubiera en la medida de su forma. La opacidad no es forma: un elemento a medio transparente también borra
+// los de debajo.
 func (c *Lienzo) componerExcluyente(cov *Cobertura, r IRect, p Pintura) {
-	src := make([]float32, 4*r.W())
-	for y := r.Y0; y < r.Y1; y++ {
-		p.Fuente.Fila(y, r.X0, r.X1, src)
-		for x := r.X0; x < r.X1; x++ {
-			f := float32(1)
-			if cov != nil {
-				f = cov.A[(y-cov.R.Y0)*cov.R.W()+(x-cov.R.X0)]
+	filas := func(ya, yb int) {
+		src := make([]float32, 4*r.W())
+		for y := ya; y < yb; y++ {
+			p.Fuente.Fila(y, r.X0, r.X1, src)
+			for x := r.X0; x < r.X1; x++ {
+				f, q, k := float32(1), float32(1), p.Alfa*p.Mascara.en(x, y) // la forma y la opacidad del objeto, y las del estado
+				if cov != nil {
+					f = min(cov.A[(y-cov.R.Y0)*cov.R.W()+(x-cov.R.X0)], 1)
+				}
+				s := src[4*(x-r.X0) : 4*(x-r.X0)+4]
+				if l := p.Forma; l != nil {
+					a := f * s[3]
+					if f = l.P[4*((y-l.R.Y0)*l.R.W()+x-l.R.X0)+3]; f > 0 {
+						q = min(a/f, 1)
+					}
+				} else if p.Blanda {
+					k *= s[3]
+				} else {
+					f *= s[3]
+				}
+				if p.AlfaForma {
+					f *= k
+				} else {
+					q *= k
+				}
+				c.excluir(x, y, [3]float32{s[0], s[1], s[2]}, f, q, p.Modo)
 			}
-			s := src[4*(x-r.X0) : 4*(x-r.X0)+4]
-			q := p.Alfa * s[3]
-			if p.Mascara != nil {
-				q *= p.Mascara.A[(y-p.Mascara.R.Y0)*p.Mascara.R.W()+(x-p.Mascara.R.X0)]
-			}
-			c.excluir(x, y, [3]float32{s[0], s[1], s[2]}, min(f, 1), q, p.Modo)
 		}
+	}
+	if c.serie {
+		filas(r.Y0, r.Y1)
+		return
+	}
+	paralelo(r.Y0, r.Y1, 4*r.W()*r.H(), filas)
+}
+
+// en da el valor de una máscara en un píxel: 1 si no hay máscara, y 0 fuera de su caja.
+func (c *Cobertura) en(x, y int) float32 {
+	if c == nil {
+		return 1
+	}
+	if x < c.R.X0 || x >= c.R.X1 || y < c.R.Y0 || y >= c.R.Y1 {
+		return 0
+	}
+	return c.A[(y-c.R.Y0)*c.R.W()+x-c.R.X0]
+}
+
+// aclarar multiplica una cobertura por t.
+func (c *Cobertura) aclarar(t float32) {
+	for i := range c.A {
+		c.A[i] *= t
+	}
+}
+
+// sumarForma apunta que en el píxel i se ha pintado algo con esa forma.
+func (c *Lienzo) sumarForma(i int, f float32) {
+	if c.forma != nil {
+		c.forma[i] += (1 - c.forma[i]) * f
 	}
 }
 
@@ -33,6 +80,7 @@ func (c *Lienzo) excluir(x, y int, cs [3]float32, f, q float32, modo Fusion) {
 		return
 	}
 	i := 4 * ((y-c.R.Y0)*c.R.W() + (x - c.R.X0))
+	c.sumarForma(i/4, f)
 	var t [4]float32
 	if c.baseKO != nil {
 		copy(t[:], c.baseKO[i:i+4])
@@ -71,7 +119,7 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 			g.ko, g.baseKO = true, tomarPix(len(g.P), false)
 			copy(g.baseKO, g.P)
 		}
-		h.dest = g
+		h.pintarEn(g, 2)
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
 		h.vaciarPend()
@@ -125,7 +173,7 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 			copy(g.baseKO, g.P)
 		}
 		for i, h := range [2]*Interprete{h, ha} {
-			h.dest = [2]*Lienzo{g, a}[i]
+			h.pintarEn([2]*Lienzo{g, a}[i], 3)
 			h.borde, h.baseFija = it.borde, &ctm
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
@@ -153,15 +201,7 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 					if k <= 0 || s[3] <= 0 {
 						continue
 					}
-					var cs [3]float32
-					for c := range cs {
-						cs[c] = s[c] / s[3]
-						if t[3] > 0 {
-							cs[c] += (cs[c] - t[c]/t[3]) * (t[3]/ag - t[3])
-						}
-						cs[c] = min(max(cs[c], 0), 1)
-					}
-					mezclar(t, cs, k, modo)
+					mezclar(t, sinFondo(s, t, ag), k, modo)
 				}
 			}
 		})
@@ -172,25 +212,177 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 	})
 }
 
-// usaFusion dice si un contenido con esos recursos puede pintar en un modo de fusión que no sea Normal (mira
-// también los formularios y patrones que usa).
-func usaFusion(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool {
-	return usaModo(d, recursos, vistos, func(n pdf.Name) bool { return n != "Normal" && n != "Compatible" })
+// uso: lo que puede hacer un contenido por los recursos que tiene, él o los formularios, patrones y glifos que use.
+type uso uint8
+
+const (
+	usoFusion    uso = 1 << iota // pintar en un modo de fusión que no es Normal
+	usoVeElFondo                 // pintar en uno que no es Normal ni Multiply (ver paginaAislada)
+	usoOpacidad                  // pintar algo que no es opaco, además de por su cobertura
+	usoGrupos                    // dibujar grupos aislados
+)
+
+// claveUso: un diccionario de recursos o, con lista, uno de los que lleva dentro (/XObject, /Pattern o /Font).
+type claveUso struct {
+	dic   uintptr
+	lista bool
+}
+
+type nodoUso struct {
+	dic         pdf.Dict // para que su dirección no pase a ser la de otro
+	usos        uso
+	orden, bajo int
+	abierto     bool
+}
+
+// usos dice lo que puede hacer un contenido con esos recursos. Los formularios se nombran unos a otros de cualquier manera, también en
+// círculo: se recorren una vez por página, y los de un mismo círculo (Tarjan) hacen todos lo mismo.
+func (c *Caches) usos(d *pdf.Doc, recursos pdf.Dict) uso {
+	k := claveUso{reflect.ValueOf(recursos).Pointer(), false}
+	c.muUsos.RLock()
+	n := c.usosDe[k]
+	c.muUsos.RUnlock()
+	if n == nil {
+		c.muUsos.Lock()
+		defer c.muUsos.Unlock()
+		if c.usosDe == nil {
+			c.usosDe = map[claveUso]*nodoUso{}
+		}
+		n = (&miradaUsos{c: c, d: d, hechos: c.usosDe}).mirar(recursos, false)
+	}
+	return n.usos
+}
+
+type miradaUsos struct {
+	c      *Caches
+	d      *pdf.Doc
+	hechos map[claveUso]*nodoUso
+	pila   []*nodoUso
+	n      int
+}
+
+func (m *miradaUsos) mirar(dic pdf.Dict, lista bool) *nodoUso {
+	d, k := m.d, claveUso{reflect.ValueOf(dic).Pointer(), lista}
+	if n := m.hechos[k]; n != nil {
+		return n
+	}
+	m.n++
+	n := &nodoUso{dic: dic, orden: m.n, bajo: m.n, abierto: true}
+	m.hechos[k] = n
+	m.pila = append(m.pila, n)
+	seguir := func(o any, lista bool) {
+		if h := d.Dic(o); h != nil {
+			x := m.mirar(h, lista)
+			n.usos |= x.usos
+			if x.abierto {
+				n.bajo = min(n.bajo, x.bajo)
+			}
+		}
+	}
+	if lista {
+		for _, v := range dic {
+			o := d.Dic(v)
+			if e, _ := d.Num(o["SMaskInData"]); e > 0 || d.Dic(o["SMask"]) != nil {
+				n.usos |= usoOpacidad // una imagen
+			}
+			if g := d.Dic(o["Group"]); d.Nombre(g["S"]) == "Transparency" {
+				if aislado, _ := d.Resolver(g["I"]).(bool); aislado {
+					n.usos |= usoGrupos
+				}
+			}
+			seguir(o["Resources"], false)
+		}
+	} else {
+		for _, v := range d.Dic(dic["ExtGState"]) {
+			n.usos |= m.c.usoEstado(d, d.Dic(v))
+		}
+		seguir(dic["XObject"], true)
+		seguir(dic["Pattern"], true)
+		seguir(dic["Font"], true)
+	}
+	for n.bajo == n.orden && n.abierto {
+		x := m.pila[len(m.pila)-1]
+		m.pila = m.pila[:len(m.pila)-1]
+		x.usos, x.abierto = n.usos, false
+	}
+	return n
+}
+
+// usoEstado dice lo que se puede hacer con un /ExtGState.
+func (c *Caches) usoEstado(d *pdf.Doc, e pdf.Dict) (u uso) {
+	if m := c.modoFusion(d, e["BM"]); m != FNormal {
+		if u = usoFusion; m != FMultiply {
+			u |= usoVeElFondo
+		}
+	}
+	for _, k := range []pdf.Name{"ca", "CA"} {
+		if v, ok := d.Num(e[k]); ok && v < 1 {
+			u |= usoOpacidad
+		}
+	}
+	if d.Dic(e["SMask"]) != nil {
+		u |= usoOpacidad
+	}
+	return u
+}
+
+// modoFusion da el modo de un /BM: un nombre o una lista, de la que vale el primero que se conoce (tabla 58). Las listas se leen una
+// vez: pueden ser larguísimas y elegirse a cada paso.
+func (c *Caches) modoFusion(d *pdf.Doc, bm any) Fusion {
+	bm = d.Resolver(bm)
+	a, _ := bm.(pdf.Array)
+	if len(a) == 0 {
+		n, _ := bm.(pdf.Name)
+		return nombresFusion[string(n)]
+	}
+	v, _ := c.listas.Load(&a[0])
+	if m, ok := v.(Fusion); ok {
+		return m
+	}
+	modo := FNormal
+	for _, x := range a {
+		if m, ok := nombresFusion[string(d.Nombre(x))]; ok {
+			modo = m
+			break
+		}
+	}
+	c.listas.Store(&a[0], modo)
+	return modo
+}
+
+// guiones da la lista de un /D, que también se lee una vez.
+func (c *Caches) guiones(d *pdf.Doc, a pdf.Array) []float64 {
+	if len(a) == 0 {
+		return nil
+	}
+	v, _ := c.listas.Load(&a[0])
+	if g, ok := v.([]float64); ok {
+		return g
+	}
+	g := d.Nums(a)
+	c.listas.Store(&a[0], g)
+	return g
 }
 
 // paginaAislada dice si hay que dibujar la página como lo que es, un grupo aislado que al final se pone sobre el papel
 // (11.4.7): donde aún no hay nada, un objeto deja su color tal cual, sea cual sea su modo de fusión. Con Normal y con
 // Multiply sale lo mismo pintando directamente sobre blanco, que es más rápido. Da
 // igual que la página lo diga o no con /Group: lo es siempre (§11.4.7).
-func paginaAislada(d *pdf.Doc, recursos pdf.Dict) bool {
-	return usaModo(d, recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool {
-		return n != "Normal" && n != "Compatible" && n != "Multiply" && nombresFusion[string(n)] != FNormal
-	})
+func (c *Caches) paginaAislada(d *pdf.Doc, recursos pdf.Dict) bool {
+	return c.usos(d, recursos)&usoVeElFondo != 0
+}
+
+// paginaExcluye dice si la página es un grupo de exclusión (tabla 147) y se nota: lo opaco tapa lo que tiene debajo de todas formas.
+func (c *Caches) paginaExcluye(d *pdf.Doc, p *pdf.Pagina, recursos pdf.Dict) bool {
+	g := d.Dic(p.Dict["Group"])
+	k, _ := d.Resolver(g["K"]).(bool)
+	return k && d.Nombre(g["S"]) == "Transparency" && c.usos(d, recursos)&(usoFusion|usoOpacidad) != 0
 }
 
 // ponerPapel deja el lienzo de una página aislada ya sobre el blanco: las anotaciones se dibujan encima de eso.
 func (c *Lienzo) ponerPapel() {
 	c.vaciarCola()
+	c.ko = false
 	paralelo(0, len(c.P)/4, len(c.P)/4, func(a, b int) {
 		p := c.P[4*a : 4*b]
 		for i := 0; i+3 < len(p); i += 4 {
@@ -199,38 +391,4 @@ func (c *Lienzo) ponerPapel() {
 			}
 		}
 	})
-}
-
-// usaModo busca un modo de fusión que cumpla vale en los recursos y en los de sus formularios y patrones.
-func usaModo(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale func(pdf.Name) bool) bool {
-	return usaEstado(d, recursos, vistos, func(e pdf.Dict) bool {
-		bm := d.Resolver(e["BM"])
-		if a, ok := bm.(pdf.Array); ok && len(a) > 0 {
-			bm = d.Resolver(a[0])
-		}
-		n, ok := bm.(pdf.Name)
-		return ok && vale(n)
-	})
-}
-
-// usaEstado busca un /ExtGState que cumpla vale en los recursos y en los de sus formularios y patrones.
-func usaEstado(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale func(pdf.Dict) bool) bool {
-	for _, v := range d.Dic(recursos["ExtGState"]) {
-		if e := d.Dic(v); e != nil && vale(e) {
-			return true
-		}
-	}
-	for _, k := range []pdf.Name{"XObject", "Pattern"} {
-		for _, v := range d.Dic(recursos[k]) {
-			s := d.Str(v)
-			if s == nil || vistos[s] {
-				continue
-			}
-			vistos[s] = true
-			if r := d.Dic(s.Dict["Resources"]); r != nil && len(vistos) < 1000 && usaEstado(d, r, vistos, vale) {
-				return true
-			}
-		}
-	}
-	return false
 }

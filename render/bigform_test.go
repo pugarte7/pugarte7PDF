@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"encoding/ascii85"
 	"fmt"
+	"strings"
 	"testing"
 
 	"gopdf/pdf"
@@ -199,6 +200,85 @@ func TestRecordedPiecesHaveALimit(t *testing.T) {
 			t.Errorf("limit %d: another drawing", limit)
 		} else if picoGrabado > limit+12<<20 {
 			t.Errorf("limit %d: %d bytes recorded", limit, picoGrabado)
+		}
+	}
+}
+
+// Pieces that start with a clip in force and draw groups and masks at that same level of q give the same as one after another.
+func TestGroupsAndMasksInPieces(t *testing.T) {
+	oldU, oldMin, oldMax, oldPar, oldFlow := umbralLexPar, trozoMin, trozoMax, sinInterPar, sinFlujo
+	umbralLexPar, trozoMin, trozoMax = 1<<16, 3000, 3000
+	defer func() {
+		umbralLexPar, trozoMin, trozoMax, sinInterPar, sinFlujo = oldU, oldMin, oldMax, oldPar, oldFlow
+	}()
+	var page strings.Builder
+	page.WriteString("50 50 900 500 re 50 550 500 400 re W n\n")
+	for i := range 5000 {
+		fmt.Fprintf(&page, "0 .%d 1 rg %d %d 9 9 re f\n", i%10, i%100*10, i/100*20)
+		if i%50 == 0 {
+			fmt.Fprintf(&page, "/M%d gs %d 0 40 1000 re f /None gs ", i/50%3, i/5)
+		}
+		if i%100 == 0 {
+			page.WriteString("/G Do ")
+		}
+	}
+	const form = "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency /I true /CS /DeviceGray >> "
+	inside := func(n int) string {
+		return form + fmt.Sprintf("/Resources << /ExtGState << /D << /BM /Difference >> >> /XObject << /X %d 0 R >> >>", n)
+	}
+	d, p := docOf(t, "/ExtGState << /None << /SMask /None >> /M0 << /SMask << /S /Luminosity /G 8 0 R >> >> /M1 << /SMask << /S /Luminosity /G 9 0 R >> >> /M2 << /SMask << /S /Alpha /G 9 0 R >> >> >> /XObject << /G 5 0 R >>",
+		[2]string{"", page.String()}, [2]string{inside(6), "/D gs 1 0 0 rg 300 300 200 200 re f /X Do"}, [2]string{inside(7), "/D gs 0 1 0 rg 350 350 200 200 re f /X Do"},
+		[2]string{inside(7), "/D gs 0 0 1 rg 400 400 200 200 re f"}, [2]string{form, ".5 g 0 0 1000 500 re f"}, [2]string{form, ".2 g 0 0 1000 1000 re f"})
+	sinInterPar, sinFlujo = true, true
+	want := DibujarPagina(d, p, 200, 200, NuevasCaches())
+	sinInterPar, sinFlujo = false, false
+	before := cuentaInterPar.Load()
+	got := DibujarPagina(d, p, 200, 200, NuevasCaches())
+	if cuentaInterPar.Load() == before {
+		t.Error("not interpreted in pieces")
+	}
+	if n, _ := differences(want, bytes.Repeat([]byte{255}, len(want))); n < len(want)/10 {
+		t.Error("nothing is drawn")
+	}
+	if !bytes.Equal(want, got) {
+		n, worst := differences(want, got)
+		t.Errorf("%d values differ, up to %d levels", n, worst)
+	}
+}
+
+// One piece may record gigabytes by itself, a canvas for each of its groups or the pixels under each clip: what waits to be
+// painted has a limit there too.
+func TestHeavyPieceHasALimit(t *testing.T) {
+	oldU, oldMin, oldMax, oldLimit := umbralLexPar, trozoMin, trozoMax, maxGrabado
+	umbralLexPar, trozoMin, trozoMax = 1<<14, 32<<10, 32<<10
+	defer func() { umbralLexPar, trozoMin, trozoMax, maxGrabado = oldU, oldMin, oldMax, oldLimit }()
+	for name, line := range map[string]string{
+		"groups": "q 1 0 0 1 %d %d cm /X Do Q\n",
+		"clips":  "q 1 0 0 1 %d %d cm 0 0 m 300 100 l 100 300 l h W n 1 0 0 rg 0 0 300 300 re f Q\n",
+	} {
+		var b strings.Builder
+		b.WriteString("/H gs\n")
+		for i := range 3000 {
+			fmt.Fprintf(&b, line, i*37%700, i*53%700)
+		}
+		var want []byte
+		for _, limit := range []int{1 << 40, 2 << 20} {
+			d, p := docOf(t, "/ExtGState << /H << /ca .5 >> >> /XObject << /X 5 0 R >>", [2]string{"", b.String()},
+				[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /I true >> ", "0 0 1 rg 0 0 200 200 re f 1 0 0 rg 100 100 200 200 re f"})
+			maxGrabado, picoGrabado = limit, 0
+			before := cuentaInterPar.Load()
+			out := DibujarPagina(d, p, 200, 200, NuevasCaches())
+			if cuentaInterPar.Load() == before {
+				t.Fatal("not interpreted in pieces")
+			}
+			t.Logf("%s, limit %d MB: up to %.1f MB recorded", name, limit>>20, float64(picoGrabado)/(1<<20))
+			if want == nil {
+				want = out
+			} else if !bytes.Equal(want, out) {
+				t.Errorf("%s, limit %d: another drawing", name, limit)
+			} else if picoGrabado > 8*limit {
+				t.Errorf("%s, limit %d: %d bytes recorded", name, limit, picoGrabado)
+			}
 		}
 	}
 }

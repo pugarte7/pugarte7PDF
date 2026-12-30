@@ -55,8 +55,18 @@ type parteTrazado struct {
 }
 
 type grabacion struct {
-	cmds []cmdGrab
-	peso int // octetos, más o menos
+	cmds     []cmdGrab
+	peso     int              // octetos, más o menos
+	entregar func(*grabacion) // ver pesar
+}
+
+// pesar cuenta n octetos más, de lo último que se ha grabado. Cuando son muchos no se espera al final del trozo para dárselos al
+// ensamblador: de un trozo pueden salir GB, de grupos que ocupan toda la página o de geometría.
+func (g *grabacion) pesar(n int) {
+	if g.peso += n; g.entregar != nil && g.peso > maxGrabado/32 {
+		g.entregar(g)
+		g.cmds, g.peso = nil, 0
+	}
 }
 
 // cmdGrab: una cola de pintura o una operación directa sobre el lienzo.
@@ -87,13 +97,15 @@ type instantanea struct {
 
 // trabajoTrozo: un trozo para interpretar aparte.
 type trabajoTrozo struct {
-	k     int
-	t     *fichas
-	b     []byte
-	ini   *instantanea
-	listo chan struct{}
-	grab  *grabacion
-	fallo bool
+	k   int
+	t   *fichas
+	b   []byte
+	ini *instantanea
+	// partes: lo que se va grabando, si pesa mucho, y se cierra al acabar el trozo; lo último queda en grab.
+	partes    chan grabacion
+	entregado bool // ha salido algo por partes
+	grab      *grabacion
+	fallo     bool
 	// aprobado se cierra cuando la pasada de estado acaba de recorrer el trozo; antes no se ensambla. Si
 	// entonces está cortado, no se ensambla nunca (ver cortar).
 	aprobado chan struct{}
@@ -132,23 +144,33 @@ type interPar struct {
 
 // maxGrabado: lo que puede haber grabado sin ensamblar. Con más, solo sigue el trozo que toca: de unos MB de contenido
 // pueden salir cientos de geometría, y se graba más deprisa de lo que se pinta.
-var maxGrabado = 512 << 20
+var maxGrabado = 256 << 20
 
-// esperarSitio espera a que se pueda grabar el trozo k. El que toca ensamblar no espera nunca.
-func (ip *interPar) esperarSitio(k int) {
+// maxPartes: las que un trozo puede tener entregadas sin que se hayan pintado.
+const maxPartes = 32
+
+// esperarSitio espera a que se pueda seguir grabando tb. El que toca ensamblar solo espera a que se pinte lo que ya ha entregado.
+func (ip *interPar) esperarSitio(tb *trabajoTrozo) {
 	ip.mu.Lock()
-	for ip.grabado > maxGrabado && k > ip.siguiente {
+	for ip.grabado > maxGrabado && (tb.k > ip.siguiente || len(tb.partes) > 0) {
 		ip.sitio.Wait()
 	}
 	ip.mu.Unlock()
 }
 
-// ensamblado: tb ya está pintado.
-func (ip *interPar) ensamblado(tb *trabajoTrozo) {
-	tb.grab = nil
+// sumarGrabado cuenta n octetos más, grabados y sin ensamblar.
+func (ip *interPar) sumarGrabado(n int) {
 	ip.mu.Lock()
-	ip.grabado -= tb.peso
-	ip.siguiente = tb.k + 1
+	ip.grabado += n
+	picoGrabado = max(picoGrabado, ip.grabado)
+	ip.mu.Unlock()
+}
+
+// ensamblado: ya están pintados n octetos más, y tomados todos los trozos anteriores a siguiente.
+func (ip *interPar) ensamblado(n, siguiente int) {
+	ip.mu.Lock()
+	ip.grabado -= n
+	ip.siguiente = siguiente
 	ip.mu.Unlock()
 	ip.sitio.Broadcast()
 }
@@ -224,7 +246,7 @@ func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, 
 	} else {
 		ip.aprobar()
 	}
-	tb := &trabajoTrozo{k: k, t: t, b: b, ini: s, listo: make(chan struct{}), aprobado: make(chan struct{}), suelta: suelta}
+	tb := &trabajoTrozo{k: k, t: t, b: b, ini: s, partes: make(chan grabacion, maxPartes), aprobado: make(chan struct{}), suelta: suelta}
 	ip.ultimo = tb
 	ip.orden <- tb
 	ip.trabajos <- tb
@@ -256,7 +278,7 @@ func compartirRecorte(rc *Recorte) {
 func (ip *interPar) desdeInstantanea(s *instantanea, dest *Lienzo) *Interprete {
 	it := ip.it
 	h := &Interprete{doc: it.doc, dest: dest, recursos: it.recursos, c: it.c, prof: it.prof, activos: it.activos, trabajo: it.trabajo, pagina: it.pagina, borde: it.borde,
-		baseFija: it.baseFija, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, colorFijo: it.colorFijo, puntos: it.puntos}
+		baseFija: it.baseFija, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, colorFijo: it.colorFijo, puntos: it.puntos, vivos: it.vivos}
 	h.gs = s.gs
 	h.pila, h.sinGuardar = append([]Estado(nil), s.pila...), s.sinGuardar
 	h.marcas = append([]bool(nil), s.marcas...)
@@ -280,12 +302,18 @@ type memoriaTrozo struct {
 
 // interpretar interpreta un trozo en un lienzo que graba y publica su parte del trazado.
 func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
-	ip.esperarSitio(tb.k)
+	ip.esperarSitio(tb)
 	marcaIP(tb.k, "trabajo")
 	defer marcaIP(tb.k, "fintrabajo")
-	defer close(tb.listo)
+	defer close(tb.partes)
 	defer tb.suelta()
 	grab := &Lienzo{R: ip.real.R, grab: &grabacion{}, ko: ip.real.ko}
+	grab.grab.entregar = func(g *grabacion) {
+		tb.entregado = true
+		ip.sumarGrabado(g.peso)
+		tb.partes <- *g
+		ip.esperarSitio(tb)
+	}
 	h := ip.desdeInstantanea(tb.ini, grab)
 	h.tr.Ops, h.tr.P = mem.tr.Ops[:0], mem.tr.P[:0]
 	h.tr.bufP, h.tr.bufOut, h.tr.bufPPar = mem.tr.bufP, mem.tr.bufOut, mem.tr.bufPPar
@@ -310,10 +338,7 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 			devolverCola(q)
 		}
 		tb.grab, tb.peso = grab.grab, grab.grab.peso
-		ip.mu.Lock()
-		ip.grabado += tb.peso
-		picoGrabado = max(picoGrabado, ip.grabado)
-		ip.mu.Unlock()
+		ip.sumarGrabado(tb.peso)
 		tb.suelta() // el ensamblador ya no necesita las fichas
 	} else {
 		// No se pudo grabar: lo hará el ensamblador. La parte del trazado hace falta ya (otros trozos
@@ -356,72 +381,88 @@ func (ip *interPar) ensamblar() {
 	defer close(ip.fin)
 	var panico any
 	d := ip.real
+	pintar := func(f func()) {
+		defer func() {
+			if r := recover(); r != nil {
+				panico = r
+			}
+		}()
+		if panico == nil {
+			f()
+		}
+	}
+	encolado := 0
+	// dar pinta algo que pesa n octetos. Se siguen contando mientras puedan estar en las colas del lienzo de verdad.
+	dar := func(n, siguiente int, f func()) {
+		pintar(f)
+		pintado := 0
+		if encolado += n; encolado > maxGrabado/4 {
+			pintar(d.vaciarCola)
+		}
+		if panico != nil || d.vuelo == nil && !d.pendiente() {
+			pintado, encolado = encolado, 0
+		}
+		ip.ensamblado(pintado, siguiente)
+	}
 	for tb := range ip.orden {
 		// Mientras espera al trozo, en cuanto el lienzo acaba de pintar algo se le da lo pendiente.
+		aprobado, partes := tb.aprobado, chan grabacion(nil)
 		for esperando := true; esperando; {
 			var vuelo chan struct{}
 			if panico == nil && d.pendiente() {
 				vuelo = d.vuelo
 			}
-			listo := tb.listo
-			if listo == nil {
-				listo = tb.aprobado
-			}
 			select {
-			case <-listo:
-				if listo == tb.listo {
-					tb.listo = nil // ahora falta que esté aprobado
-				} else {
-					esperando = false
+			case <-aprobado:
+				aprobado, partes = nil, tb.partes
+			case g, hay := <-partes:
+				if esperando = hay; hay {
+					dar(g.peso, tb.k, func() {
+						if !tb.cortado {
+							d.repetir(g.cmds)
+						}
+					})
 				}
 			case <-vuelo:
 				d.relanzar()
 			}
 		}
 		marcaIP(tb.k, "ensamblar")
-		if tb.cortado {
-			// Ni este ni los siguientes (no los hay: la pasada de estado no reparte más).
-			if tb.fallo {
-				tb.suelta()
-			}
-			ip.ensamblado(tb)
-			continue
-		}
-		if panico == nil {
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						panico = r
-					}
-				}()
+		dar(tb.peso, tb.k+1, func() {
+			if !tb.cortado { // si lo está, ni este ni los siguientes (no los hay: la pasada de estado no reparte más)
 				ip.repetir(tb)
-			}()
-		}
+			}
+			tb.grab = nil
+		})
 		if tb.fallo {
 			tb.suelta()
 		}
-		ip.ensamblado(tb)
 	}
 	if panico != nil {
 		ip.real.panicVuelo = panico // se relanza en el hilo del intérprete (ver esperarVuelo)
 	}
 }
 
+// repetir hace en d lo que se grabó en otro lienzo.
+func (d *Lienzo) repetir(cmds []cmdGrab) {
+	for _, c := range cmds {
+		if c.cola != nil {
+			d.adoptarCola(c.cola)
+		} else {
+			d.directo(c.f)
+		}
+	}
+}
+
 func (ip *interPar) repetir(tb *trabajoTrozo) {
 	d := ip.real
-	if tb.fallo {
+	if !tb.fallo {
+		d.repetir(tb.grab.cmds)
+	} else if !tb.entregado { // si ya se ha pintado una parte, se queda en lo que haya dado
 		h := ip.desdeInstantanea(tb.ini, d)
 		ops := tb.ini.ops
 		h.ejecutarFichas(tb.t, tb.b, &ops, tb.ini.m)
 		tb.guardarPend(h)
-	} else {
-		for _, c := range tb.grab.cmds {
-			if c.cola != nil {
-				d.adoptarCola(c.cola)
-			} else {
-				d.directo(c.f)
-			}
-		}
 	}
 	if tb.pend != nil && !tb.dejarPend {
 		h := &Interprete{dest: d, pend: tb.pend}

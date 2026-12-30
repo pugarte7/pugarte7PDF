@@ -36,7 +36,7 @@ func TestGrupoDoble(t *testing.T) {
 		return func(lado int) []byte { return DibujarPagina(d, p, lado, lado, NuevasCaches()) }
 	}
 	defer func(v bool) { sinDoble = v }(sinDoble)
-	const lado, k = 480, 6 // más de 400: los menores van por grupoCacheado
+	const lado, k = 480, 6
 	for _, niveles := range []int{2, 3} {
 		dibuja := pagina(niveles)
 		sinDoble = true
