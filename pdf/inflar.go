@@ -1088,6 +1088,72 @@ func siguienteDinamico(datos []byte, bit, hasta int64) int64 {
 	return hasta
 }
 
+// posible dice si puede haber un bloque en bit, que ha dado siguienteDinamico: si los códigos de los literales, por sus
+// longitudes, llenan justo el espacio que hay. Al azar casi siempre se pasan enseguida, y así no hay que hacer las tablas.
+func posible(datos []byte, bit int64) bool {
+	if bit>>3+640 > int64(len(datos)) { // más que cualquier cabecera
+		return true
+	}
+	base := unsafe.Pointer(unsafe.SliceData(datos))
+	leer := func(bit int64) uint64 { // al menos 57 bits
+		return *(*uint64)(unsafe.Add(base, bit>>3)) >> (bit & 7)
+	}
+	w := leer(bit)
+	hlit, hclen := int(w>>3&31)+257, int64(w>>13&15)+4
+	bit += 17
+	var largos [8]uint32 // por cada largo, un bit por símbolo que lo tiene
+	for i, v := 0, leer(bit)&(1<<(3*hclen)-1); v != 0; i, v = i+1, v>>3 {
+		largos[v&7] |= 1 << ordenCL[i]
+	}
+	bit += 3 * hclen
+	// Con los bits del revés, cada código ocupa en la tabla 128>>largo sitios seguidos.
+	var tabla [128]uint8 // el símbolo y, desde el bit 5, el largo
+	n := 0
+	for l := 1; l < 8; l++ {
+		for m := largos[l]; m != 0; m &= m - 1 {
+			e := uint8(bits.TrailingZeros32(m) | l<<5)
+			for fin := n + 128>>l; n < fin; n++ {
+				tabla[n&127] = e
+			}
+		}
+	}
+	if n != 128 {
+		return false
+	}
+	uno, suma := 0, 0 // lo que ocupa el último, y todos
+	for i := 0; ; {
+		r := bits.Reverse64(leer(bit))
+		for quedan := 57; quedan >= 14; {
+			e := tabla[r>>57]
+			s, k, veces := int(e&31), int(e>>5), 1
+			if s < 16 {
+				uno = 1 << 15 >> s & (1<<15 - 1) // 0 si no tiene código
+			} else {
+				b, de := 2, 3
+				if s > 16 {
+					uno = 0
+					if b = 3; s == 18 {
+						b, de = 7, 11
+					}
+				} else if i == 0 {
+					return false
+				}
+				veces = de + int(bits.Reverse64(r<<k)&(1<<b-1))
+				k += b
+			}
+			r <<= k
+			quedan -= k
+			bit += int64(k)
+			if i += veces; i >= hlit {
+				return suma+(veces-(i-hlit))*uno == 1<<15
+			}
+			if suma += veces * uno; suma > 1<<15 {
+				return false
+			}
+		}
+	}
+}
+
 // buscarBloque busca, desde el bit desde y antes del bit hasta, el comienzo de un bloque dinámico que
 // se pueda descomprimir entero (con ventana desconocida). Devuelve -1 si no hay.
 func buscarBloque(datos []byte, desde, hasta int64) int64 {
@@ -1102,6 +1168,9 @@ func buscarBloque(datos []byte, desde, hasta int64) int64 {
 		if bit = siguienteDinamico(datos, bit+1, hasta); bit >= hasta {
 			break
 		}
+		if !posible(datos, bit) {
+			continue
+		}
 		f.l.ponerEn(bit)
 		tipo, final, err := f.cabecera()
 		if err != nil || tipo != 2 || final {
@@ -1111,7 +1180,7 @@ func buscarBloque(datos []byte, desde, hasta int64) int64 {
 		f.tope = maxPrueba
 		prueba, err = bloque(f, 2, prueba, 0, false)
 		if err == errMucho {
-			return bit // si no fuera un bloque, habría fallado mucho antes
+			return bit
 		}
 		if err != nil || len(prueba) < 1024 {
 			continue
@@ -1206,6 +1275,12 @@ func (rp repartoInflar) inflar(datos []byte, destino func(off int64, n int) []by
 		cortes = append(cortes, c)
 	}
 	n = len(cortes)
+	// Si sobran trozos, se busca solo cerca de cada corte: donde no hay comienzos (los bloques sin comprimir y los de códigos
+	// fijos no se buscan) recorrerlo entero cuesta más que descomprimirlo seguido con el anterior.
+	cerca := int64(math.MaxInt64 / 16)
+	if n > 16*nw {
+		cerca = tamTrozo * 3 / 8
+	}
 	// La búsqueda va por delante de la descompresión: el trozo i empieza en cuanto se conoce su final (el
 	// comienzo encontrado tras el corte i+1), sin esperar a las demás búsquedas.
 	inicios := make([]int64, n)
@@ -1238,7 +1313,7 @@ func (rp repartoInflar) inflar(datos []byte, destino func(off int64, n int) []by
 				if i+1 < n {
 					fin = cortes[i+1]
 				}
-				b := min(fin*8, int64(len(datos))*8-64)
+				b := min(fin*8, a+cerca*8, int64(len(datos))*8-64)
 				inicios[i] = buscarBloque(datos, a, b)
 			}(i)
 		}
@@ -1603,8 +1678,9 @@ func (f *inflador) trozo(o *salidaTrozo, fin int64, enBytes bool, tope int) (boo
 // deprisa.
 const maxPorTrozo = 24 << 20
 
-// maxPrueba: lo que se lee de un bloque, como mucho, para saber si lo es.
-const maxPrueba = 4 << 20
+// maxPrueba: lo que se lee de un bloque, como mucho, para saber si lo es. Uno que no lo sea falla antes, o hay que hacer su
+// trozo en serie.
+const maxPrueba = 1 << 16
 
 // reservaTrozo: la salida que se reserva para un trozo de tam bytes, con sitio para los que acaban en un bloque tardío y
 // los que se comprimen algo más de lo normal.

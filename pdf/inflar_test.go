@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/zlib"
 	"crypto/sha256"
 	"math/rand"
@@ -210,6 +211,71 @@ func TestSiguienteDinamico(t *testing.T) {
 	}
 	if hay < 20 {
 		t.Fatalf("solo %d comienzos: la prueba no prueba nada", hay)
+	}
+}
+
+// posible no descarta nada que la cabecera dé por bueno, ni deja pasar casi nada al azar.
+func TestPosible(t *testing.T) {
+	az := rand.New(rand.NewSource(6))
+	hay := 0
+	for vez := range 300 {
+		// Alfabetos y repeticiones de todo tipo, para que las longitudes sean muy distintas.
+		b := make([]byte, 1000+az.Intn(60000))
+		letras, salto := 1+az.Intn(256), 1+az.Intn(200)
+		for i := range b {
+			b[i] = byte(az.Intn(1 + az.Intn(letras)))
+			if i >= salto && az.Intn(100) < vez%100 {
+				b[i] = b[i-salto]
+			}
+		}
+		var z bytes.Buffer
+		w, _ := flate.NewWriter(&z, 1+az.Intn(9))
+		w.Write(b)
+		w.Close()
+		c := append(z.Bytes(), make([]byte, 700)...) // que quepa la mayor cabecera
+		var f inflador
+		f.empezar(c, 0)
+		out := make([]byte, 0, 2*len(b))
+		for final := false; !final; {
+			bit := f.l.bitActual()
+			var tipo int
+			var err error
+			if tipo, final, err = f.cabecera(); err != nil {
+				t.Fatal(err)
+			}
+			if tipo == 2 {
+				hay++
+				if !posible(c, bit) {
+					t.Fatalf("vez %d: descarta el bloque que empieza en %d", vez, bit)
+				}
+			}
+			if out, err = bloque(&f, tipo, out, 0, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if hay < 200 {
+		t.Fatalf("solo %d bloques", hay)
+	}
+	b := make([]byte, 1<<20)
+	az.Read(b)
+	var f inflador
+	f.empezar(b, 0)
+	pasan, son := 0, 0
+	for bit := int64(-1); ; son++ {
+		if bit = siguienteDinamico(b, bit+1, int64(len(b)-700)*8); bit >= int64(len(b)-700)*8 {
+			break
+		}
+		f.l.ponerEn(bit)
+		_, _, err := f.cabecera()
+		if posible(b, bit) {
+			pasan++
+		} else if err == nil {
+			t.Fatalf("descarta el bit %d", bit)
+		}
+	}
+	if pasan > son/20 {
+		t.Fatalf("pasan %d de %d", pasan, son)
 	}
 }
 
