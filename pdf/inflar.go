@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/bits"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -24,7 +25,7 @@ const ventana = 32768
 
 var errDeflate = errors.New("deflate: datos no válidos")
 
-// errMucho: un trozo da más de maxPorTrozo; hay que seguir en serie.
+// errMucho: un trozo da más de maxPorTrozo; hay que descomprimirlo según se entrega (ver inflarSeguido).
 var errMucho = errors.New("deflate: demasiada salida para un trozo")
 
 // lectorBits lee bits de menor a mayor peso, como pide Deflate.
@@ -542,13 +543,23 @@ func bloque[T uint16 | byte](f *inflador, tipo int, out []T, inicio int, sinVent
 		l.bits(l.nbit & 7)
 		n := int(l.bits(16))
 		nn := int(l.bits(16))
-		if n != ^nn&0xFFFF {
+		if n != ^nn&0xFFFF || l.agotado() {
 			return out, errDeflate
 		}
-		for i := 0; i < n; i++ {
-			out = append(out, T(l.bits(8)))
+		p := int(l.bitActual() / 8)
+		datos := l.b[p:min(p+n, len(l.b))]
+		l.ponerEn(int64(p+n) * 8)
+		if b, si := any(out).([]byte); si {
+			out = any(append(b, datos...)).([]T)
+		} else {
+			o := len(out)
+			out = slices.Grow(out, len(datos))[:o+len(datos)]
+			sitio := out[o:]
+			for i, v := range datos {
+				sitio[i] = T(v)
+			}
 		}
-		if l.agotado() {
+		if len(datos) < n {
 			return out, errDeflate
 		}
 		return out, nil
@@ -1029,6 +1040,30 @@ func bits64(datos []byte, bit int64) uint64 {
 // el último: su tipo, el número de códigos de cada clase y las longitudes del código de longitudes son válidos (dinamica
 // rechazaría los que se salta). Si no hay, hasta o más.
 func siguienteDinamico(datos []byte, bit, hasta int64) int64 {
+	// Lejos del final, sin mirar en cada lectura si quedan datos.
+	if lejos := min(hasta, int64(len(datos)-32)*8); bit < lejos {
+		base := unsafe.Pointer(unsafe.SliceData(datos))
+		leer := func(bit int64) uint64 { // al menos 57 bits
+			return *(*uint64)(unsafe.Add(base, bit>>3)) >> (bit & 7)
+		}
+		for ; bit < lejos; bit += 44 {
+			w := leer(bit)
+			m := ^w & ^(w >> 1) & (w >> 2) & (1<<44 - 1) // como abajo
+			alto := w & (w >> 1)
+			alto &= alto >> 2
+			m &^= alto>>4 | alto>>9
+			for ; m != 0; m &= m - 1 {
+				b := bit + int64(bits.TrailingZeros64(m))
+				n := 3 * uint(leer(b+13)&15)
+				v := leer(b + 17)
+				v &= 1<<(n+12) - 1
+				k := krafts[v&0xFFF] + krafts[v>>12&0xFFF] + krafts[v>>24&0xFFF] + krafts[v>>36&0xFFF] + krafts[v>>48&0xFFF]
+				if (k&1023 == 128 || k>>10 == 1) && b < hasta {
+					return b
+				}
+			}
+		}
+	}
 	for ; bit < hasta; bit += 48 {
 		w := bits64(datos, bit)
 		// Un bit por cada una de las 48 posiciones: BFINAL 0 y BTYPE 2 (0, 0, 1), y ni HLIT ni HDIST de 30 o 31.
@@ -1140,7 +1175,7 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 type repartoInflar struct {
 	trozo     int64 // octetos comprimidos por trozo
 	tope      int   // octetos que puede dar uno
-	escalones bool  // los primeros, más pequeños; y si alguno se pasa de tope, se sigue en serie
+	escalones bool  // los primeros, más pequeños; y si alguno se pasa de tope, se hace aparte (si no, errMucho)
 }
 
 func (rp repartoInflar) inflar(datos []byte, destino func(off int64, n int) []byte, consumir func(off int64, b []byte), avance func(leido, salido int64)) (int64, error) {
@@ -1303,18 +1338,56 @@ func (rp repartoInflar) inflar(datos []byte, destino func(off int64, n int) []by
 	var errFinal error
 	var wgR sync.WaitGroup
 	terminado := false
-	enSerie := int64(-1) // desde qué bit seguir en serie, si algún trozo da demasiado
-	for ta := range orden {
+	// soltar deja sin usar un trozo que quizá se esté descomprimiendo todavía.
+	soltar := func(ta *tarea) {
+		wgR.Add(1)
+		go func() {
+			defer wgR.Done()
+			<-ta.hecho
+			libres <- ta.o
+		}()
+	}
+	var ta, sig *tarea // el trozo que toca, y el siguiente si ya se ha mirado
+	// empieza dice si alguno de los trozos que quedan empieza en el bit p. Los que empiezan antes no lo eran.
+	empieza := func(p int64) bool {
+		for {
+			if sig == nil {
+				if sig = <-orden; sig == nil {
+					return false
+				}
+			}
+			if sig.ini >= p {
+				return sig.ini == p
+			}
+			soltar(sig)
+			sig = nil
+		}
+	}
+	for {
+		if ta, sig = sig, nil; ta == nil {
+			if ta = <-orden; ta == nil {
+				break
+			}
+		}
 		<-ta.hecho
 		if errFinal != nil || terminado {
 			libres <- ta.o
 			continue
 		}
-		if ta.err == errMucho {
-			enSerie = ta.ini
-			terminado = true
-			abortado.Store(true)
+		if ta.err != nil && rp.escalones {
+			// Da demasiado para tenerlo entero (es lo que ocupa una zona lisa de una imagen enorme) o no acaba donde empieza el
+			// siguiente, que no era un comienzo. Se descomprime aquí, según se entrega, hasta donde empiece otro.
 			libres <- ta.o
+			var cola []byte
+			off, cola, terminado, errFinal = inflarSeguido(datos, ta.ini, empieza, vent[ventana-min(off, ventana):], off, min(nw, maxSeguidos), consumir)
+			if terminado || errFinal != nil {
+				abortado.Store(true)
+				continue
+			}
+			copy(vent[ventana-len(cola):], cola)
+			if avance != nil {
+				avance(sig.ini/8, off)
+			}
 			continue
 		}
 		if ta.err != nil {
@@ -1385,16 +1458,7 @@ func (rp repartoInflar) inflar(datos []byte, destino func(off int64, n int) []by
 		}(ta)
 	}
 	wgR.Wait()
-	if errFinal != nil {
-		return off, errFinal
-	}
-	if enSerie >= 0 {
-		if !rp.escalones {
-			return off, errMucho // quien llama lo hará de otra manera
-		}
-		return inflarSecuencialDesde(datos, enSerie, vent[ventana-min(off, ventana):], off, consumir)
-	}
-	return off, nil
+	return off, errFinal
 }
 
 func resolver(in []uint16, out []byte, vent *[ventana]byte) {
@@ -1558,19 +1622,33 @@ func sinMarcas(v []uint16) bool {
 // inflarSecuencial: lo mismo en un solo hilo (flujos pequeños). Entrega la salida según sale, y solo guarda la
 // ventana: unos pocos MB comprimidos pueden dar varios GB.
 func inflarSecuencial(datos []byte, ini int64, consumir func(off int64, b []byte)) (int64, error) {
-	return inflarSecuencialDesde(datos, ini, nil, 0, consumir)
+	total, _, _, err := inflarSeguido(datos, ini, func(int64) bool { return false }, nil, 0, 1, consumir)
+	return total, err
 }
 
-// inflarSecuencialDesde sigue a partir del byte off de la salida, con los últimos que se han dado ya en antes.
-func inflarSecuencialDesde(datos []byte, ini int64, antes []byte, off int64, consumir func(off int64, b []byte)) (int64, error) {
+// maxSeguidos: búferes de inflarSeguido cuando quien consume va en otros hilos.
+const maxSeguidos = 8
+
+// inflarSeguido descomprime en este hilo los bloques que hay desde el bit ini, y entrega la salida según sale. Acaba con el
+// último, o antes de uno si parar, que recibe dónde empieza cada uno, dice que sí. off es la posición del primer octeto, y
+// antes, los últimos que hay delante. Con más de un búfer, consumir se llama desde otros hilos: descomprimir algo liso
+// cuesta mucho menos que lo que se hace después con ello. Devuelve la posición del final, los últimos 32 KiB y si ya no
+// hay más.
+func inflarSeguido(datos []byte, ini int64, parar func(bit int64) bool, antes []byte, off int64, bufs int, consumir func(off int64, b []byte)) (int64, []byte, bool, error) {
 	e := poolInf.Get().(*estadoInf)
 	defer func() { e.f.l.b = nil; poolInf.Put(e) }()
 	f := &e.f
 	const entrega = 4 << 20
 	f.empezar(datos, ini)
 	f.tope = entrega
-	out := make([]byte, 0, min(4*len(datos), 2*entrega)+ventana)
-	out = append(out, antes...)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	libres := make(chan []byte, bufs)
+	for range bufs - 1 {
+		libres <- nil
+	}
+	reserva := min(4*len(datos), 2*entrega) + ventana
+	out := append(make([]byte, 0, reserva), antes...)
 	off -= int64(len(antes))
 	dado := len(antes)            // out[0] es el byte off; out[:dado] ya está entregado
 	ultimo, medio := false, false // el bloque que se lee es el último; se ha parado a medias
@@ -1581,24 +1659,41 @@ func inflarSecuencialDesde(datos []byte, ini int64, antes []byte, off int64, con
 		} else {
 			var tipo int
 			if tipo, ultimo, err = f.cabecera(); err != nil {
-				return 0, err
+				return 0, nil, false, err
 			}
 			out, err = bloque(f, tipo, out, 0, true)
 		}
 		if medio = err == errMucho; err != nil && !medio {
-			return 0, err
+			return 0, nil, false, err
 		}
 		final := ultimo && !medio
-		if final || len(out) >= entrega {
+		if final || !medio && parar(f.l.bitActual()) {
 			consumir(off+int64(dado), out[dado:])
-			if final {
-				return off + int64(len(out)), nil
-			}
-			n := len(out) - ventana
-			copy(out, out[n:])
-			off += int64(n)
-			out, dado = out[:ventana], ventana
+			return off + int64(len(out)), out[max(0, len(out)-ventana):], final, nil
 		}
+		if len(out) < entrega {
+			continue
+		}
+		n := len(out) - ventana
+		if bufs == 1 {
+			consumir(off+int64(dado), out[dado:])
+			copy(out, out[n:])
+			out = out[:ventana]
+		} else {
+			b := <-libres
+			if b == nil {
+				b = make([]byte, 0, reserva)
+			}
+			b = append(b[:0], out[n:]...)
+			wg.Add(1)
+			go func(off int64, out []byte, dado int) {
+				defer wg.Done()
+				consumir(off+int64(dado), out[dado:])
+				libres <- out
+			}(off, out, dado)
+			out = b
+		}
+		off, dado = off+int64(n), ventana
 	}
 }
 

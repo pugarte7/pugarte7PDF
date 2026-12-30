@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// Un flujo que empieza normal y luego se comprime muchísimo pasa a inflarse en serie, y sale lo mismo.
+// Un flujo que empieza normal y luego se comprime muchísimo sale igual.
 func TestInflarParaleloMucho(t *testing.T) {
 	r := rand.New(rand.NewSource(3))
 	dato := make([]byte, 6<<20)
