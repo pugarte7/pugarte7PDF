@@ -182,11 +182,20 @@ func gammaSRGB(v float64) float32 {
 }
 func (esCMYK) Inicial() []float64 { return []float64{0, 0, 0, 1} }
 
-type esLab struct{ wp, rango []float64 }
+// esLab: rango es el de a* y el de b*.
+type esLab struct{ rango [4]float64 }
+
+func leerLab(d *pdf.Doc, o any) EspacioColor {
+	e := esLab{rango: [4]float64{-100, 100, -100, 100}}
+	if r := numsHasta(d, d.Dic(o)["Range"], 4); len(r) == 4 {
+		copy(e.rango[:], r)
+	}
+	return e
+}
 
 func (esLab) N() int { return 3 }
 func (e esLab) RGB(c []float64) (float32, float32, float32) {
-	l, a, b := c[0], c[1], c[2]
+	l, a, b := recortar(c[0], 0, 100), recortar(c[1], e.rango[0], e.rango[1]), recortar(c[2], e.rango[2], e.rango[3])
 	fy := (l + 16) / 116
 	fx := fy + a/500
 	fz := fy - b/200
@@ -203,14 +212,8 @@ func (e esLab) RGB(c []float64) (float32, float32, float32) {
 	bb := 0.0557*x - 0.2040*y + 1.0570*z
 	return gammaSRGB(r), gammaSRGB(gg), gammaSRGB(bb)
 }
-func (esLab) Inicial() []float64 { return []float64{0, 0, 0} }
-
-// rangos: el de a* y el de b*.
-func (e esLab) rangos() []float64 {
-	if len(e.rango) >= 4 {
-		return e.rango
-	}
-	return []float64{-100, 100, -100, 100}
+func (e esLab) Inicial() []float64 {
+	return []float64{0, recortar(0, e.rango[0], e.rango[1]), recortar(0, e.rango[2], e.rango[3])}
 }
 
 type esIndexado struct {
@@ -249,7 +252,7 @@ func (e *esIndexado) enBase(indice float64, comp []float64) {
 	}
 	if l, ok := e.base.(esLab); ok {
 		// Lab indexado: los bytes se escalan al rango.
-		r := l.rangos()
+		r := l.rango
 		comp[0] *= 100
 		comp[1] = r[0] + comp[1]*(r[1]-r[0])
 		comp[2] = r[2] + comp[2]*(r[3]-r[2])
@@ -395,13 +398,10 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 		case "DeviceCMYK", "CMYK":
 			return l.dispositivo(esCMYK{}, "DefaultCMYK")
 		case "Lab":
-			e := esLab{}
 			if len(v) > 1 {
-				p := d.Dic(v[1])
-				e.wp = d.Nums(p["WhitePoint"])
-				e.rango = d.Nums(p["Range"])
+				return leerLab(d, v[1])
 			}
-			return e
+			return leerLab(d, nil)
 		case "ICCBased":
 			if len(v) > 1 {
 				if s := d.Str(v[1]); s != nil {

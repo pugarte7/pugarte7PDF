@@ -134,3 +134,27 @@ func TestNoneColorant(t *testing.T) {
 		}
 	}
 }
+
+// L* goes from 0 to 100 and the others in their /Range; what falls outside is the nearest valid value (8.6.5.4), and the initial colour too.
+func TestLabRange(t *testing.T) {
+	const narrow = "/ColorSpace << /L [/Lab << /WhitePoint [.9505 1 1.089] /Range [-20 20 -20 20] >>] /D [/Lab << /WhitePoint [.9505 1 1.089] >>] " +
+		"/R [/Lab << /WhitePoint [.9505 1 1.089] /Range [100 127 -128 127] >>] >>"
+	for content, same := range map[string]string{
+		"/L cs 50 100 0 sc":   "/D cs 50 20 0 sc",
+		"/L cs 50 0 -100 sc":  "/D cs 50 0 -20 sc",
+		"/D cs 60 -300 30 sc": "/D cs 60 -100 30 sc",
+		"/D cs 150 60 0 sc":   "/D cs 100 60 0 sc",
+		"/D cs -50 60 0 sc":   "/D cs 0 60 0 sc",
+		"/R cs":               "/D cs 0 100 0 sc",
+	} {
+		a, b := puntoDe(t, 50, 50, narrow, content+wholePage), puntoDe(t, 50, 50, narrow, same+wholePage)
+		if a != b {
+			t.Errorf("%s: %v instead of %v", content, a, b)
+		}
+	}
+	for content, want := range map[string][3]int{"/L cs 50 100 0 sc": {152, 107, 120}, "/L cs 50 0 -100 sc": {98, 120, 153}, "/R cs": {97, 0, 7}} {
+		if p := puntoDe(t, 50, 50, narrow, content+wholePage); !pareceA(p, want) {
+			t.Errorf("%s: %v instead of %v", content, p, want)
+		}
+	}
+}
