@@ -719,27 +719,21 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 		}
 	}
 	for c := 0; c < 256; c++ {
-		if base == "StandardEncoding" {
-			if s := nombreEstandar(c); s != "" && s != ".notdef" {
-				n[c], dichos[c] = s, dicha
-			}
-			continue
-		}
-		var r rune
 		switch base {
+		case "StandardEncoding":
+			n[c] = nombreEstandar(c)
+		case "MacExpertEncoding":
+			n[c] = nombresExpertos()[c]
 		case "MacRomanEncoding":
-			if r = rune(macRoman[c]); c == 0xDB {
-				r = '¤' // en la norma (anexo D) sigue siendo la moneda genérica; Apple puso después el euro
+			if n[c] = nombreDeRuna(rune(macRoman[c])); c == 0xDB {
+				n[c] = "currency" // Apple puso ahí el euro; en la norma (anexo D.2, nota 1) sigue la moneda genérica
 			}
-		case "":
-		default:
-			if r = rune(winAnsi[c]); r == 0 && c > 0o40 && dicha {
-				r = '•' // los códigos sin usar son viñetas (anexo D.2, nota 3)
+		case "WinAnsiEncoding":
+			if n[c] = nombreDeRuna(rune(winAnsi[c])); n[c] == "" && c > 0o40 && dicha {
+				n[c] = "bullet" // los códigos sin usar son viñetas (anexo D.2, nota 3)
 			}
 		}
-		if r != 0 {
-			n[c], dichos[c] = nombreDeRuna(r), dicha
-		}
+		dichos[c] = dicha && n[c] != ""
 	}
 	code := 0
 	for _, x := range dif {

@@ -122,8 +122,23 @@ func TestAdobeGlyphNames(t *testing.T) {
 	}
 }
 
-// Every code of the two encodings of the PDF has a glyph name.
+// Every code of the encodings of the PDF has a glyph name.
 func TestEncodingNames(t *testing.T) {
+	expert, _ := codificacionDe(nil, pdf.Dict{"Subtype": pdf.Name("Type1"), "Encoding": pdf.Name("MacExpertEncoding")})
+	count := 0
+	for _, n := range expert {
+		if n != "" {
+			count++
+		}
+	}
+	for c, want := range map[int]string{0o40: "space", 0o104: "Ethsmall", 0o126: "ff", 0o141: "Asmall", 0o176: "Tildesmall", 0o240: "", 0o373: "Ringsmall"} {
+		if expert[c] != want {
+			t.Errorf("MacExpertEncoding, code %o: %q, want %q", c, expert[c], want)
+		}
+	}
+	if count != 165 {
+		t.Errorf("MacExpertEncoding has %d codes, want 165", count)
+	}
 	for name, table := range map[string][256]uint16{"WinAnsiEncoding": winAnsi, "MacRomanEncoding": macRoman} {
 		for c, r := range table {
 			if n := nombreDeRuna(rune(r)); r != 0 && (n == "" || strings.HasPrefix(n, "uni")) {
@@ -165,6 +180,23 @@ func TestStrokedTextIsLikeItsPath(t *testing.T) {
 		}
 		if worst > 1 || !inked {
 			t.Errorf("%s: %d levels away from the path (inked %v)", c.name, worst, inked)
+		}
+	}
+}
+
+// MacExpertEncoding, as the encoding or as the base of one, with the glyphs of a Type 1 font or through a cmap.
+func TestMacExpertEncoding(t *testing.T) {
+	glyphs := []boxGlyph{{".notdef", nil}, {"Asmall", [][4]int{{100, 0, 900, 200}}}, {"ff", [][4]int{{100, 700, 900, 900}}}}
+	program := boxTrueType(false, []boxCmap{{3, 1, map[int]int{0xF761: 1, 0xFB00: 2}}}, glyphs...)
+	encoding, base := "/Encoding /MacExpertEncoding", "/Encoding << /BaseEncoding /MacExpertEncoding /Differences [65 /ff] >>"
+	d, p := boxDoc(t, "BT /F1 100 Tf 0 900 Td <6156> Tj /F2 100 Tf <6141> Tj /F3 100 Tf <6156> Tj ET",
+		boxFont{"Type1", "FontFile", encoding, "/Flags 4", boxType1(nil, glyphs...)},
+		boxFont{"Type1", "FontFile", base, "/Flags 4", boxType1(nil, glyphs...)},
+		boxFont{"TrueType", "FontFile2", encoding, "/Flags 4", program})
+	at := boxPage(t, d, p)
+	for i := range 6 {
+		if low, high := at(100*i+50, 910)[0] < 128, at(100*i+50, 980)[0] < 128; low != (i%2 == 0) || high != (i%2 == 1) {
+			t.Errorf("glyph %d: Asmall %v, ff %v", i, low, high)
 		}
 	}
 }
