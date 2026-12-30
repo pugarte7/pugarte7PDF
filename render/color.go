@@ -113,8 +113,8 @@ type claveCal struct {
 	w     [3]float64
 }
 
-// leerCal: gris y RGB calibrados (8.6.5.2 y 8.6.5.3). Son como un perfil ICC de curvas y matriz, con el blanco llevado
-// al de sRGB; si dan lo mismo que sRGB, se quedan en él.
+// leerCal: gris y RGB calibrados (8.6.5.2 y 8.6.5.3). Son como un perfil ICC de curvas y matriz; si dan lo mismo que sRGB,
+// se quedan en él.
 func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
 	var plano EspacioColor = esRGB{}
 	if n == 1 {
@@ -124,7 +124,7 @@ func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
 	if len(p) == 0 {
 		return plano
 	}
-	k := claveCal{n: n, gamma: [3]float64{1, 1, 1}, m: [9]float64{1, 0, 0, 0, 1, 0, 0, 0, 1}, w: [3]float64{0.9505, 1, 1.089}}
+	k := claveCal{n: n, gamma: [3]float64{1, 1, 1}, m: [9]float64{1, 0, 0, 0, 1, 0, 0, 0, 1}, w: blancoSRGB}
 	if n == 1 {
 		if g, ok := pdf.Num(d.Resolver(p["Gamma"])); ok {
 			k.gamma[0] = g
@@ -136,9 +136,7 @@ func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
 		if a := d.Nums(p["Matrix"]); len(a) >= 9 {
 			copy(k.m[:], a)
 		}
-		if w := d.Nums(p["WhitePoint"]); len(w) >= 3 && min(w[0], w[1], w[2]) > 0 {
-			copy(k.w[:], w)
-		}
+		k.w = leerBlanco(d, p)
 	}
 	for _, g := range k.gamma {
 		if !(g > 0) {
@@ -156,21 +154,49 @@ func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
 		}
 		e.curvas[i] = c
 	}
-	// A XYZ, el blanco al de sRGB, y de ahí a sRGB lineal.
-	aSRGB := [9]float64{3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570}
-	esc := [3]float64{0.9505 / k.w[0], 1 / k.w[1], 1.089 / k.w[2]}
+	x := xyzASRGB(k.w)
 	for i := range 3 {
-		for j := range 3 {
-			v := 0.0
-			for q := range 3 {
-				v += aSRGB[3*i+q] * esc[q] * k.m[3*j+q]
-			}
-			e.matriz[3*i+j] = float32(v)
+		for j := range 3 { // las columnas de la matriz de A, B y C a XYZ son filas en /Matrix
+			e.matriz[3*i+j] = float32(x[3*i]*k.m[3*j] + x[3*i+1]*k.m[3*j+1] + x[3*i+2]*k.m[3*j+2])
 		}
 	}
 	r := e.simple()
 	d.Aparte.Store(k, r)
 	return r
+}
+
+// blancoSRGB: D65.
+var blancoSRGB = [3]float64{0.9505, 1, 1.089}
+
+// bradford lleva de XYZ a la respuesta de los conos, donde se adapta un blanco a otro.
+var bradford = [9]float64{0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296}
+
+// xyzASRGB da la matriz de XYZ, con ese blanco, a sRGB lineal.
+func xyzASRGB(blanco [3]float64) [9]float64 {
+	aSRGB := [9]float64{3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570}
+	inversa := [9]float64{0.9869929, -0.1470543, 0.1599627, 0.4323053, 0.5183603, 0.0492912, -0.0085287, 0.0400428, 0.9684867}
+	de, a := por3x3(bradford, blanco), por3x3(bradford, blancoSRGB)
+	if min(de[0], de[1], de[2]) <= 0 {
+		return aSRGB // no es un blanco
+	}
+	var m [9]float64
+	for j := range 3 {
+		// La columna j: qué da cada eje de XYZ.
+		var x [3]float64
+		for i := range x {
+			x[i] = bradford[3*i+j] * a[i] / de[i]
+		}
+		x = por3x3(aSRGB, por3x3(inversa, x))
+		m[j], m[3+j], m[6+j] = x[0], x[1], x[2]
+	}
+	return m
+}
+
+func por3x3(m [9]float64, v [3]float64) (r [3]float64) {
+	for i := range r {
+		r[i] = m[3*i]*v[0] + m[3*i+1]*v[1] + m[3*i+2]*v[2]
+	}
+	return
 }
 
 func gammaSRGB(v float64) float32 {
@@ -182,15 +208,31 @@ func gammaSRGB(v float64) float32 {
 }
 func (esCMYK) Inicial() []float64 { return []float64{0, 0, 0, 1} }
 
-// esLab: rango es el de a* y el de b*.
-type esLab struct{ rango [4]float64 }
+type esLab struct {
+	rango  [4]float64 // el de a* y el de b*
+	matriz [9]float64 // de X, Y y Z, cada uno respecto al del blanco, a sRGB lineal
+}
 
 func leerLab(d *pdf.Doc, o any) EspacioColor {
+	p := d.Dic(o)
 	e := esLab{rango: [4]float64{-100, 100, -100, 100}}
-	if r := numsHasta(d, d.Dic(o)["Range"], 4); len(r) == 4 {
+	if r := numsHasta(d, p["Range"], 4); len(r) == 4 {
 		copy(e.rango[:], r)
 	}
+	blanco := leerBlanco(d, p)
+	e.matriz = xyzASRGB(blanco)
+	for i := range e.matriz {
+		e.matriz[i] *= blanco[i%3]
+	}
 	return e
+}
+
+// leerBlanco da el /WhitePoint de un espacio calibrado; si no vale, el de sRGB.
+func leerBlanco(d *pdf.Doc, p pdf.Dict) [3]float64 {
+	if w := numsHasta(d, p["WhitePoint"], 3); len(w) == 3 && min(w[0], w[1], w[2]) > 0 {
+		return [3]float64(w)
+	}
+	return blancoSRGB
 }
 
 func (esLab) N() int { return 3 }
@@ -205,12 +247,8 @@ func (e esLab) RGB(c []float64) (float32, float32, float32) {
 		}
 		return 3 * (6.0 / 29) * (6.0 / 29) * (t - 4.0/29)
 	}
-	// El blanco del espacio es el blanco de sRGB (adaptación en XYZ).
-	x, y, z := 0.9505*g(fx), g(fy), 1.089*g(fz)
-	r := 3.2406*x - 1.5372*y - 0.4986*z
-	gg := -0.9689*x + 1.8758*y + 0.0415*z
-	bb := 0.0557*x - 0.2040*y + 1.0570*z
-	return gammaSRGB(r), gammaSRGB(gg), gammaSRGB(bb)
+	v := por3x3(e.matriz, [3]float64{g(fx), g(fy), g(fz)})
+	return gammaSRGB(v[0]), gammaSRGB(v[1]), gammaSRGB(v[2])
 }
 func (e esLab) Inicial() []float64 {
 	return []float64{0, recortar(0, e.rango[0], e.rango[1]), recortar(0, e.rango[2], e.rango[3])}

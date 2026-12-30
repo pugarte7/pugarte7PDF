@@ -158,3 +158,32 @@ func TestLabRange(t *testing.T) {
 		}
 	}
 }
+
+// A white point that is not that of the screen is adapted as a whole, with the method of Bradford like the ICC profiles, not X, Y and Z each on its
+// own: the saturated colours of a space in D50 change by tens of levels.
+func TestWhitePoint(t *testing.T) {
+	const (
+		d50   = "/WhitePoint [.9642 1 .8249]"
+		d65   = "/WhitePoint [.9505 1 1.089]"
+		a     = "/WhitePoint [1.0985 1 .3558]"
+		bases = "/ColorSpace << /L [/Lab << " + d50 + " /Range [-128 127 -128 127] >>] /L65 [/Lab << " + d65 + " /Range [-128 127 -128 127] >>] " +
+			"/LA [/Lab << " + a + " >>] /C [/CalRGB << " + d50 + " /Gamma [2.2 2.2 2.2] /Matrix [.4360747 .2225045 .0139322 .3850649 .7168786 .0971045 .1430804 .0606169 .7141733] >>] " +
+			"/C65 [/CalRGB << " + d65 + " /Gamma [2.2 2.2 2.2] /Matrix [.4124 .2126 .0193 .3576 .7152 .1192 .1805 .0722 .9505] >>] >>"
+	)
+	for content, want := range map[string][3]int{
+		"/L cs 70 -20 -35 sc":   {76, 183, 234},
+		"/L cs 22 52 -73 sc":    {64, 2, 166},
+		"/L cs 50 0 0 sc":       {119, 119, 119},
+		"/LA cs 50 0 0 sc":      {119, 119, 119},
+		"/LA cs 100 0 0 sc":     {255, 255, 255},
+		"/L65 cs 70 -20 -35 sc": {37, 184, 234},
+		"/C cs 0 1 0 sc":        {0, 255, 0},
+		"/C cs 1 0 0 sc":        {255, 0, 0},
+		"/C cs .5 .2 .8 sc":     {128, 48, 205}, // 2.2 is not quite the curve of sRGB
+		"/C65 cs .5 .2 .8 sc":   {128, 48, 205}, // 2.2 is not quite the curve of sRGB
+	} {
+		if p := puntoDe(t, 50, 50, bases, content+wholePage); !pareceA(p, want) {
+			t.Errorf("%s: %v instead of %v", content, p, want)
+		}
+	}
+}
