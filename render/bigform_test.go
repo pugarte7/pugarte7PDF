@@ -245,3 +245,40 @@ func TestGroupsAndMasksInPieces(t *testing.T) {
 		t.Errorf("%d values differ, up to %d levels", n, worst)
 	}
 }
+
+// One piece may record gigabytes by itself, a canvas for each of its groups or the pixels under each clip: what waits to be
+// painted has a limit there too.
+func TestHeavyPieceHasALimit(t *testing.T) {
+	oldU, oldMin, oldMax, oldLimit := umbralLexPar, trozoMin, trozoMax, maxGrabado
+	umbralLexPar, trozoMin, trozoMax = 1<<14, 32<<10, 32<<10
+	defer func() { umbralLexPar, trozoMin, trozoMax, maxGrabado = oldU, oldMin, oldMax, oldLimit }()
+	for name, line := range map[string]string{
+		"groups": "q 1 0 0 1 %d %d cm /X Do Q\n",
+		"clips":  "q 1 0 0 1 %d %d cm 0 0 m 300 100 l 100 300 l h W n 1 0 0 rg 0 0 300 300 re f Q\n",
+	} {
+		var b strings.Builder
+		b.WriteString("/H gs\n")
+		for i := range 3000 {
+			fmt.Fprintf(&b, line, i*37%700, i*53%700)
+		}
+		var want []byte
+		for _, limit := range []int{1 << 40, 2 << 20} {
+			d, p := docOf(t, "/ExtGState << /H << /ca .5 >> >> /XObject << /X 5 0 R >>", [2]string{"", b.String()},
+				[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /I true >> ", "0 0 1 rg 0 0 200 200 re f 1 0 0 rg 100 100 200 200 re f"})
+			maxGrabado, picoGrabado = limit, 0
+			before := cuentaInterPar.Load()
+			out := DibujarPagina(d, p, 200, 200, NuevasCaches())
+			if cuentaInterPar.Load() == before {
+				t.Fatal("not interpreted in pieces")
+			}
+			t.Logf("%s, limit %d MB: up to %.1f MB recorded", name, limit>>20, float64(picoGrabado)/(1<<20))
+			if want == nil {
+				want = out
+			} else if !bytes.Equal(want, out) {
+				t.Errorf("%s, limit %d: another drawing", name, limit)
+			} else if picoGrabado > 8*limit {
+				t.Errorf("%s, limit %d: %d bytes recorded", name, limit, picoGrabado)
+			}
+		}
+	}
+}

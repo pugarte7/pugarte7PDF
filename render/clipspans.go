@@ -833,7 +833,9 @@ func (it *Interprete) vaciarPend() {
 		rec = p.rc.cobertura()
 	}
 	it.dest.directo(func(d *Lienzo) { p.componer(d, rec) })
-	if it.dest.grab == nil { // si no, se pinta más tarde
+	if g := it.dest.grab; g != nil {
+		g.pesar(4 * len(p.acc)) // se pinta más tarde
+	} else {
 		poolPix.guardar(p.acc)
 		p.acc = nil
 	}
