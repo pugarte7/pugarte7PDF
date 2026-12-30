@@ -78,11 +78,19 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	}
 	// Por debajo de un cuarto de píxel, uniones y remates no aportan nada visible.
 	finoDisp := hw*escMin < 0.25
+	var pluma paraTrazo
+	if !finoDisp {
+		pluma.hw = hw
+		if conGuiones {
+			// Un guion puede acabar en cualquier sitio de una curva, y se ve si no lo hace a escuadra.
+			pluma.giro = 2 * tol / hw
+		}
+	}
 	if nh := runtime.NumCPU(); !conGuiones && !sinTramos && len(t.Ops) >= 1<<17 && nh > 1 {
-		trazarPorTramos(t, hw, e, ctm, l, finoDisp, esc, tol, nh)
+		trazarPorTramos(t, hw, e, ctm, l, finoDisp, esc, tol, nh, pluma)
 		return tinta
 	}
-	ps := t.Aplanar(Identidad, tol)
+	ps := t.Aplanar(Identidad, tol, pluma)
 	var ver *Rect
 	if inv, ok := ctm.Inversa(); ok && len(lim) > 0 {
 		// Lo visible, en el espacio del trazado y con lo que puedan sobresalir remates e ingletes.
@@ -215,7 +223,7 @@ const loteTramo = 4096
 // aplana por lotes de subtrazados enteros y hace los contornos de cada lote según sale, en trozos de
 // segmentos que no se copian. Las polilíneas son las mismas que aplanando todo y los segmentos salen en el
 // mismo orden que trazando en secuencia: el rasterizado es idéntico.
-func trazarPorTramos(t *Trazado, hw float64, e Estilo, ctm Matriz, l *Lineas, fino bool, esc, tol float64, nh int) {
+func trazarPorTramos(t *Trazado, hw float64, e Estilo, ctm Matriz, l *Lineas, fino bool, esc, tol float64, nh int, pluma paraTrazo) {
 	cortes, usa := t.tramos(nh)
 	nt := len(cortes) - 1
 	partes := make([]Lineas, nt)
@@ -236,7 +244,7 @@ func trazarPorTramos(t *Trazado, hw float64, e Estilo, ctm Matriz, l *Lineas, fi
 					b++
 				}
 				pb := pa + numerosOps(ops[a:b])
-				out, buf = t.aplanarOps(ops[a:b], P[pa:pb], Identidad, tol, out[:0], buf[:0])
+				out, buf = t.aplanarOps(ops[a:b], P[pa:pb], Identidad, tol, out[:0], buf[:0], pluma)
 				// Un trozo nuevo si lo que se espera no cabe en el actual (si aun así crece, da igual).
 				if est := segsEstimados(out, fino); cap(lh.S)-len(lh.S) < est {
 					if len(lh.S) > 0 {
@@ -296,6 +304,10 @@ func trazarDirecto(t *Trazado, ctm Matriz, e Estilo, r IRect) (*Cobertura, bool)
 	}
 	hw, tol := e.Ancho/2, 0.1/esc
 	fino := hw*escMin < 0.25
+	var pluma paraTrazo
+	if !fino {
+		pluma.hw = hw
+	}
 	cortes, usa := t.tramos(tramosDirectos)
 	nt := len(cortes) - 1
 	accs, rngs := make([][]float32, nt), make([][]int32, nt)
@@ -317,7 +329,7 @@ func trazarDirecto(t *Trazado, ctm Matriz, e Estilo, r IRect) (*Cobertura, bool)
 					b++
 				}
 				pb := pa + numerosOps(ops[a:b])
-				out, buf = t.aplanarOps(ops[a:b], P[pa:pb], Identidad, tol, out[:0], buf[:0])
+				out, buf = t.aplanarOps(ops[a:b], P[pa:pb], Identidad, tol, out[:0], buf[:0], pluma)
 				for k := 0; k < len(out); k += 256 {
 					lh.S = lh.S[:0]
 					for _, p := range out[k:min(k+256, len(out))] {
@@ -772,10 +784,10 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 			return
 		}
 	}
-	// Quita puntos repetidos (en memoria de l, que se reutiliza: solo se usa aquí).
+	// Quita puntos repetidos (en memoria de l, que se reutiliza: solo se usa aquí). El último bit de x no cuenta (ver enCurva).
 	limpio := l.limpio[:0]
 	for i := 0; i+1 < len(pts); i += 2 {
-		if n := len(limpio); n >= 2 && limpio[n-2] == pts[i] && limpio[n-1] == pts[i+1] {
+		if n := len(limpio); n >= 2 && math.Float64bits(limpio[n-2])|1 == math.Float64bits(pts[i])|1 && limpio[n-1] == pts[i+1] {
 			continue
 		}
 		limpio = append(limpio, pts[i], pts[i+1])
@@ -785,7 +797,7 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 	cerrada := p.Cerrada
 	if cerrada && len(pts) >= 4 {
 		n := len(pts)
-		if pts[n-2] == pts[0] && pts[n-1] == pts[1] {
+		if math.Float64bits(pts[n-2])|1 == math.Float64bits(pts[0])|1 && pts[n-1] == pts[1] {
 			pts = pts[:n-2]
 		}
 	}
@@ -843,7 +855,7 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 	junta := cerrada && ve0 && ve(segs-1)
 	if junta {
 		dx, dy, ln := tramoTrazo(pts, segs-1)
-		c.esquina(pts[0], pts[1], dx, dy, ln, d0x, d0y, l0, &e, false)
+		c.esquina(pts[0], pts[1], dx, dy, ln, d0x, d0y, l0, &e, enCurva(pts[0]))
 	}
 	for k := range segs {
 		x1, y1 := pts[0], pts[1]
@@ -871,7 +883,7 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 		d1x, d1y, l1 := tramoTrazo(pts, k+1)
 		ve1 := ve(k + 1)
 		if ve0 && ve1 {
-			c.esquina(x1, y1, d0x, d0y, l0, d1x, d1y, l1, &e, false)
+			c.esquina(x1, y1, d0x, d0y, l0, d1x, d1y, l1, &e, enCurva(x1))
 		} else if ve0 {
 			c.extremo(x1, y1, d0x, d0y, 0, fino)
 			c.abierto = false

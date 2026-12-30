@@ -163,12 +163,19 @@ type Polilinea struct {
 	Sueltas bool // P son segmentos sueltos, de dos en dos puntos (ver simplificarAristas)
 }
 
-// Aplanar convierte el trazado en polilíneas en el espacio que da m, con tolerancia tol (en ese espacio).
-func (t *Trazado) Aplanar(m Matriz, tol float64) []Polilinea {
+// paraTrazo es lo que hay que saber para aplanar, sin transformar, lo que se va a trazar.
+type paraTrazo struct {
+	hw   float64 // el radio de la pluma, si se llega a ver hacia dónde van las puntas de las curvas
+	giro float64 // lo que puede girar un tramo de una curva; 0, lo que salga
+}
+
+// Aplanar convierte el trazado en polilíneas en el espacio que da m, con tolerancia tol (en ese espacio). Si es para trazarlo,
+// los puntos dicen si son esquinas (ver enCurva).
+func (t *Trazado) Aplanar(m Matriz, tol float64, trazo ...paraTrazo) []Polilinea {
 	if nh := runtime.NumCPU(); len(t.Ops) >= 1<<17 && nh > 1 {
-		return t.aplanarParalelo(m, tol, nh)
+		return t.aplanarParalelo(m, tol, nh, trazo...)
 	}
-	out, buf := t.aplanarOps(t.Ops, t.P, m, tol, t.bufOut[:0], t.bufP[:0])
+	out, buf := t.aplanarOps(t.Ops, t.P, m, tol, t.bufOut[:0], t.bufP[:0], trazo...)
 	t.bufP, t.bufOut = buf, out
 	return out
 }
@@ -176,7 +183,7 @@ func (t *Trazado) Aplanar(m Matriz, tol float64) []Polilinea {
 // aplanarParalelo corta los operadores en trozos que empiezan en un mover (cada uno empieza su propio
 // subtrazado sin nada de antes), los aplana a la vez y junta las polilíneas en orden: lo mismo que en
 // secuencia.
-func (t *Trazado) aplanarParalelo(m Matriz, tol float64, nh int) []Polilinea {
+func (t *Trazado) aplanarParalelo(m Matriz, tol float64, nh int, trazo ...paraTrazo) []Polilinea {
 	cortes, usa := t.tramos(nh)
 	nt := len(cortes) - 1
 	var wg sync.WaitGroup
@@ -188,7 +195,7 @@ func (t *Trazado) aplanarParalelo(m Matriz, tol float64, nh int) []Polilinea {
 		wg.Add(1)
 		go func(c int) {
 			defer wg.Done()
-			outs[c], t.bufPPar[c] = t.aplanarOps(t.Ops[cortes[c]:cortes[c+1]], t.P[usa[c]:usa[c+1]], m, tol, nil, t.bufPPar[c][:0])
+			outs[c], t.bufPPar[c] = t.aplanarOps(t.Ops[cortes[c]:cortes[c+1]], t.P[usa[c]:usa[c+1]], m, tol, nil, t.bufPPar[c][:0], trazo...)
 		}(c)
 	}
 	wg.Wait()
@@ -255,8 +262,17 @@ func numerosOps(ops []uint8) int {
 	return s
 }
 
+// enCurva dice si el punto de abscisa x lo ha puesto aplanarOps para partir una curva, en un trazado que se va a trazar. Los
+// del trazado son esquinas, que se unen como diga el estilo; dentro de una curva no las hay. Se apunta en el último bit de x,
+// que no cambia nada: así llega hasta el trazo por donde pasen los puntos.
+func enCurva(x float64) bool { return math.Float64bits(x)&1 != 0 }
+
 // aplanarOps aplana los operadores ops (con sus puntos P) en out y buf.
-func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, out []Polilinea, buf []float64) ([]Polilinea, []float64) {
+func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, out []Polilinea, buf []float64, trazo ...paraTrazo) ([]Polilinea, []float64) {
+	deja := ^uint64(0) // los bits de x que se dejan como están (ver enCurva)
+	if len(trazo) > 0 {
+		deja = ^uint64(1)
+	}
 	// Todos los puntos van seguidos en buf; cada polilínea es un trozo. Si buf crece y cambia de sitio,
 	// los trozos ya cerrados siguen apuntando a la copia vieja, que no cambia.
 	ini := 0
@@ -276,19 +292,23 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 			cerrar(false)
 			x, y := m.Aplicar(P[i], P[i+1])
 			i += 2
-			buf = append(buf, x, y)
+			buf = append(buf, math.Float64frombits(math.Float64bits(x)&deja), y)
 			lx, ly = x, y
 		case opLinea:
 			x, y := m.Aplicar(P[i], P[i+1])
 			i += 2
-			buf = append(buf, x, y)
+			buf = append(buf, math.Float64frombits(math.Float64bits(x)&deja), y)
 			lx, ly = x, y
 		case opCurva:
 			x1, y1 := m.Aplicar(P[i], P[i+1])
 			x2, y2 := m.Aplicar(P[i+2], P[i+3])
 			x3, y3 := m.Aplicar(P[i+4], P[i+5])
 			i += 6
-			buf = aplanarCubica(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol)
+			if len(trazo) > 0 {
+				buf = trazo[0].cubica(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol)
+			} else {
+				buf = aplanarCubica(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol)
+			}
 			lx, ly = x3, y3
 		case opCerrar:
 			if len(buf)-ini >= 2 {
@@ -307,28 +327,30 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 // las rectas de un círculo quedan siempre por dentro, y en miles de recortes encajados eso se acumula: los puntos van algo
 // hacia fuera, lo justo para que las rectas encierren la misma área que la curva.
 func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) []float64 {
+	if n := piezasCubica(x0, y0, x1, y1, x2, y2, x3, y3, tol); n > 1 {
+		cur = partirCubica(cur, x0, y0, x1, y1, x2, y2, x3, y3, n)
+	}
+	return append(cur, x3, y3)
+}
+
+// piezasCubica dice en cuántas rectas hay que partir una curva para que se aparten de ella menos de tol.
+func piezasCubica(x0, y0, x1, y1, x2, y2, x3, y3, tol float64) int {
 	if (x1 == x0 && y1 == y0 || x1 == x3 && y1 == y3) && (x2 == x3 && y2 == y3 || x2 == x0 && y2 == y0) {
-		return append(cur, x3, y3) // los puntos de control en los extremos: es el segmento
+		return 1 // los puntos de control en los extremos: es el segmento
 	}
 	ddx := max(math.Abs(x0-2*x1+x2), math.Abs(x1-2*x2+x3))
 	ddy := max(math.Abs(y0-2*y1+y2), math.Abs(y1-2*y2+y3))
 	if lim := tol * 8 / 6; ddx*ddx+ddy*ddy <= lim*lim {
-		return append(cur, x3, y3) // casi recta: un solo segmento
+		return 1 // casi recta: un solo segmento
 	}
-	dd := math.Sqrt(ddx*ddx + ddy*ddy)
-	n := 1
-	if dd > 0 {
-		f := math.Sqrt(6 * dd / (8 * tol))
-		if f > 1 {
-			if f > 1000 {
-				f = 1000
-			}
-			n = int(math.Ceil(f))
-		}
+	if f := math.Sqrt(6 * math.Sqrt(ddx*ddx+ddy*ddy) / (8 * tol)); f > 1 {
+		return int(math.Ceil(min(f, 1000)))
 	}
-	if n == 1 {
-		return append(cur, x3, y3)
-	}
+	return 1
+}
+
+// partirCubica añade a cur los puntos que parten una curva en n rectas, sin los de sus puntas.
+func partirCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3 float64, n int) []float64 {
 	dt := 1 / float64(n)
 	for k := 1; k < n; k++ {
 		t := float64(k) * dt
@@ -338,7 +360,71 @@ func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) [
 		e, f := u*dt*dt/2, t*dt*dt/2
 		cur = append(cur, a*x0+b*x1+c*x2+d*x3-e*(x0-2*x1+x2)-f*(x1-2*x2+x3), a*y0+b*y1+c*y2+d*y3-e*(y0-2*y1+y2)-f*(y1-2*y2+y3))
 	}
-	return append(cur, x3, y3)
+	return cur
+}
+
+// cubica es aplanarCubica para un trazo.
+func (tz *paraTrazo) cubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) []float64 {
+	n := piezasCubica(x0, y0, x1, y1, x2, y2, x3, y3, tol)
+	if tz.giro > 0 {
+		giro := anguloEntre(x1-x0, y1-y0, x2-x1, y2-y1) + anguloEntre(x2-x1, y2-y1, x3-x2, y3-y2)
+		largo := math.Hypot(x1-x0, y1-y0) + math.Hypot(x2-x1, y2-y1) + math.Hypot(x3-x2, y3-y2)
+		n = max(n, int(min(math.Ceil(giro/tz.giro), largo/tol, 1000)))
+	}
+	p0 := len(cur)
+	if tz.hw > 0 {
+		// Con una pluma ancha para la curva se ve hacia dónde van la primera recta y la última, en el remate o en la unión
+		// que haya ahí: llevan un punto más, tan cerca de la punta que salen como la tangente.
+		dt, lim := 1/float64(n), tol/tz.hw
+		ta := puntaCubica(x0, y0, x1, y1, x2, y2, x3, y3, dt, lim)
+		tb := puntaCubica(x3, y3, x2, y2, x1, y1, x0, y0, dt, lim)
+		if ta < dt {
+			cur = append(cur, enCubica(x0, x1, x2, x3, ta), enCubica(y0, y1, y2, y3, ta))
+		}
+		if n > 1 {
+			cur = partirCubica(cur, x0, y0, x1, y1, x2, y2, x3, y3, n)
+		}
+		if tb < dt {
+			cur = append(cur, enCubica(x3, x2, x1, x0, tb), enCubica(y3, y2, y1, y0, tb))
+		}
+	} else if n > 1 {
+		cur = partirCubica(cur, x0, y0, x1, y1, x2, y2, x3, y3, n)
+	}
+	for k := p0; k < len(cur); k += 2 {
+		cur[k] = math.Float64frombits(math.Float64bits(cur[k]) | 1)
+	}
+	return append(cur, math.Float64frombits(math.Float64bits(x3)&^1), y3)
+}
+
+// anguloEntre da lo que se gira al pasar de una dirección a otra.
+func anguloEntre(ax, ay, bx, by float64) float64 {
+	return math.Atan2(math.Abs(ax*by-ay*bx), ax*bx+ay*by)
+}
+
+// enCubica da una coordenada de una curva en t.
+func enCubica(p0, p1, p2, p3, t float64) float64 {
+	u := 1 - t
+	return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3
+}
+
+// puntaCubica da hasta dónde, sin pasar de t, puede llegar la recta que sale del principio de una curva sin desviarse de su
+// tangente más de lim (un seno).
+func puntaCubica(x0, y0, x1, y1, x2, y2, x3, y3, t, lim float64) float64 {
+	tx, ty := x1-x0, y1-y0
+	if tx == 0 && ty == 0 {
+		tx, ty = x2-x0, y2-y0
+	}
+	for range 12 {
+		cx, cy := enCubica(x0, x1, x2, x3, t)-x0, enCubica(y0, y1, y2, y3, t)-y0
+		cruz, punto := math.Abs(tx*cy-ty*cx), tx*cx+ty*cy
+		tope := lim * math.Sqrt((tx*tx+ty*ty)*(cx*cx+cy*cy))
+		if punto > 0 && cruz <= tope || !(cruz > 0) {
+			break
+		}
+		// Cerca de la punta la desviación crece con t.
+		t *= max(1.0/16, min(0.5, 0.9*tope/cruz))
+	}
+	return t
 }
 
 // LineasRelleno convierte polilíneas (ya en dispositivo) en segmentos para rellenar: cada subtrazado
