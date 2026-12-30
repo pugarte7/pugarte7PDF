@@ -165,7 +165,7 @@ func (f *Tipo) runaDe(code int) rune {
 		return t[code]
 	}
 	if t != nil || f.aUnic != nil {
-		return f.aUnic[code]
+		return f.aUnic.runa(code)
 	}
 	return rune(code)
 }

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"gopdf/pdf"
 )
@@ -42,7 +43,43 @@ const baseUni = 1 << 24
 var (
 	dosBytes       = []espacioCod{{2, 0, 0xFFFF}}
 	indiceDosBytes = sync.OnceValue(func() *indiceEspacios { return indexarEspacios(dosBytes) })
+	identidades    = sync.OnceValue(func() (l [2]*cmap) { // Identity-H e Identity-V
+		for i := range l {
+			l[i] = &cmap{espacios: dosBytes, porLargo: indiceDosBytes(), rangos: []rangoCID{{2, 0, 0xFFFF, 0}}, identico: true, vertical: i == 1}
+		}
+		return l
+	})
 )
+
+// Lo que se lee del texto de un CMap o de un /ToUnicode. Los de Adobe no pasan de 0,4 MB, y ninguno de verdad se comprime tanto como
+// vecesCMap: a los que sí, se les da sobraCMap de más, y sobraCMaps entre todos los del documento.
+const (
+	maxTextoCMap = 16 << 20
+	vecesCMap    = 20
+	sobraCMap    = 1 << 20
+	sobraCMaps   = 64 << 20
+)
+
+type claveSobra struct{} // en pdf.Doc.Aparte: lo gastado de sobraCMaps
+
+func textoCMap(d *pdf.Doc, s *pdf.Stream) []byte {
+	v, _ := d.Aparte.LoadOrStore(claveSobra{}, new(atomic.Int64))
+	gastado := v.(*atomic.Int64)
+	suyo := min(vecesCMap*len(s.Raw), maxTextoCMap)
+	b, _ := pdf.DecodificarHasta(s, d, suyo+max(0, min(sobraCMap, sobraCMaps-int(gastado.Load()))))
+	gastado.Add(int64(max(0, len(b)-suyo)))
+	return b
+}
+
+// porDocumento da lo que ya se hizo en d con esa clave o, si es la primera vez, lo hace: lo que comparten miles de fuentes se lee
+// una vez.
+func porDocumento[K comparable, V any](d *pdf.Doc, k K, hacer func() V) V {
+	v, ok := d.Aparte.Load(k)
+	if !ok {
+		v, _ = d.Aparte.LoadOrStore(k, hacer())
+	}
+	return v.(V)
+}
 
 // leerCMap lee /Encoding de una fuente Type0: un nombre predefinido o un CMap incrustado. De los predefinidos
 // los que no se conocen se leen como Identity.
@@ -53,9 +90,19 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 		if c := predefinedCMap(n); c != nil {
 			return c
 		}
-		return &cmap{espacios: dosBytes, porLargo: indiceDosBytes(), rangos: []rangoCID{{2, 0, 0xFFFF, 0}}, identico: true,
-			vertical: strings.HasSuffix(n, "-V")}
+		if strings.HasSuffix(n, "-V") {
+			return identidades()[1]
+		}
+		return identidades()[0]
 	}
+	type clave struct {
+		s    *pdf.Stream
+		prof int
+	}
+	return porDocumento(d, clave{s, prof}, func() *cmap { return leerIncrustado(d, s, prof) })
+}
+
+func leerIncrustado(d *pdf.Doc, s *pdf.Stream, prof int) *cmap {
 	c := &cmap{}
 	if u := s.Dict["UseCMap"]; u != nil && prof < 8 {
 		c.padre = leerCMap(d, u, prof+1)
@@ -65,8 +112,7 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	if v, ok := pdf.Int(d.Resolver(s.Dict["WMode"])); ok {
 		c.vertical = v == 1
 	}
-	b, _ := pdf.DecodificarAcotado(s, d)
-	c.leer(b)
+	c.leer(textoCMap(d, s))
 	c.rangos, c.notdef = sinSolapes(c.rangos, true), sinSolapes(c.notdef, false)
 	if len(c.espacios) == 0 {
 		c.espacios, c.porLargo = dosBytes, indiceDosBytes()

@@ -6,15 +6,39 @@ import (
 	"gopdf/pdf"
 )
 
+// aUnicode: el carácter de cada CID. En rangoCID.cid, el del primero del rango.
+type aUnicode []rangoCID
+
+func (t aUnicode) runa(cid int) rune {
+	if e := rangoCon(t, 0, uint32(cid)); e != nil {
+		return rune(e.cid + cid - int(e.lo))
+	}
+	return 0
+}
+
 // leerAUnicode lee /ToUnicode de una fuente Type0 (9.10.3) y devuelve el primer carácter de cada CID, o nil si no lo
 // hay. Solo hace falta para las que no van incrustadas: es lo único que dice qué letra es cada código.
-func leerAUnicode(d *pdf.Doc, o any, cm *cmap) map[int]rune {
+func leerAUnicode(d *pdf.Doc, o any, cm *cmap) aUnicode {
 	s, ok := d.Resolver(o).(*pdf.Stream)
 	if !ok {
 		return nil
 	}
-	b, _ := pdf.DecodificarAcotado(s, d)
-	t := map[int]rune{}
+	type clave struct {
+		s  *pdf.Stream
+		cm *cmap
+	}
+	return porDocumento(d, clave{s, cm}, func() aUnicode { return leerTextoAUnicode(textoCMap(d, s), cm) })
+}
+
+func leerTextoAUnicode(b []byte, cm *cmap) aUnicode {
+	var t []rangoCID // los CID van subiendo casi siempre: los seguidos, en un solo rango
+	mas := func(lo, hi, r int) {
+		if u := len(t) - 1; u >= 0 && t[u].hi+1 == uint32(lo) && t[u].cid+lo-int(t[u].lo) == r {
+			t[u].hi = uint32(hi)
+			return
+		}
+		t = append(t, rangoCID{0, uint32(lo), uint32(hi), r})
+	}
 	poner := func(cod string, v uint32, r rune) {
 		c := make([]byte, len(cod))
 		for i := len(c) - 1; i >= 0; i-- {
@@ -22,7 +46,7 @@ func leerAUnicode(d *pdf.Doc, o any, cm *cmap) map[int]rune {
 			v >>= 8
 		}
 		if cid, _ := cm.siguiente(c); r != 0 {
-			t[cid] = r
+			mas(cid, cid, int(r))
 		}
 	}
 	const maxAUnicode = 1 << 17
@@ -62,6 +86,10 @@ func leerAUnicode(d *pdf.Doc, o any, cm *cmap) map[int]rune {
 						poner(cad[0], v, r)
 					}
 					k++
+				case r != 0 && cm.identico && len(cad[0]) == 2:
+					if lo <= hi {
+						mas(int(lo), int(hi), int(r))
+					}
 				case r != 0 && entero(cad[0], lo):
 					for v := lo; v >= lo && v <= hi && quedan > 0; v++ {
 						quedan--
@@ -99,7 +127,7 @@ func leerAUnicode(d *pdf.Doc, o any, cm *cmap) map[int]rune {
 			i++
 		}
 	}
-	return t
+	return sinSolapes(t, true)
 }
 
 // primeraRuna: el primer carácter de una cadena UTF-16BE (o de un solo byte).

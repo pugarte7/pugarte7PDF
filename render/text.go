@@ -72,7 +72,7 @@ type Tipo struct {
 	vert      map[int][3]float64
 	de14      bool                       // es una de las 14 estándar: se dibuja con su forma aunque /Widths diga otra cosa
 	susti     bool                       // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
-	aUnic     map[int]rune               // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
+	aUnic     aUnicode                   // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
 	simbolica bool                       // TrueType simbólica: los códigos van directos a la cmap
 	porNombre map[string]sfnt.GlyphIndex // ver glifoPorNombre
 	post      []byte                     // la tabla post, si se tiene
@@ -226,7 +226,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
 			switch m := d.Resolver(cid["CIDToGIDMap"]).(type) {
 			case *pdf.Stream:
-				b, _ := pdf.DecodificarAcotado(m, d)
+				b, _ := pdf.DecodificarHasta(m, d, 2*(maxCID+1))
 				f.cidGid = make([]uint16, len(b)/2)
 				for i := range f.cidGid {
 					f.cidGid[i] = uint16(b[2*i])<<8 | uint16(b[2*i+1])
@@ -801,7 +801,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			if code < len(f.cidGid) {
 				gid = sfnt.GlyphIndex(f.cidGid[code])
 			}
-		case f.tipo == 1 && f.mismoGid && f.aUnic[code] == 0:
+		case f.tipo == 1 && f.mismoGid && f.aUnic.runa(code) == 0:
 			gid = sfnt.GlyphIndex(code)
 		case f.tipo == 1:
 			var buf sfnt.Buffer
