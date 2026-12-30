@@ -145,3 +145,25 @@ func TestICCNestedAlternate(t *testing.T) {
 		t.Errorf("its own alternate: %v", p)
 	}
 }
+
+// A profile of one component may have a table and no curve, and then it need not be gray.
+func TestICCGrayTable(t *testing.T) {
+	node := func(c []float64) [3]float64 { return [3]float64{92.82 * c[0], -36.95 * c[0], -11.52 * c[0]} }
+	faded := func(c []float64) [3]float64 { return [3]float64{20 + 80*c[0], 0, 0} }
+	profile := stream("/N 1", iccProfile("GRAY", "Lab ", iccTag{"A2B0", iccTable(1, 2, node)}))
+	image := stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/ICCBased 7 0 R]", "\xff")
+	black := stream("/N 1", iccProfile("GRAY", "Lab ", iccTag{"A2B1", iccTable(1, 2, faded)}))
+	if p := puntoDe(t, 50, 50, "/ColorSpace << /A [/ICCBased 7 0 R] >>", "/A cs 0 scn"+wholePage, black); p != [3]int{} {
+		t.Errorf("its black is that of the screen, as with the other tables: %v", p)
+	}
+	for content, want := range map[string][3]int{
+		"/A cs 1 scn" + wholePage:  {128, 255, 255},
+		"/A cs .5 scn" + wholePage: {66, 119, 119}, // half way in L*, a* and b*
+		"/A cs 0 scn" + wholePage:  {0, 0, 0},
+		"100 0 0 100 0 0 cm /M Do": {128, 255, 255},
+	} {
+		if p := puntoDe(t, 50, 50, "/ColorSpace << /A [/ICCBased 7 0 R] >> /XObject << /M 8 0 R >>", content, profile, image); !pareceA(p, want) {
+			t.Errorf("%s: %v instead of %v", content, p, want)
+		}
+	}
+}

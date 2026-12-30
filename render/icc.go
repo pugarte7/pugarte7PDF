@@ -261,6 +261,15 @@ func leerICC(b []byte, n int) *esICC {
 	if !e.lab && datos != map[int]string{1: "GRAY", 3: "RGB ", 4: "CMYK"}[n] {
 		return nil
 	}
+	// La colorimétrica relativa, que es la de un PDF que no dice otra cosa; si no, la perceptual.
+	for _, nombre := range []string{"A2B1", "A2B0"} {
+		if t := etiqueta(nombre); t != nil {
+			if e.leerTabla(t, etiqueta("B2A0"), pcs == "Lab ") {
+				return e
+			}
+			*e = esICC{n: n, lab: e.lab}
+		}
+	}
 	if n == 1 {
 		if e.curvas[0], _ = leerCurvaICC(etiqueta("kTRC")); e.curvas[0] == nil {
 			return nil
@@ -272,15 +281,6 @@ func leerICC(b []byte, n int) *esICC {
 			}
 		}
 		return e
-	}
-	// La colorimétrica relativa, que es la de un PDF que no dice otra cosa; si no, la perceptual.
-	for _, nombre := range []string{"A2B1", "A2B0"} {
-		if t := etiqueta(nombre); t != nil {
-			if e.leerTabla(t, etiqueta("B2A0"), pcs == "Lab ") {
-				return e
-			}
-			*e = esICC{n: n, lab: e.lab}
-		}
 	}
 	if n != 3 || pcs != "XYZ " || e.lab {
 		return nil
@@ -552,8 +552,8 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 		v = por3x3(d50ASRGB, v)
 		return codificarSRGB(gama, float32(v[0])), codificarSRGB(gama, float32(v[1])), codificarSRGB(gama, float32(v[2]))
 	}
-	if sinTabla || e.lab {
-		// Entre los nodos de una tabla de L*, a* y b* cabe todo el color: no se puede interpolar en sRGB.
+	if sinTabla || e.lab || e.n == 1 {
+		// Una tabla de L*, a* y b*, o de grises, puede tener dos nodos por lado: no se interpola en sRGB.
 		if !sinTabla {
 			e.tabla = make([]float32, 3*nodos)
 			for i := range e.tabla {
@@ -562,9 +562,19 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 		}
 		negro = 0
 		if !e.lab {
-			negro = recortar(aXYZ([3]float64{})[1], 0, 0.2)
+			e.exacta = func(v [3]float64) (y, _, _ float32) { return float32(aXYZ(v)[1]), 0, 0 }
+			y, _, _ := e.aplicar(nil, [4]float32{})
+			negro = recortar(float64(y), 0, 0.2)
 		}
 		e.exacta = func(v [3]float64) (r, g, b float32) { return color(aXYZ(v)) }
+		if e.n == 1 { // son pocos: se dejan hechos
+			grises := make([]float32, 0, 3*(pasosICC+1))
+			for i := range pasosICC + 1 {
+				r, g, b := e.aplicar(nil, [4]float32{float32(i) / pasosICC})
+				grises = append(grises, r, g, b)
+			}
+			e.curvas[0], e.tabla, e.lados[0], e.exacta = curvaRecta(), grises, pasosICC+1, nil
+		}
 		return true
 	}
 	xyz := make([]float64, 0, 3*nodos)
