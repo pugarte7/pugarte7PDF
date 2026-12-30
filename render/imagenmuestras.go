@@ -11,6 +11,7 @@ type muestrasImagen struct {
 	tabla      [][3]float32 // con un solo componente, el color de cada valor
 	claves     []uint32
 	pesos      *pesosMascara
+	mate       []float64 // el que se les quita a los colores, con pesos
 	w, h       int
 }
 
@@ -47,7 +48,7 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 		}
 		comp := aCeros(&b.comp, m.n)
 		var vistos []colorVisto
-		if m.tabla == nil && m.bpc == 8 && m.n <= 8 {
+		if m.tabla == nil && m.bpc == 8 && m.n <= 8 && (m.mate == nil || m.n < 8) {
 			if b.de != m {
 				aCeros(&b.vistos, coloresVistos)
 				b.de = m
@@ -73,9 +74,12 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 			acc, acc2 = acc2, acc
 			oy++
 		}
-		color := func(x int) [3]float32 {
+		color := func(x int, a byte) [3]float32 {
 			for c := range comp {
 				comp[c] = m.dmin[c] + float64(leerMuestra(fila, x*m.n+c, m.bpc))*(m.dmax[c]-m.dmin[c])/m.maxv
+				if m.mate != nil && a > 0 {
+					comp[c] = m.mate[c] + (comp[c]-m.mate[c])*255/float64(a)
+				}
 			}
 			r, g, b := m.esp.RGB(comp)
 			return [3]float32{r, g, b}
@@ -93,6 +97,10 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 			fy, fy2 := float64(p)/unCorte, float64(ps)/unCorte
 			for x := range m.w {
 				var t [3]float32
+				a := byte(255)
+				if opacidad != nil {
+					a = opacidad[x]
+				}
 				switch {
 				case m.tabla != nil:
 					t = m.tabla[leerMuestra(fila, x, m.bpc)]
@@ -101,20 +109,23 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 					for _, v := range fila[x*m.n : (x+1)*m.n] {
 						k = k<<8 | uint64(v)
 					}
+					if m.mate != nil {
+						k = k<<8 | uint64(a)
+					}
 					q := &vistos[k*0x9E3779B97F4A7C15>>54%coloresVistos]
 					if !q.lleno || q.clave != k {
-						*q = colorVisto{k, true, color(x)}
+						*q = colorVisto{k, true, color(x, a)}
 					}
 					t = q.c
 				default:
-					t = color(x)
+					t = color(x, a)
 				}
 				ca := float32(1)
 				if m.claves != nil && m.esClave(fila, x) {
 					ca = 0
 				}
-				if opacidad != nil {
-					q := float32(opacidad[x]) / 255
+				if a != 255 {
+					q := float32(a) / 255
 					t[0], t[1], t[2] = t[0]*q, t[1]*q, t[2]*q
 				}
 				v := [5]float64{float64(t[0] * ca), float64(t[1] * ca), float64(t[2] * ca), float64(ca), 1}

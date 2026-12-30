@@ -727,11 +727,35 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, recursos) })
 		}
 	}
+	// El color con que ya vienen mezclados los de la imagen (11.6.5.3): al promediarlos cuentan por su opacidad, y basta con
+	// quitarlo al final si pasarlos a RGB no los tuerce. Si los tuerce, se quita muestra a muestra, antes.
+	var mate []float64
+	if sm := d.Str(dic["SMask"]); sm != nil && mascara != nil {
+		if mate = d.Nums(sm.Dict["Matte"]); len(mate) != n {
+			mate = nil
+		}
+	}
+	sinTorcer := indexado || rapido
+	switch esp.(type) {
+	case esGray, esRGB:
+		sinTorcer = true
+	}
 	var pesos *pesosMascara
-	if !esMascara && claves == nil && s != nil && ven.entera() && w <= maxMuestrasPesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
+	if !esMascara && claves == nil && s != nil && ven.entera() && w <= maxMuestrasPesadas/h && (mate == nil && (ow < w || oh < h) || mate != nil && !sinTorcer) && (jp == nil || jp.alfa == nil) {
 		pesos = it.leerPesos(dic, recursos)
 	}
-	if n == 4 && bpc == 8 && claves == nil && w > 0 {
+	var mateRGB [3]float32
+	if mate != nil {
+		if icc != nil && rapido { // aún sin convertir
+			for k := range mateRGB {
+				mateRGB[k] = float32(mate[min(k, n-1)])
+			}
+		} else {
+			mateRGB[0], mateRGB[1], mateRGB[2] = esp.RGB(mate)
+		}
+	}
+	quitado := mate != nil && pesos != nil
+	if n == 4 && bpc == 8 && claves == nil && w > 0 && !quitado {
 		if conv := convertirTintas(esp, dmin, dmax); conv != nil {
 			f := porFilas
 			if f == nil && enMemoria == nil && s != nil && ven.entera() && h*bytesFila <= maxImagenEntera {
@@ -758,7 +782,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	// Colores precalculados para índices de 8 bits o menos.
 	var tablaIdx [][3]float32
-	if n == 1 && bpc <= 8 && !rapido && !esMascara {
+	if n == 1 && bpc <= 8 && !rapido && !esMascara && !quitado {
 		tablaIdx = make([][3]float32, int(maxv)+1)
 		for v := range tablaIdx {
 			r, g, b := esp.RGB([]float64{dmin[0] + float64(v)*(dmax[0]-dmin[0])/maxv})
@@ -860,6 +884,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		} else {
 			pedirPx()
 			m := &muestrasImagen{n: n, bpc: bpc, esp: esp, dmin: dmin, dmax: dmax, maxv: maxv, tabla: tablaIdx, claves: claves, pesos: pesos, w: w, h: h}
+			if quitado {
+				m.mate = mate
+			}
 			var q *filasImagen
 			if tablaIdx != nil && claves == nil && pesos == nil && !seguidas {
 				q = filasDePaleta(f, tablaIdx, w, bpc)
@@ -880,7 +907,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if foto != nil && img.bits == nil {
 		foto.soltar()
 	}
-	if icc != nil && rapido && img.bits == nil {
+	if icc != nil && rapido && img.bits == nil && mate == nil {
 		icc.convertir(img.px)
 	}
 	// Los datos truncados dejan partes transparentes.
@@ -894,12 +921,12 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			aplicarMascaraImagen(img, m, esStencil)
 			img.conMascara = true
 			poolPix.guardar(m.px) // nadie más la tiene
-			if sm := d.Str(dic["SMask"]); sm != nil {
-				if mate := d.Nums(sm.Dict["Matte"]); len(mate) == n {
-					r, g, b := esp.RGB(mate)
-					img.quitarMate([3]float32{r, g, b})
-				}
+			if mate != nil && !quitado {
+				img.quitarMate(mateRGB)
 			}
+		}
+		if icc != nil && rapido && mate != nil {
+			icc.convertir(img.px)
 		}
 	}
 	return img

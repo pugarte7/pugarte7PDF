@@ -26,8 +26,6 @@ func (it *Interprete) leerPesos(dic, recursos pdf.Dict) *pesosMascara {
 	s, explicita := d.Str(dic["SMask"]), false
 	if s == nil {
 		s, explicita = d.Str(dic["Mask"]), true
-	} else if s.Dict["Matte"] != nil {
-		return nil // los colores ya vienen multiplicados por su opacidad
 	}
 	if s == nil {
 		return nil

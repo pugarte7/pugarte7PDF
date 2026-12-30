@@ -52,3 +52,46 @@ func TestReducedImageMaskDecode(t *testing.T) {
 		}
 	}
 }
+
+// The mix with the matte colour is undone on the values of the image's own colour space, before their conversion (11.6.5.3).
+func TestMatteBeforeConversion(t *testing.T) {
+	for _, c := range []struct {
+		name, space   string
+		colour, matte []int
+	}{
+		{"CMYK", "/DeviceCMYK", []int{51, 102, 204, 26}, []int{0, 0, 0, 0}},
+		{"CMYK on cyan", "/DeviceCMYK", []int{51, 102, 204, 26}, []int{255, 0, 0, 51}},
+		{"Separation", "[/Separation /Spot /DeviceRGB 9 0 R]", []int{128}, []int{0}},
+		{"ICC", "[/ICCBased 10 0 R]", []int{51, 102, 204}, []int{0, 0, 0}},
+		{"CalRGB", "[/CalRGB << /WhitePoint [.95 1 1.09] /Gamma [3 3 3] >>]", []int{51, 102, 204}, []int{255, 255, 255}},
+		{"RGB", "/DeviceRGB", []int{51, 102, 204}, []int{255, 0, 0}},
+		{"Gray", "/DeviceGray", []int{51}, []int{255}},
+	} {
+		for _, side := range []int{40, 400} { // enlarged and reduced
+			var plain, mixed, opacity, matte strings.Builder
+			for x := range side {
+				a := 128 + 64*(x%2)
+				opacity.WriteByte(byte(a))
+				for k, v := range c.colour {
+					plain.WriteByte(byte(v))
+					mixed.WriteByte(byte((c.matte[k]*(255-a) + v*a + 127) / 255))
+				}
+			}
+			for _, m := range c.matte {
+				fmt.Fprintf(&matte, " %.3f", float64(m)/255)
+			}
+			dict := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace ", side, side)
+			_, at := drawOf(t, 200, "/XObject << /A 5 0 R /B 6 0 R >>",
+				[2]string{"", "q 500 0 0 1000 0 0 cm /A Do Q 500 0 0 1000 500 0 cm /B Do"},
+				[2]string{dict + c.space + " /SMask 7 0 R", strings.Repeat(mixed.String(), side)},
+				[2]string{dict + c.space + " /SMask 8 0 R", strings.Repeat(plain.String(), side)},
+				[2]string{dict + "/DeviceGray /Matte [" + matte.String() + "]", strings.Repeat(opacity.String(), side)},
+				[2]string{dict + "/DeviceGray", strings.Repeat(opacity.String(), side)},
+				[2]string{"<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [.8 0 0] /N 3 >>", ""},
+				[2]string{"/N 3", string(perfilRGB(3))})
+			if got, want := at(250, 500), at(750, 500); !pareceA(got, want) {
+				t.Errorf("%s of %d samples a side: %v, and without a matte %v", c.name, side, got, want)
+			}
+		}
+	}
+}
