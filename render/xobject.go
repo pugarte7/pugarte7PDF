@@ -190,15 +190,17 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		return
 	}
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
-	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || usaOpacidad(d, recursos) || !aislado && usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
+	usos := it.c.usos(d, recursos)
+	fondo := !aislado && usos&usoFusion != 0
+	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || usos&usoOpacidad != 0 || fondo) {
 		it.grupoEnExclusion(ctm, lim, recursos, contenido.todo(), caja, excluye, aislado)
 		return
 	}
-	if !aislado && extra == nil && !it.dest.ko && it.gs.Modo == FNormal && (excluye || usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
+	if !aislado && extra == nil && !it.dest.ko && it.gs.Modo == FNormal && (excluye || fondo) {
 		it.grupoSobreFondo(ctm, lim, recursos, contenido.todo(), caja, excluye)
 		return
 	}
-	if !aislado && extra == nil && !it.dest.ko && usaFusion(d, recursos, map[*pdf.Stream]bool{}) {
+	if extra == nil && !it.dest.ko && fondo {
 		it.grupoFundido(ctm, lim, recursos, contenido.todo(), caja, excluye)
 		return
 	}

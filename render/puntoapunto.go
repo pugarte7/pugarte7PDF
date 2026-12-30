@@ -73,7 +73,7 @@ func (f *copiasFundidas) contar(contenido []byte, recursos pdf.Dict) (n, niveles
 
 // gruposFundidos dice si en esos recursos, o en los de sus formularios, hay algún grupo con otros fundidos dentro, y así
 // hasta nivelesPuntos.
-func gruposFundidos(d *pdf.Doc, recursos pdf.Dict, mirados map[*pdf.Stream]bool) bool {
+func (c *Caches) gruposFundidos(d *pdf.Doc, recursos pdf.Dict, mirados map[*pdf.Stream]bool) bool {
 	for _, v := range d.Dic(recursos["XObject"]) {
 		s := d.Str(v)
 		if s == nil || mirados[s] || len(mirados) >= maxMirarNiveles || d.Nombre(s.Dict["Subtype"]) != "Form" {
@@ -82,7 +82,7 @@ func gruposFundidos(d *pdf.Doc, recursos pdf.Dict, mirados map[*pdf.Stream]bool)
 		mirados[s] = true
 		suyos := d.Dic(s.Dict["Resources"])
 		if d.Nombre(d.Dic(s.Dict["Group"])["S"]) == "Transparency" &&
-			nivelesFundidos(d, suyos, nivelesPuntos, map[*pdf.Stream]int{}) >= nivelesPuntos || gruposFundidos(d, suyos, mirados) {
+			c.nivelesFundidos(d, suyos, nivelesPuntos, map[*pdf.Stream]int{}) >= nivelesPuntos || c.gruposFundidos(d, suyos, mirados) {
 			return true
 		}
 	}
@@ -91,10 +91,7 @@ func gruposFundidos(d *pdf.Doc, recursos pdf.Dict, mirados map[*pdf.Stream]bool)
 
 // puntosPorPixel da cuántos puntos de lado lleva cada píxel de la página; 1 si se dibuja como siempre.
 func puntosPorPixel(d *pdf.Doc, recursos pdf.Dict, contenido func() []byte, pixeles int, c *Caches) int {
-	if ladoPuntosFijo == 1 || !gruposFundidos(d, recursos, map[*pdf.Stream]bool{}) {
-		return 1
-	}
-	if !usaModo(d, recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool { return nombresFusion[string(n)] != FNormal }) {
+	if ladoPuntosFijo == 1 || !c.gruposFundidos(d, recursos, map[*pdf.Stream]bool{}) {
 		return 1
 	}
 	f := copiasFundidas{c, d, map[*pdf.Stream][2]int{}}
@@ -124,7 +121,7 @@ func dibujarPorPuntos(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	m = m.Mul(Matriz{float64(k), 0, 0, float64(k), 0, 0})
 	borde[0], borde[1] = borde[0]*float64(k), borde[1]*float64(k)
 	pagina := IRect{0, 0, wpx * k, hpx * k}
-	aislada := paginaAislada(d, recursos)
+	aislada := c.paginaAislada(d, recursos)
 	out := c.tomarSalida(3 * wpx * hpx)
 	nx, ny := (wpx+azulejo-1)/azulejo, (hpx+azulejo-1)/azulejo
 	dibujar := func(i int, buf []float32) {

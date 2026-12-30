@@ -35,6 +35,11 @@ type Caches struct {
 
 	estadoCapas *estadoCapas
 
+	// De la página que se está dibujando.
+	muUsos  sync.RWMutex
+	usosDe  map[claveUso]*nodoUso // ver usos
+	modosDe sync.Map              // ver modoFusion
+
 	pag    uint32    // páginas empezadas (ver nuevaPagina)
 	inicio time.Time // de la última (ver gastar)
 	vez    uint32    // usos de las entradas (ver marcar)
@@ -195,6 +200,8 @@ func (c *Caches) nuevaPagina() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.inicio = time.Now()
+	c.usosDe = nil
+	c.modosDe.Clear()
 	peso := map[uint32]int{}
 	total := 0
 	c.cadaEntrada(func(v guardable, _ func()) {

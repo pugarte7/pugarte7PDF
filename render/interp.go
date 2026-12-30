@@ -1658,24 +1658,7 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 				gs.AlfaR = float32(recortar(f, 0, 1))
 			}
 		case "BM":
-			var n pdf.Name
-			switch b := d.Resolver(v).(type) {
-			case pdf.Name:
-				n = b
-			case pdf.Array:
-				// El primero que se conozca.
-				for _, x := range b {
-					n = d.Nombre(x)
-					if _, ok := nombresFusion[string(n)]; ok {
-						break
-					}
-				}
-			}
-			if m, ok := nombresFusion[string(n)]; ok {
-				gs.Modo = m
-			} else {
-				gs.Modo = FNormal
-			}
+			gs.Modo = it.c.modoFusion(d, v)
 		case "SMask":
 			if d.Nombre(v) == "None" {
 				gs.Mascara = nil

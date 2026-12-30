@@ -1,6 +1,10 @@
 package render
 
-import "gopdf/pdf"
+import (
+	"reflect"
+
+	"gopdf/pdf"
+)
 
 // Grupos de transparencia no aislados y de exclusión (knockout), ISO 32000-1 11.4.
 
@@ -172,20 +176,143 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 	})
 }
 
-// usaFusion dice si un contenido con esos recursos puede pintar en un modo de fusión que no sea Normal (mira
-// también los formularios y patrones que usa).
-func usaFusion(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool {
-	return usaModo(d, recursos, vistos, func(n pdf.Name) bool { return n != "Normal" && n != "Compatible" })
+// uso: lo que puede hacer un contenido por los recursos que tiene, él o los formularios, patrones y glifos que use.
+type uso uint8
+
+const (
+	usoFusion    uso = 1 << iota // pintar en un modo de fusión que no es Normal
+	usoVeElFondo                 // pintar en uno que no es Normal ni Multiply (ver paginaAislada)
+	usoOpacidad                  // pintar algo que no es opaco, además de por su cobertura
+)
+
+// claveUso: un diccionario de recursos o, con lista, uno de los que lleva dentro (/XObject, /Pattern o /Font).
+type claveUso struct {
+	dic   uintptr
+	lista bool
+}
+
+type nodoUso struct {
+	dic         pdf.Dict // para que su dirección no pase a ser la de otro
+	usos        uso
+	orden, bajo int
+	abierto     bool
+}
+
+// usos dice lo que puede hacer un contenido con esos recursos. Los formularios se nombran unos a otros de cualquier manera, también en
+// círculo: se recorren una vez por página, y los de un mismo círculo (Tarjan) hacen todos lo mismo.
+func (c *Caches) usos(d *pdf.Doc, recursos pdf.Dict) uso {
+	k := claveUso{reflect.ValueOf(recursos).Pointer(), false}
+	c.muUsos.RLock()
+	n := c.usosDe[k]
+	c.muUsos.RUnlock()
+	if n == nil {
+		c.muUsos.Lock()
+		defer c.muUsos.Unlock()
+		if c.usosDe == nil {
+			c.usosDe = map[claveUso]*nodoUso{}
+		}
+		n = (&miradaUsos{c: c, d: d, hechos: c.usosDe}).mirar(recursos, false)
+	}
+	return n.usos
+}
+
+type miradaUsos struct {
+	c      *Caches
+	d      *pdf.Doc
+	hechos map[claveUso]*nodoUso
+	pila   []*nodoUso
+	n      int
+}
+
+func (m *miradaUsos) mirar(dic pdf.Dict, lista bool) *nodoUso {
+	d, k := m.d, claveUso{reflect.ValueOf(dic).Pointer(), lista}
+	if n := m.hechos[k]; n != nil {
+		return n
+	}
+	m.n++
+	n := &nodoUso{dic: dic, orden: m.n, bajo: m.n, abierto: true}
+	m.hechos[k] = n
+	m.pila = append(m.pila, n)
+	seguir := func(o any, lista bool) {
+		if h := d.Dic(o); h != nil {
+			x := m.mirar(h, lista)
+			n.usos |= x.usos
+			if x.abierto {
+				n.bajo = min(n.bajo, x.bajo)
+			}
+		}
+	}
+	if lista {
+		for _, v := range dic {
+			o := d.Dic(v)
+			if e, _ := d.Num(o["SMaskInData"]); e > 0 || d.Dic(o["SMask"]) != nil {
+				n.usos |= usoOpacidad // una imagen
+			}
+			seguir(o["Resources"], false)
+		}
+	} else {
+		for _, v := range d.Dic(dic["ExtGState"]) {
+			n.usos |= m.c.usoEstado(d, d.Dic(v))
+		}
+		seguir(dic["XObject"], true)
+		seguir(dic["Pattern"], true)
+		seguir(dic["Font"], true)
+	}
+	for n.bajo == n.orden && n.abierto {
+		x := m.pila[len(m.pila)-1]
+		m.pila = m.pila[:len(m.pila)-1]
+		x.usos, x.abierto = n.usos, false
+	}
+	return n
+}
+
+// usoEstado dice lo que se puede hacer con un /ExtGState.
+func (c *Caches) usoEstado(d *pdf.Doc, e pdf.Dict) (u uso) {
+	if m := c.modoFusion(d, e["BM"]); m != FNormal {
+		if u = usoFusion; m != FMultiply {
+			u |= usoVeElFondo
+		}
+	}
+	for _, k := range []pdf.Name{"ca", "CA"} {
+		if v, ok := d.Num(e[k]); ok && v < 1 {
+			u |= usoOpacidad
+		}
+	}
+	if d.Dic(e["SMask"]) != nil {
+		u |= usoOpacidad
+	}
+	return u
+}
+
+// modoFusion da el modo de un /BM: un nombre o una lista, de la que vale el primero que se conoce (tabla 58). Las listas se leen una
+// vez: pueden ser larguísimas y elegirse a cada paso.
+func (c *Caches) modoFusion(d *pdf.Doc, bm any) Fusion {
+	bm = d.Resolver(bm)
+	a, _ := bm.(pdf.Array)
+	if len(a) == 0 {
+		n, _ := bm.(pdf.Name)
+		return nombresFusion[string(n)]
+	}
+	if m, ok := c.modosDe.Load(&a[0]); ok {
+		return m.(Fusion)
+	}
+	modo := FNormal
+	for _, x := range a {
+		if m, ok := nombresFusion[string(d.Nombre(x))]; ok {
+			modo = m
+			break
+		}
+	}
+	c.modosDe.Store(&a[0], modo)
+	return modo
 }
 
 // paginaAislada dice si hay que dibujar la página como lo que es, un grupo aislado que al final se pone sobre el papel
 // (11.4.7): donde aún no hay nada, un objeto deja su color tal cual, sea cual sea su modo de fusión. Con Normal y con
 // Multiply sale lo mismo pintando directamente sobre blanco, que es más rápido. Da
 // igual que la página lo diga o no con /Group: lo es siempre (§11.4.7).
-func paginaAislada(d *pdf.Doc, recursos pdf.Dict) bool {
-	return usaModo(d, recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool {
-		return n != "Normal" && n != "Compatible" && n != "Multiply" && nombresFusion[string(n)] != FNormal
-	})
+func (c *Caches) paginaAislada(d *pdf.Doc, recursos pdf.Dict) bool {
+	return c.usos(d, recursos)&usoVeElFondo != 0
 }
 
 // ponerPapel deja el lienzo de una página aislada ya sobre el blanco: las anotaciones se dibujan encima de eso.
@@ -199,38 +326,4 @@ func (c *Lienzo) ponerPapel() {
 			}
 		}
 	})
-}
-
-// usaModo busca un modo de fusión que cumpla vale en los recursos y en los de sus formularios y patrones.
-func usaModo(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale func(pdf.Name) bool) bool {
-	return usaEstado(d, recursos, vistos, func(e pdf.Dict) bool {
-		bm := d.Resolver(e["BM"])
-		if a, ok := bm.(pdf.Array); ok && len(a) > 0 {
-			bm = d.Resolver(a[0])
-		}
-		n, ok := bm.(pdf.Name)
-		return ok && vale(n)
-	})
-}
-
-// usaEstado busca un /ExtGState que cumpla vale en los recursos y en los de sus formularios y patrones.
-func usaEstado(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale func(pdf.Dict) bool) bool {
-	for _, v := range d.Dic(recursos["ExtGState"]) {
-		if e := d.Dic(v); e != nil && vale(e) {
-			return true
-		}
-	}
-	for _, k := range []pdf.Name{"XObject", "Pattern"} {
-		for _, v := range d.Dic(recursos[k]) {
-			s := d.Str(v)
-			if s == nil || vistos[s] {
-				continue
-			}
-			vistos[s] = true
-			if r := d.Dic(s.Dict["Resources"]); r != nil && len(vistos) < 1000 && usaEstado(d, r, vistos, vale) {
-				return true
-			}
-		}
-	}
-	return false
 }

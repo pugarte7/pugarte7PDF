@@ -20,17 +20,13 @@ var sinDoble = os.Getenv("GOPDF_SINDOBLE") != ""
 
 // nivelesFundidos cuenta cuántos formularios anidados, hasta tope, usan modos de fusión que no son Normal, empezando por
 // el de esos recursos.
-func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.Stream]int) int {
+func (c *Caches) nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.Stream]int) int {
 	if tope == 0 || recursos == nil {
 		return 0
 	}
 	funde := false
 	for _, v := range d.Dic(recursos["ExtGState"]) {
-		bm := d.Resolver(d.Dic(v)["BM"])
-		if a, ok := bm.(pdf.Array); ok && len(a) > 0 {
-			bm = d.Resolver(a[0])
-		}
-		if n, ok := bm.(pdf.Name); ok && n != "Normal" && n != "Compatible" && nombresFusion[string(n)] != FNormal {
+		if c.modoFusion(d, d.Dic(v)["BM"]) != FNormal {
 			funde = true
 			break
 		}
@@ -48,7 +44,7 @@ func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.St
 		if d.Nombre(d.Dic(s.Dict["Group"])["S"]) != "Transparency" {
 			continue
 		}
-		if dentro = max(dentro, nivelesFundidos(d, d.Dic(s.Dict["Resources"]), tope-1, vistos)); dentro == tope-1 {
+		if dentro = max(dentro, c.nivelesFundidos(d, d.Dic(s.Dict["Resources"]), tope-1, vistos)); dentro == tope-1 {
 			break
 		}
 	}
@@ -60,7 +56,7 @@ func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.St
 func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) bool {
 	lim = lim.Interseca(it.dest.R)
 	if sinDoble || it.alDoble || lim.Vacio() || 4*lim.W()*lim.H() > maxPixDoble ||
-		nivelesFundidos(it.doc, recursos, nivelesDoble, map[*pdf.Stream]int{}) < nivelesDoble {
+		it.c.nivelesFundidos(it.doc, recursos, nivelesDoble, map[*pdf.Stream]int{}) < nivelesDoble {
 		return false
 	}
 	m := ctm.Mul(Matriz{2, 0, 0, 2, 0, 0})

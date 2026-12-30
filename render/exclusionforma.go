@@ -84,15 +84,3 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 		f.Liberar()
 	})
 }
-
-// usaOpacidad dice si un contenido con esos recursos puede pintar algo que no sea opaco, además de por su cobertura.
-func usaOpacidad(d *pdf.Doc, recursos pdf.Dict) bool {
-	return usaEstado(d, recursos, map[*pdf.Stream]bool{}, func(e pdf.Dict) bool {
-		for _, k := range []pdf.Name{"ca", "CA"} {
-			if v, ok := d.Num(e[k]); ok && v < 1 {
-				return true
-			}
-		}
-		return d.Dic(e["SMask"]) != nil
-	})
-}
