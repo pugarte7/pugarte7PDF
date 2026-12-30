@@ -38,8 +38,10 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, mate ...floa
 	if err != nil {
 		return nil
 	}
+	_, indexado := esp.(*esIndexado)
 	reducir := 0
-	for reducir < im.Niveles() && g.deja(im.W, im.H, reducir+1) {
+	// La media de unos índices es otro color: esos se reducen ya convertidos.
+	for !indexado && im.Paleta == nil && reducir < im.Niveles() && g.deja(im.W, im.H, reducir+1) {
 		reducir++
 	}
 	for reducir < im.Niveles() && !im.Cabe(reducir) {
@@ -56,7 +58,6 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, mate ...floa
 	if g.nx == 0 {
 		o.g.rx, o.g.ry = max(1, g.rx>>uint(reducir)), max(1, g.ry>>uint(reducir))
 	}
-	_, indexado := esp.(*esIndexado)
 	canales := canalesJPX(im, planos, indexado)
 
 	// Qué canal es cada color y cuál la opacidad.
