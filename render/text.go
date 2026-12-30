@@ -1300,7 +1300,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		return
 	}
 	caja := tr.Caja(m)
-	if modo == 1 || modo == 2 { // el trazo sale de la letra: medio grosor, y más en las esquinas a inglete
+	if modo&3 == 1 || modo&3 == 2 { // el trazo sale de la letra: medio grosor, y más en las esquinas a inglete
 		e := it.gs.Estilo.Ancho/2*it.gs.CTM.EscalaMax()*max(1, it.gs.Estilo.Inglete) + 1
 		caja = Rect{caja.X0 - e, caja.Y0 - e, caja.X1 + e, caja.Y1 + e}
 	}
