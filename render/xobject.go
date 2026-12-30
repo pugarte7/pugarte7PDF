@@ -361,7 +361,13 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 		base = base.Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})
 		lim = IRect{lim.X0 & -f, lim.Y0 & -f, (lim.X1 + f - 1) & -f, (lim.Y1 + f - 1) & -f}
 	}
-	l := NuevoLienzo(IRect{lim.X0 / f, lim.Y0 / f, lim.X1 / f, lim.Y1 / f})
+	l := &Lienzo{R: IRect{lim.X0 / f, lim.Y0 / f, lim.X1 / f, lim.Y1 / f}}
+	aislado, _ := d.Resolver(d.Dic(g.Dict["Group"])["I"]).(bool)
+	sobreFondo := lum && !aislado // lo de dentro se funde con el fondo, que es opaco (11.5.3)
+	l.P = tomarPix(4*l.R.W()*l.R.H(), !sobreFondo)
+	if sobreFondo {
+		l.Llenar(bc[0], bc[1], bc[2])
+	}
 	// Se dibuja el grupo con un estado limpio, sin la máscara que se está definiendo.
 	gs := estadoInicial(base, nil)
 	h := it.subinterprete(l, gs, it.recursos)
@@ -372,7 +378,7 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 		h.baseFija, h.puntos = &patrones, 0
 	}
 	h.gs.Estilo.fino = float64(it.puntos / f)
-	h.lienzoVacio, h.soloForma, h.soloAlfa = true, false, false
+	h.lienzoVacio, h.soloForma, h.soloAlfa = !sobreFondo, false, false
 	h.formulario(g)
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
 	grande := lim
