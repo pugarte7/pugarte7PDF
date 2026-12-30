@@ -24,7 +24,7 @@ func (it *Interprete) xobjeto(nombre pdf.Name) {
 	}
 	switch d.Nombre(s.Dict["Subtype"]) {
 	case "Form":
-		it.formulario(s, nil)
+		it.formulario(s)
 	case "Image":
 		it.imagen(s)
 	case "PS":
@@ -116,8 +116,8 @@ func (it *Interprete) gastar(n int64) bool {
 
 func (it *Interprete) salir() { it.activos = it.activos.padre }
 
-// formulario dibuja un Form XObject. extra, si no es nil, se ejecuta antes del contenido (para las máscaras).
-func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
+// formulario dibuja un Form XObject.
+func (it *Interprete) formulario(s *pdf.Stream) {
 	if !it.entrar(s) {
 		return
 	}
@@ -145,44 +145,27 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		recursos = it.recursos
 	}
 	grupo := d.Dic(s.Dict["Group"])
-	esGrupo := grupo != nil && d.Nombre(grupo["S"]) == "Transparency"
 	contenido := it.c.contenidoVivo(d, s)
-
-	// Un grupo que se compone en modo normal, opaco y sin máscara sobre un lienzo aún vacío da lo mismo
-	// que dibujarlo directamente (en un grupo no aislado el fondo también es transparente). Sin /K: en
-	// un grupo de exclusión cada objeto borra los anteriores.
 	vacio := it.lienzoVacio
 	it.lienzoVacio = false
-	// Tampoco hace falta en uno no aislado sin exclusión: sus elementos se componen con lo que hay debajo, igual
-	// que si no hubiera grupo (11.4.4).
-	excluye, aislado := false, true
-	gs := it.gs
-	gs.CTM = ctm
-	gs.Estilo.Guiones = append([]float64(nil), gs.Estilo.Guiones...)
-	if it.soloForma {
-		esGrupo = false
-	}
-	if esGrupo {
-		excluye, _ = d.Resolver(grupo["K"]).(bool)
-		aislado, _ = d.Resolver(grupo["I"]).(bool)
-		if (vacio || !aislado) && !excluye && !it.dest.ko && extra == nil && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil {
-			esGrupo = false
-			gs = it.estadoGrupo(ctm, it.gs.Rec)
-		}
-	}
-	if !esGrupo {
-		h := it.subinterprete(it.dest, gs, recursos)
-		h.tomarMemoria()
-		defer h.devolverMemoria()
-		h.baseFija, h.soloForma, h.soloAlfa = &ctm, it.soloForma, it.soloAlfa
-		h.recortarCaja(caja)
-		if extra != nil {
-			extra(h)
-		}
-		h.ejecutarContenido(contenido)
+	if it.soloForma || d.Nombre(grupo["S"]) != "Transparency" {
+		gs := it.gs
+		gs.CTM = ctm
+		it.enSuSitio(gs, recursos, contenido, caja)
 		return
 	}
-	// Grupo de transparencia: se dibuja aparte y se compone con el alfa, el modo y la máscara actuales.
+	excluye, _ := d.Resolver(grupo["K"]).(bool)
+	aislado, _ := d.Resolver(grupo["I"]).(bool)
+	usos := it.c.usos(d, recursos)
+	conCopia := aislado && !excluye && it.conCopia(usos)
+	// Un grupo que se compone en modo normal, opaco y sin máscara da lo mismo que dibujar en su sitio lo que lleva, si eso
+	// no se funde con lo de debajo de otra manera por estar aparte: porque no usa otros modos, porque el grupo no es aislado y le toca
+	// fundirse con ello (11.4.4) o porque debajo no hay nada. Con /K, no: cada objeto borra los anteriores.
+	if !conCopia && !excluye && !it.dest.ko && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && (vacio || !aislado || usos&usoFusion == 0) {
+		it.enSuSitio(it.estadoGrupo(ctm, it.gs.Rec), recursos, contenido, caja)
+		return
+	}
+	// Los demás se dibujan aparte y se componen con el alfa, el modo y la máscara actuales.
 	if it.gs.AlfaR <= 0 && !it.dest.ko {
 		return
 	}
@@ -190,52 +173,38 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		return
 	}
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
-	usos := it.c.usos(d, recursos)
 	fondo := !aislado && usos&usoFusion != 0
-	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || usos&usoOpacidad != 0 || fondo) {
+	switch {
+	case it.dest.ko && (it.gs.AlfaR <= 0 || usos&usoOpacidad != 0 || fondo):
 		it.grupoEnExclusion(ctm, lim, recursos, contenido.todo(), caja, excluye, aislado)
 		return
-	}
-	if !aislado && extra == nil && !it.dest.ko && it.gs.Modo == FNormal && (excluye || fondo) {
+	case !it.dest.ko && !aislado && it.gs.Modo == FNormal && (excluye || fondo):
 		it.grupoSobreFondo(ctm, lim, recursos, contenido.todo(), caja, excluye)
 		return
-	}
-	if extra == nil && !it.dest.ko && fondo {
+	case !it.dest.ko && fondo:
 		it.grupoFundido(ctm, lim, recursos, contenido.todo(), caja, excluye)
 		return
-	}
-	repetible := !excluye && !it.soloAlfa
-	if it.puntos > 0 {
-		if extra == nil && repetible && it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
+	case conCopia && it.puntos > 0:
+		if it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
 			return
 		}
-		repetible = false // las otras copias promedian
-	}
-	if extra == nil && repetible && it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
-		return
-	}
-	if repetible {
-		if g := it.grupoCacheado(s, ctm, lim, recursos, contenido, caja); g != nil {
-			it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), lim)
+	case conCopia:
+		if it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
 			return
 		}
 	}
-	if extra == nil && repetible && aislado && !it.dest.ko && it.grupoDoble(ctm, lim, recursos, contenido, caja) {
+	if aislado && !excluye && !it.soloAlfa && it.puntos == 0 && !it.dest.ko && it.grupoDoble(ctm, lim, recursos, contenido, caja) {
 		return
 	}
 	g := NuevoLienzo(lim)
 	g.ko = excluye
 	g.serie = it.puntos > 0 && it.dest.serie // cada hilo tiene ya su azulejo
-	gs = it.estadoGrupo(ctm, it.gs.Rec)
-	h := it.subinterprete(g, gs, recursos)
+	h := it.subinterprete(g, it.estadoGrupo(ctm, it.gs.Rec), recursos)
 	h.tomarMemoria()
 	defer h.devolverMemoria()
 	h.borde, h.soloAlfa = it.borde, it.soloAlfa
 	h.baseFija = &ctm
 	h.recortarCaja(caja)
-	if extra != nil {
-		extra(h)
-	}
 	h.ejecutarContenido(contenido)
 	if it.puntos > 0 && it.dest.grab == nil && !it.dest.ko && !g.ko && !g.R.Vacio() {
 		g.vaciarCola()
@@ -244,6 +213,16 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.gs.Mascara.entera(), lim)
 	}
 	g.Liberar()
+}
+
+// enSuSitio ejecuta el contenido de un formulario sobre el mismo lienzo, con ese estado.
+func (it *Interprete) enSuSitio(gs Estado, recursos pdf.Dict, contenido *contenidoDec, caja []float64) {
+	h := it.subinterprete(it.dest, gs, recursos)
+	h.tomarMemoria()
+	defer h.devolverMemoria()
+	h.baseFija, h.soloForma, h.soloAlfa = &gs.CTM, it.soloForma, it.soloAlfa
+	h.recortarCaja(caja)
+	h.ejecutarContenido(contenido)
 }
 
 // factorCanonico: las copias canónicas de los grupos remuestreados se dibujan a entre 2√2 y 4 veces la escala real.
@@ -255,6 +234,20 @@ const maxRemuestreado = 300
 
 // maxCanonica: píxeles de una copia canónica, como mucho.
 const maxCanonica = 1 << 22
+
+// maxEnSitio: grupos aislados que puede dibujar una página, contando los que se repiten, sin que ninguno se saque de una copia.
+var maxEnSitio = 1 << 16
+
+// conCopia dice si un grupo aislado con esos usos se saca de una copia que comparten todos los que lo dibujan, a la escala, el giro
+// y el sitio que sean. La copia lo emborrona, así que solo si lleva dentro otros y entre todos se repiten tanto que dibujar cada uno
+// no se acabaría (fractales); y no si puede llevar un patrón de quien lo llama, que está fijo en la página. Punto a punto, siempre:
+// allí se lee sin promediar.
+func (it *Interprete) conCopia(usos uso) bool {
+	if it.soloAlfa || sinCacheGrupos || it.gs.Relleno.Patron != nil || it.gs.Trazo.Patron != nil {
+		return false
+	}
+	return it.puntos > 0 || usos&usoGrupos != 0 && it.vecesRaiz().grupos > maxEnSitio
+}
 
 // mascHecha: la máscara cov de sm, hecha con esa CTM para los píxeles lim.
 type mascHecha struct {
@@ -358,7 +351,7 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	}
 	h.gs.Estilo.fino = float64(it.puntos / f)
 	h.lienzoVacio = true
-	h.formulario(g, nil)
+	h.formulario(g)
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
 	grande := lim
 	lim = l.R
@@ -401,22 +394,12 @@ func lum3(c [3]float32) float32 { return 0.3*c[0] + 0.59*c[1] + 0.11*c[2] }
 
 // ---------------------------------------------------------------- caché de grupos
 
-// Un grupo aislado que se dibuja muchas veces con la misma parte lineal de la CTM (fractales, patrones
-// repetidos) se dibuja una vez y se reutiliza, desplazado un número entero de píxeles.
-type grupoClave struct {
-	s          *pdf.Stream
-	a, b, c, d int64
-	fx, fy     int8
-	heredado   string
-	exacta     Matriz // ver claveExacta
-}
-
 // grupoRemClave: grupo dibujado una vez por escala (potencias de raíz de 2) y estado heredado.
 type grupoRemClave struct {
 	s        *pdf.Stream
 	escala   int
-	heredado string
-	exacta   Matriz // ver claveExacta
+	puntos   int // si no es cero, es para leerla punto a punto
+	heredado heredado
 }
 
 // estadoGrupo es el estado con el que empieza un grupo de transparencia: hereda el del Do, salvo el alfa,
@@ -428,25 +411,52 @@ func (it *Interprete) estadoGrupo(ctm Matriz, rec *Recorte) Estado {
 	g.AlfaR, g.AlfaT = 1, 1
 	g.Modo = FNormal
 	g.Mascara = nil
-	g.Estilo.Guiones = append([]float64(nil), g.Estilo.Guiones...)
 	return g
 }
 
-// huellaHeredada resume la parte del estado que un grupo hereda y puede usar sin fijarla.
-func (it *Interprete) huellaHeredada() string {
-	g := &it.gs
-	return fmt.Sprintf("%T%v%v%p|%T%v%v%p|%v|%p%v", g.Relleno.Esp, g.Relleno.C, [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, g.Relleno.Patron,
-		g.Trazo.Esp, g.Trazo.C, [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam)
+// heredado: todo lo que un grupo puede usar de quien lo llama sin fijarlo él. Con patrones no hay copias.
+type heredado struct {
+	espR, espT any
+	r, t       [3]float32
+	estilo     [4]float64
+	cap, join  int
+	guiones    [4]float64
+	nGuiones   int
+	masGuiones uint64 // la huella de los que no caben
+	texto      EstadoTexto
+	recursos   uintptr
+	fijo       bool // ver colorFijo
+	glifo      bool // ver enGlifo
+}
+
+func (it *Interprete) heredado(s *pdf.Stream) heredado {
+	g, e := &it.gs, &it.gs.Estilo
+	h := heredado{espR: claveEspacio(g.Relleno.Esp), espT: claveEspacio(g.Trazo.Esp), r: [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b},
+		t: [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, estilo: [4]float64{e.Ancho, e.fino, e.Inglete, e.Fase}, cap: e.Cap, join: e.Join,
+		nGuiones: len(e.Guiones), texto: g.Texto, fijo: it.colorFijo, glifo: it.enGlifo}
+	for _, v := range e.Guiones[copy(h.guiones[:], e.Guiones):] {
+		h.masGuiones = (h.masGuiones ^ math.Float64bits(v)) * 0x9E3779B97F4A7C15
+		h.masGuiones ^= h.masGuiones >> 32
+	}
+	if it.doc.Dic(s.Dict["Resources"]) == nil {
+		h.recursos = reflect.ValueOf(it.recursos).Pointer()
+	}
+	return h
+}
+
+// claveEspacio da algo que identifica un espacio de color y se puede comparar.
+func claveEspacio(e EspacioColor) any {
+	if reflect.ValueOf(e).Comparable() {
+		return e
+	}
+	return fmt.Sprintf("%T%v", e, e)
 }
 
 // grupoRemuestreado dibuja un grupo aislado pequeño a partir de una copia hecha una sola vez a una escala
 // canónica (sin giro), remuestreada con la transformación real. Así un grupo que se repite con mil giros y
-// posiciones distintas (fractales) se dibuja una vez por escala.
+// posiciones distintas (fractales) se dibuja una vez por escala. La copia no depende de cuál la pide primero.
 func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) bool {
-	d := it.doc
-	grupo := d.Dic(s.Dict["Group"])
-	aislado, _ := d.Resolver(grupo["I"]).(bool)
-	if !aislado || len(caja) < 4 || sinCacheGrupos {
+	if len(caja) < 4 {
 		return false
 	}
 	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
@@ -485,14 +495,14 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		return false
 	}
 	W, H = max(W, 1), max(H, 1)
-	k := grupoRemClave{s, e, it.huellaHeredada(), it.claveExacta(Matriz{real})}
+	k := grupoRemClave{s: s, escala: e, heredado: it.heredado(s)}
 	can := Matriz{sb, 0, 0, -sb, -sb * r.X0, sb * r.Y1}
 	g := copiaBandas(it, it.c.gruposRem, k, func() *Lienzo {
 		g := NuevoLienzo(IRect{0, 0, W, H})
 		gs := it.estadoGrupo(can, nil)
 		h := it.subinterprete(g, gs, recursos)
 		h.baseFija = &can
-		h.sobre = sb / real
+		h.sobre, h.gs.Estilo.fino = factorCanonico, factorCanonico // como si fuera la mayor de las que la usan
 		h.enCopia = true
 		h.recortarCaja(caja)
 		h.ejecutarContenido(contenido)
@@ -653,44 +663,6 @@ func muestraBilineal(src *Lienzo, u, v float64, peso float32, acc *[4]float32) {
 }
 
 func cuantizar(v float64) int64 { return int64(math.Round(v * 1e6)) }
-
-// grupoCacheado dibuja una vez un grupo aislado pequeño por cada transformación lineal y desplazamiento
-// fraccionario (a cuartos de píxel); el recorte y la máscara se aplican al componer.
-func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) *Lienzo {
-	d := it.doc
-	grupo := d.Dic(s.Dict["Group"])
-	aislado, _ := d.Resolver(grupo["I"]).(bool)
-	if !aislado || len(caja) < 4 || sinCacheGrupos {
-		return nil
-	}
-	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
-	dev := r.Transformar(ctm)
-	if dev.X1-dev.X0 > 400 || dev.Y1-dev.Y0 > 400 {
-		return nil
-	}
-	// Desplazamiento fraccionario cuantizado a cuartos de píxel.
-	ox, oy := math.Floor(ctm[4]), math.Floor(ctm[5])
-	fx, fy := int8(math.Floor((ctm[4]-ox)*4)), int8(math.Floor((ctm[5]-oy)*4))
-	k := grupoClave{s, cuantizar(ctm[0]), cuantizar(ctm[1]), cuantizar(ctm[2]), cuantizar(ctm[3]), fx, fy, it.huellaHeredada(), it.claveExacta(Matriz{ctm[0], ctm[1], ctm[2], ctm[3], ctm[4] - ox, ctm[5] - oy})}
-	g := copiaBandas(it, it.c.grupos, k, func() *Lienzo {
-		// Se dibuja en un origen canónico: la traslación entera se quita.
-		base := ctm
-		base[4] = ctm[4] - ox
-		base[5] = ctm[5] - oy
-		bdev := r.Transformar(base).Pixeles()
-		g := NuevoLienzo(bdev)
-		gs := it.estadoGrupo(base, nil)
-		h := it.subinterprete(g, gs, recursos)
-		h.baseFija = &base
-		h.enCopia = true
-		h.recortarCaja(caja)
-		h.ejecutarContenido(contenido)
-		return g
-	}, func(g *Lienzo) { it.c.marcar(&g.usada) })
-	// Vista desplazada (comparte los píxeles).
-	dx, dy := int(ox), int(oy)
-	return &Lienzo{R: IRect{g.R.X0 + dx, g.R.Y0 + dy, g.R.X1 + dx, g.R.Y1 + dy}, P: g.P}
-}
 
 // mascaraConRecorte junta el recorte actual (si no es un rectángulo) con la máscara suave, para
 // componer de una vez algo dibujado sin recortar.

@@ -1,9 +1,9 @@
 package render
 
 import (
+	"bytes"
 	"math"
 	"os"
-	"regexp"
 	"runtime"
 	"strconv"
 	"sync"
@@ -26,6 +26,7 @@ const (
 	maxPuntos     = 300 << 20 // los de una página, como mucho
 	azulejo       = 32        // píxeles de lado de cada trozo de página
 	copiasPuntos  = 256       // copias de grupos fundidos que tiene que haber
+	formasPuntos  = 64        // de estos formularios distintos como mucho
 	nivelesPuntos = 4         // y niveles de unos dentro de otros
 	maxCopiaPunto = 2048      // una copia de más puntos de lado se dibuja en su sitio
 	puntosMascara = 4         // de lado, los que comparten valor de una máscara
@@ -34,41 +35,117 @@ const (
 
 var ladoPuntosFijo, _ = strconv.Atoi(os.Getenv("GOPDF_PUNTOS")) // para comparar: 1, nunca
 
-var doXObjeto = regexp.MustCompile(`/([^\s/<>\[\](){}%]+)(?:\s|%[^\r\n]*)+Do\b`)
-
-// copiasFundidas cuenta las veces que se dibuja algún grupo aislado dentro de s, y cuántos niveles hay.
-type copiasFundidas struct {
-	c      *Caches
-	d      *pdf.Doc
-	hechas map[*pdf.Stream][2]int
+// veces: lo que se ejecuta al dibujar un contenido, contando lo que se repite.
+type veces struct {
+	formas  int // formularios
+	grupos  int // de ellos, los que son grupos aislados
+	niveles int // grupos aislados unos dentro de otros
 }
 
-func (f *copiasFundidas) contar(contenido []byte, recursos pdf.Dict) (n, niveles int) {
-	xs := f.d.Dic(recursos["XObject"])
-	if len(xs) == 0 || len(contenido) > 1<<16 {
-		return 0, 0
+// maxVeces: de más no se lleva la cuenta.
+const maxVeces = 1 << 40
+
+// repeticiones cuenta las veces que se dibuja cada formulario mirando solo los Do de los contenidos.
+type repeticiones struct {
+	c      *Caches
+	d      *pdf.Doc
+	hechas map[*pdf.Stream]veces
+	pagina *veces // las del contenido de la página, si ya se han contado
+}
+
+func (r *repeticiones) contar(contenido []byte, recursos pdf.Dict) (t veces) {
+	xs := r.d.Dic(recursos["XObject"])
+	if len(xs) == 0 {
+		return t
 	}
-	for _, m := range doXObjeto.FindAllSubmatch(contenido, 1024) {
-		s := f.d.Str(xs[pdf.Name(m[1])])
-		if s == nil || f.d.Nombre(s.Dict["Subtype"]) != "Form" || len(s.Raw) > maxContenidoBandas {
+	cadaDo(contenido, func(nombre []byte) {
+		s := r.d.Str(xs[pdf.Name(nombre)])
+		if s == nil || r.d.Nombre(s.Dict["Subtype"]) != "Form" {
+			return
+		}
+		v := r.de(s, recursos)
+		t.formas, t.grupos, t.niveles = min(t.formas+v.formas, maxVeces), min(t.grupos+v.grupos, maxVeces), max(t.niveles, v.niveles)
+	})
+	return t
+}
+
+// de cuenta s y lo que lleva dentro. recursos: los de quien lo llama, por si no tiene suyos.
+func (r *repeticiones) de(s *pdf.Stream, recursos pdf.Dict) veces {
+	v, ok := r.hechas[s]
+	if ok {
+		return v
+	}
+	r.hechas[s] = v // si se contiene a sí mismo, no cuenta
+	if suyos := r.d.Dic(s.Dict["Resources"]); suyos != nil {
+		recursos = suyos
+	}
+	if len(s.Raw) <= maxContenidoBandas {
+		v = r.contar(r.c.contenido(r.d, s), recursos)
+	}
+	v.formas++
+	if aislado, _ := r.d.Resolver(r.d.Dic(s.Dict["Group"])["I"]).(bool); aislado {
+		v.grupos, v.niveles = v.grupos+1, v.niveles+1
+	}
+	r.hechas[s] = v
+	return v
+}
+
+// cadaDo llama a f con el nombre de cada « /Nombre Do » de un contenido.
+func cadaDo(b []byte, f func(nombre []byte)) {
+	for i := 0; ; {
+		j := bytes.Index(b[i:], []byte("Do"))
+		if j < 0 {
+			return
+		}
+		j += i
+		if i = j + 2; i < len(b) && !pdf.EsBlanco(b[i]) && !pdf.EsDelim(b[i]) {
 			continue
 		}
-		r, ok := f.hechas[s]
-		if !ok {
-			if len(f.hechas) >= 64 {
-				return 0, 0
-			}
-			f.hechas[s] = [2]int{} // si se contiene a sí mismo, no cuenta
-			a, b := f.contar(f.c.contenido(f.d, s), f.d.Dic(s.Dict["Resources"]))
-			if ais, _ := f.d.Resolver(f.d.Dic(s.Dict["Group"])["I"]).(bool); ais {
-				a, b = a+1, b+1
-			}
-			r = [2]int{a, b}
-			f.hechas[s] = r
+		for j > 0 && pdf.EsBlanco(b[j-1]) {
+			j--
 		}
-		n, niveles = min(n+r[0], 1<<20), max(niveles, r[1])
+		if k := bytes.LastIndexByte(b[max(0, j-128):j], '/'); k >= 0 {
+			nombre := b[max(0, j-128)+k+1 : j]
+			if n := bytes.IndexFunc(nombre, func(r rune) bool { return r < 256 && pdf.EsBlanco(byte(r)) }); n >= 0 {
+				nombre = nombre[:n] // detrás había un comentario
+			}
+			f(nombre)
+		}
 	}
-	return n, niveles
+}
+
+// vecesRaiz da las del contenido de la página o, si son más, las del formulario más de fuera de los que se están ejecutando (que puede
+// venir de una anotación).
+func (it *Interprete) vecesRaiz() veces {
+	c := it.c
+	c.muVeces.Lock()
+	defer c.muVeces.Unlock()
+	r := c.repeticiones(it.doc)
+	if r.pagina == nil {
+		r.pagina = new(veces)
+		if p := c.pagina; p != nil && tamContenido(it.doc, p) <= maxContenidoBandas {
+			b, _ := it.doc.Contenido(p)
+			*r.pagina = r.contar(b, p.Recursos)
+		}
+	}
+	v := *r.pagina
+	if a := it.activos; a != nil {
+		for a.padre != nil {
+			a = a.padre
+		}
+		if o := r.de(a.s, nil); o.formas > v.formas {
+			v = o
+		}
+	}
+	return v
+}
+
+// repeticiones da las de esta página (con c.muVeces cogido).
+func (c *Caches) repeticiones(d *pdf.Doc) *repeticiones {
+	if c.veces == nil {
+		c.veces = &repeticiones{c: c, d: d, hechas: map[*pdf.Stream]veces{}}
+	}
+	return c.veces
 }
 
 // gruposFundidos dice si en esos recursos, o en los de sus formularios, hay algún grupo con otros fundidos dentro, y así
@@ -94,8 +171,10 @@ func puntosPorPixel(d *pdf.Doc, recursos pdf.Dict, contenido func() []byte, pixe
 	if ladoPuntosFijo == 1 || !c.gruposFundidos(d, recursos, map[*pdf.Stream]bool{}) {
 		return 1
 	}
-	f := copiasFundidas{c, d, map[*pdf.Stream][2]int{}}
-	if n, niveles := f.contar(contenido(), recursos); n < copiasPuntos || niveles < nivelesPuntos {
+	r := c.repeticiones(d)
+	v := r.contar(contenido(), recursos)
+	r.pagina = &v
+	if v.grupos < copiasPuntos || v.niveles < nivelesPuntos || len(r.hechas) > formasPuntos {
 		return 1
 	}
 	k := min(ladoPuntosMax, int(math.Sqrt(maxPuntos/float64(pixeles))))
@@ -200,8 +279,7 @@ func dibujarPorPuntos(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 
 // grupoPorPuntos dibuja un grupo aislado leyendo, en cada punto, una copia hecha una vez por escala. Falso si no puede.
 func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) bool {
-	aislado, _ := it.doc.Resolver(it.doc.Dic(s.Dict["Group"])["I"]).(bool)
-	if !aislado || len(caja) < 4 {
+	if len(caja) < 4 {
 		return false
 	}
 	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
@@ -216,7 +294,7 @@ func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recur
 	sb := math.Pow(2, float64(e)/2)
 	W, H := max(1, int(math.Ceil((r.X1-r.X0)*sb))), max(1, int(math.Ceil((r.Y1-r.Y0)*sb)))
 	can := Matriz{sb, 0, 0, -sb, -sb * r.X0, sb * r.Y1}
-	k := grupoRemClave{s, e, it.huellaHeredada(), Matriz{0, float64(it.puntos)}}
+	k := grupoRemClave{s: s, escala: e, puntos: it.puntos, heredado: it.heredado(s)}
 	g := unaVez(it.c, it.c.gruposRem, k, func() *Lienzo {
 		g := NuevoLienzo(IRect{0, 0, W, H})
 		h := it.subinterprete(g, it.estadoGrupo(can, nil), recursos)

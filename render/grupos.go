@@ -183,6 +183,7 @@ const (
 	usoFusion    uso = 1 << iota // pintar en un modo de fusión que no es Normal
 	usoVeElFondo                 // pintar en uno que no es Normal ni Multiply (ver paginaAislada)
 	usoOpacidad                  // pintar algo que no es opaco, además de por su cobertura
+	usoGrupos                    // dibujar grupos aislados
 )
 
 // claveUso: un diccionario de recursos o, con lista, uno de los que lleva dentro (/XObject, /Pattern o /Font).
@@ -247,6 +248,11 @@ func (m *miradaUsos) mirar(dic pdf.Dict, lista bool) *nodoUso {
 			o := d.Dic(v)
 			if e, _ := d.Num(o["SMaskInData"]); e > 0 || d.Dic(o["SMask"]) != nil {
 				n.usos |= usoOpacidad // una imagen
+			}
+			if g := d.Dic(o["Group"]); d.Nombre(g["S"]) == "Transparency" {
+				if aislado, _ := d.Resolver(g["I"]).(bool); aislado {
+					n.usos |= usoGrupos
+				}
 			}
 			seguir(o["Resources"], false)
 		}

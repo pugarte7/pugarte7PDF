@@ -75,17 +75,19 @@ func TestCachesDeUnaPagina(t *testing.T) {
 
 // Lo que se ha soltado se vuelve a dibujar igual, y la memoria no crece con el número de grupos.
 func TestGruposSoltados(t *testing.T) {
-	antes := maxBytesPagina
-	defer func() { maxBytesPagina = antes }()
+	antes, antesSitio := maxBytesPagina, maxEnSitio
+	defer func() { maxBytesPagina, maxEnSitio = antes, antesSitio }()
+	maxEnSitio = 0 // todos los que llevan otro dentro, de una copia
 	const n = 40
 	var cont, recursos strings.Builder
 	objs := [][2]string{{"", ""}}
 	recursos.WriteString("/XObject <<")
 	for i := range n {
 		fmt.Fprintf(&recursos, " /F%d %d 0 R", i, 5+i)
-		objs = append(objs, [2]string{"/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Group << /S /Transparency /I true >>",
-			fmt.Sprintf("%.2f .4 0 rg 1 1 7 %d re f", float64(i)/n, 1+i%7)})
+		objs = append(objs, [2]string{fmt.Sprintf("/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Group << /S /Transparency /I true >> /Resources << /XObject << /N %d 0 R >> >>", 5+n),
+			fmt.Sprintf("%.2f .4 0 rg 1 1 7 %d re f /N Do", float64(i)/n, 1+i%7)})
 	}
+	objs = append(objs, [2]string{"/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Group << /S /Transparency /I true >>", "0 0 1 rg 3 3 2 2 re f"})
 	recursos.WriteString(" >>")
 	for vuelta := range 2 {
 		for i := range n {
@@ -103,6 +105,9 @@ func TestGruposSoltados(t *testing.T) {
 		return b, total
 	}
 	bien, todo := dibujar(1 << 30)
+	if todo < n*4*256*256 {
+		t.Errorf("solo %d octetos de copias", todo)
+	}
 	b, resto := dibujar(todo / 8)
 	if !bytes.Equal(bien, b) {
 		t.Error("con las copias soltadas sale otro dibujo")

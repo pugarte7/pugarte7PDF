@@ -25,7 +25,6 @@ type Caches struct {
 	fuentes    map[any]*Tipo
 	imagenes   map[imgClave]*imagenDec
 	teselas    map[teselaClave]*tesela
-	grupos     map[grupoClave]*Lienzo
 	gruposRem  map[grupoRemClave]*Lienzo
 	mallas     map[mallaClave]*Lienzo
 	degradados map[claveDegradado]*tablaDegradado
@@ -36,9 +35,12 @@ type Caches struct {
 	estadoCapas *estadoCapas
 
 	// De la página que se está dibujando.
+	pagina  *pdf.Pagina
 	muUsos  sync.RWMutex
 	usosDe  map[claveUso]*nodoUso // ver usos
 	modosDe sync.Map              // ver modoFusion
+	muVeces sync.Mutex
+	veces   *repeticiones // ver vecesRaiz
 
 	pag    uint32    // páginas empezadas (ver nuevaPagina)
 	inicio time.Time // de la última (ver gastar)
@@ -142,7 +144,6 @@ func (c *Caches) cadaEntrada(ver func(v guardable, quitar func())) {
 	entradas(c.contenidos, ver)
 	entradas(c.imagenes, ver)
 	entradas(c.teselas, ver)
-	entradas(c.grupos, ver)
 	entradas(c.gruposRem, ver)
 	entradas(c.mallas, ver)
 }
@@ -200,7 +201,7 @@ func (c *Caches) nuevaPagina() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.inicio = time.Now()
-	c.usosDe = nil
+	c.pagina, c.usosDe, c.veces = nil, nil, nil
 	c.modosDe.Clear()
 	peso := map[uint32]int{}
 	total := 0
@@ -234,7 +235,6 @@ func NuevasCaches() *Caches {
 		fuentes:    map[any]*Tipo{},
 		imagenes:   map[imgClave]*imagenDec{},
 		teselas:    map[teselaClave]*tesela{},
-		grupos:     map[grupoClave]*Lienzo{},
 		gruposRem:  map[grupoRemClave]*Lienzo{},
 		mallas:     map[mallaClave]*Lienzo{},
 		degradados: map[claveDegradado]*tablaDegradado{},

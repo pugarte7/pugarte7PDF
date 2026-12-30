@@ -67,6 +67,7 @@ func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, conte
 	h.alDoble = true
 	// Las copias de los grupos de dentro, tan finas como sin doblar: más no mejora y cuesta el doble.
 	h.sobre = 2 * max(it.sobre, 1)
+	h.gs.Estilo.fino = 2 * max(it.gs.Estilo.fino, 1)
 	h.recortarCaja(caja)
 	h.ejecutarContenido(contenido)
 	h.vaciarPend()
