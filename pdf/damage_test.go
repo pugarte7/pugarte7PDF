@@ -28,3 +28,30 @@ func TestStreamKeywordLine(t *testing.T) {
 		t.Errorf("without an end of line: %q", got)
 	}
 }
+
+// The last row of data with a predictor can be short.
+func TestPredictorShortRow(t *testing.T) {
+	const columns = 7
+	png, tiff := []byte(nil), []byte(contentInClear)
+	for y := 0; y < len(contentInClear); y += columns {
+		row := contentInClear[y:min(len(contentInClear), y+columns)]
+		png = append(png, 2)
+		for x := range row {
+			up, left := byte(0), byte(0)
+			if y > 0 {
+				up = contentInClear[y+x-columns]
+			}
+			if x > 0 {
+				left = row[x-1]
+			}
+			png = append(png, row[x]-up)
+			tiff[y+x] -= left
+		}
+	}
+	for predictor, data := range map[int][]byte{12: png, 2: tiff} {
+		dic := fmt.Sprintf("/Filter /FlateDecode /DecodeParms << /Predictor %d /Columns %d >>", predictor, columns)
+		if got := inFile(t, streamOf(dic, string(zlibLevel(data, 6)))); got != contentInClear {
+			t.Errorf("predictor %d: %q", predictor, got)
+		}
+	}
+}

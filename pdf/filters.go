@@ -301,15 +301,17 @@ func (p *pngPred) Read(out []byte) (int, error) {
 			p.pend = p.pend[c:]
 			continue
 		}
-		if _, err := io.ReadFull(p.r, p.cur); err != nil {
+		k, _ := io.ReadFull(p.r, p.cur)
+		if k < 2 {
 			if n > 0 {
 				return n, nil
 			}
 			return 0, io.EOF
 		}
+		clear(p.cur[k:]) // la última puede venir a medias
 		desfiltrar(p.cur[0], p.sal, p.cur[1:], p.prev, p.bpp)
 		p.prev, p.sal = p.sal, p.prev
-		p.pend = p.prev
+		p.pend = p.prev[:k-1]
 	}
 	return n, nil
 }
@@ -349,11 +351,13 @@ func (p *tiffPred) sumar() {
 
 func (p *tiffPred) Read(out []byte) (int, error) {
 	if len(p.pend) == 0 {
-		if _, err := io.ReadFull(p.r, p.fila); err != nil {
+		k, _ := io.ReadFull(p.r, p.fila)
+		if k == 0 {
 			return 0, io.EOF
 		}
+		clear(p.fila[k:]) // la última puede venir a medias
 		p.sumar()
-		p.pend = p.fila
+		p.pend = p.fila[:k]
 	}
 	n := copy(out, p.pend)
 	p.pend = p.pend[n:]
