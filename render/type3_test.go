@@ -32,3 +32,33 @@ func TestType3StrokesTakeTheTextColour(t *testing.T) {
 		}
 	}
 }
+
+// The patterns of a Type 3 font are in glyph space, that of its contents; those it takes from the page, in that of the page (8.7.2).
+func TestType3PatternSpace(t *testing.T) {
+	axial := [2]string{"<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1000 0] /Function << /FunctionType 2 " +
+		"/Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>"}
+	tiling := [2]string{"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1000 1000] /XStep 1000 /YStep 1000 /Resources << >>",
+		"1 0 0 rg 0 0 500 1000 re f 0 0 1 rg 500 0 500 1000 re f"}
+	pattern := "/Pattern << /P 7 0 R >>"
+	for _, c := range []struct {
+		name, page, font string
+		pattern          [2]string
+		x                int
+		want             [3]int
+	}{
+		{"axial of the font", "", "/Resources << " + pattern + " >>", axial, 845, [3]int{140, 0, 115}},
+		{"axial of the page", pattern, "", axial, 505, [3]int{126, 0, 129}},
+		{"tiling of the font", "", "/Resources << " + pattern + " >>", tiling, 820, [3]int{255, 0, 0}},
+		{"tiling of the page", pattern, "", tiling, 820, [3]int{0, 0, 255}},
+	} {
+		at := type3Page(t, c.page, c.font, "1000 0 d0 /Pattern cs /P scn 0 0 1000 1000 re f",
+			"BT /F1 100 Tf 800 500 Td (A) Tj -300 0 Td (A) Tj ET", c.pattern)
+		got := at(c.x, 550)
+		for k := range got {
+			if diff := got[k] - c.want[k]; diff < -2 || diff > 2 {
+				t.Errorf("%s: %v, want %v", c.name, got, c.want)
+				break
+			}
+		}
+	}
+}
