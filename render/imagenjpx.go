@@ -22,6 +22,15 @@ type imagenJPX struct {
 // se hace promediando.
 const margenJPX = 2
 
+// deja dice si a una imagen de w x h, reducida e veces a la mitad, le quedan esas muestras.
+func (g rejilla) deja(w, h, e int) bool {
+	k := float64(int(1) << e)
+	if g.nx > 0 {
+		return float64(w)/k*math.Abs(g.bx) >= margenJPX && float64(h)/k*math.Abs(g.by) >= margenJPX
+	}
+	return float64(g.rx)/k >= margenJPX && float64(g.ry)/k >= margenJPX
+}
+
 // leerJPX decodifica raw a la resolución que hace falta para g. esp es el espacio de color del PDF, o nil si no lo da
 // y vale el del fichero. opacidad es la clave /SMaskInData, y mate, el color con que ya va mezclada la imagen si vale 2.
 func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, mate ...float64) *imagenJPX {
@@ -30,15 +39,7 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, mate ...floa
 		return nil
 	}
 	reducir := 0
-	for reducir < im.Niveles() {
-		k := float64(int(1) << (reducir + 1))
-		if g.nx > 0 {
-			if float64(im.W)/k*math.Abs(g.bx) < margenJPX || float64(im.H)/k*math.Abs(g.by) < margenJPX {
-				break
-			}
-		} else if float64(g.rx)/k < margenJPX || float64(g.ry)/k < margenJPX {
-			break
-		}
+	for reducir < im.Niveles() && g.deja(im.W, im.H, reducir+1) {
 		reducir++
 	}
 	for reducir < im.Niveles() && !im.Cabe(reducir) {

@@ -2,6 +2,8 @@ package render
 
 import (
 	"bytes"
+	"fmt"
+	"runtime"
 	"testing"
 )
 
@@ -112,4 +114,33 @@ func TestJPEGRestartNumbers(t *testing.T) {
 	}
 	px = draw(all)
 	checkLevels(t, "all alike", px, 0, 2, levels)
+}
+
+// drawJPEGSmall is drawJPEG on a page of side x side pixels.
+func drawJPEGSmall(t *testing.T, w, h, side int, dict string, b []byte) []byte {
+	t.Helper()
+	d, p := docOf(t, "/XObject << /I 5 0 R >>", [2]string{"", "1000 0 0 1000 0 0 cm /I Do"},
+		[2]string{fmt.Sprintf("/Subtype /Image /Filter /DCTDecode /BitsPerComponent 8 /Width %d /Height %d %s", w, h, dict), string(b)})
+	return DibujarPagina(d, p, side, side, NuevasCaches())
+}
+
+// The size in the header costs nothing: a file with one byte of data takes the memory of its first blocks.
+func TestJPEGWithoutDataTakesNoMemory(t *testing.T) {
+	var cs []testComp
+	for i := range byte(4) {
+		cs = append(cs, testComp{i + 1, 1, 1, 0, nil})
+	}
+	for kind, scan := range map[byte][]byte{0xC0: {4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 63, 0}, 0xC2: {4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 0, 0}} {
+		j := newTestJPEG(4000, 4000, cs...).quant(0, 8).huffman().frame(kind).seg(0xDA, scan...)
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		px := drawJPEGSmall(t, 4000, 4000, 40, "/ColorSpace /DeviceCMYK", append(j.b, 0x55))
+		runtime.ReadMemStats(&b)
+		if mb := (b.TotalAlloc - a.TotalAlloc) >> 20; mb > 16 {
+			t.Errorf("%x: %d MB", kind, mb)
+		}
+		if v := int(px[3*(20*40+20)]); v < 50 || v > 200 {
+			t.Errorf("%x: %d, not a grey", kind, v)
+		}
+	}
 }

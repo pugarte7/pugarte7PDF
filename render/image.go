@@ -447,6 +447,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	porFilasBits, porFilasOct := g.porFilas, g.porFilas
 	prestada := g.prestada
 	g.porFilas, g.prestada = false, false // las máscaras, no
+	pedida := g
 	d := it.doc
 	get := func(largo, corto pdf.Name) any {
 		if v, ok := dic[largo]; ok {
@@ -490,14 +491,14 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		}
 		raw, _ := io.ReadAll(r)
-		if foto, err = leerJPEG(raw); err != nil {
+		if foto, err = leerJPEG(raw, w, h, g); err != nil {
 			return nil
 		}
 		_, prm := d.UltimoFiltro(s)
 		if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok && ct == 0 {
 			foto.sinTransformar()
 		}
-		w, h, bpc = foto.w, foto.h, 8
+		w, h, bpc, g = foto.w, foto.h, 8, foto.g
 		porFilas = &filasImagen{n: foto.nc, nueva: func() func(int, []byte) { return foto.lector().fila }}
 		r = &lectorFilas{f: porFilas, w: w, h: h}
 		// El espacio que dice el diccionario vale si cuadra con los componentes que trae.
@@ -672,7 +673,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if m != nil {
 			gm := it.rejillaMascara(g, m)
 			if !ven.entera() {
-				gm = rejilla{rx: g.rx, ry: g.ry, ven: ven} // miden lo mismo (ver mascaraIgual)
+				gm = rejilla{rx: pedida.rx, ry: pedida.ry, ven: pedida.ven} // miden lo mismo (ver mascaraIgual)
 			}
 			gm.prestada = true
 			mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, recursos) })

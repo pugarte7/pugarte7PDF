@@ -81,7 +81,7 @@ func TestFilasVectoriales(t *testing.T) {
 }
 
 func comparaJPEG(t *testing.T, nombre string, b []byte) bool {
-	m, err := leerJPEG(b)
+	m, err := leerJPEG(b, 0, 0, rejilla{})
 	if err != nil {
 		return false
 	}
@@ -107,7 +107,8 @@ func compruebaRoto(t *testing.T, nombre string, b []byte) {
 	var s *pasadaJPEG
 	espiaArranques = func(x *pasadaJPEG, _ []arranqueJPEG) { s = x }
 	defer func() { espiaArranques = nil }()
-	if _, err := leerJPEG(b); err != nil {
+	im, err := leerJPEG(b, 0, 0, rejilla{})
+	if err != nil {
 		return
 	}
 	r, ant, planos := bitsJPEG{b: s.tramos[0]}, [4]int32{}, make([][]byte, len(s.comp))
@@ -116,7 +117,7 @@ func compruebaRoto(t *testing.T, nombre string, b []byte) {
 		for i := range s.comp {
 			c := &s.comp[i]
 			if m == 0 {
-				planos[i] = make([]byte, len(c.plano))
+				planos[i] = make([]byte, 64*c.bw*c.bh)
 			}
 			for j := range c.uh * c.uv {
 				var x [64]int16
@@ -128,9 +129,14 @@ func compruebaRoto(t *testing.T, nombre string, b []byte) {
 		}
 		hay = hay && !r.pasado()
 	}
-	for i := range planos {
-		if !bytes.Equal(planos[i], s.comp[i].plano) {
-			t.Errorf("%s: componente %d distinto", nombre, i)
+	for i, p := range planos {
+		for y := 0; len(p) > 0; y++ {
+			f := im.deComp(i, y)
+			if !bytes.Equal(p[:len(f)], f) {
+				t.Errorf("%s: componente %d distinto en la fila %d", nombre, i, y)
+				break
+			}
+			p = p[len(f):]
 		}
 	}
 }

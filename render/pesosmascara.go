@@ -53,7 +53,7 @@ func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
 	switch f, _ := d.UltimoFiltro(s); f {
 	case "DCTDecode", "DCT":
 		b, _ := io.ReadAll(r)
-		m, err := leerJPEG(b)
+		m, err := leerJPEG(b, w, h, rejilla{})
 		if err != nil || m.nc != 1 {
 			return nil
 		}

@@ -24,25 +24,34 @@ type compJPEG struct {
 	id     byte
 	h, v   int
 	tq     byte
-	bw, bh int // bloques por fila y por columna, con los de relleno
-	plano  []byte
-	coefs  []int16 // solo si llegan en varias pasadas
-	vista  bool    // ha salido en alguna pasada
+	bw, bh int       // bloques por fila y por columna, con los de relleno
+	filas  [][]byte  // los píxeles de cada fila de bloques; la que falta es gris
+	plano  []byte    // todas seguidas, si se han pedido de una vez
+	coefs  [][]int16 // los coeficientes de cada fila de bloques, si llegan en varias pasadas; en la que falta son cero
+	vista  bool      // ha salido en alguna pasada
 }
 
 type lectorJPEG struct {
 	b    []byte
 	w, h int
-	comp []compJPEG
-	maxH int
-	maxV int
-	mxx  int
-	myy  int
-	q    [4]*[64]int32 // por columnas, como los coeficientes
-	dc   [4]*tablaDC
-	ac   [4]*tablaAC
-	ri   int
-	prog bool
+	g    rejilla
+	esc  int // cada bloque se guarda como 8>>esc píxeles por lado
+	// porBloque: coeficientes que se guardan de cada bloque de una progresiva, todos o solo el primero.
+	porBloque int
+	// Con datos para todos los bloques, sus filas se piden de una vez. Si no, según llegan: la memoria no puede depender de unas
+	// medidas que dice cualquiera.
+	entera bool
+	mu     sync.Mutex // de las filas que se piden según llegan
+	comp   []compJPEG
+	maxH   int
+	maxV   int
+	mxx    int
+	myy    int
+	q      [4]*[64]int32 // por columnas, como los coeficientes
+	dc     [4]*tablaDC
+	ac     [4]*tablaAC
+	ri     int
+	prog   bool
 
 	jfif, adobe bool
 	transf      byte
@@ -372,8 +381,9 @@ func (r *bitsJPEG) bloqueRoto(c *[64]int16, dc *tablaDC, ac *tablaAC, ant *int32
 
 // ---------------------------------------------------------------- segmentos
 
-func leerJPEG(b []byte) (*imagenJPEG, error) {
-	l := &lectorJPEG{b: b}
+// leerJPEG lee b para reducirlo como dice g. w y h son las medidas que da el PDF.
+func leerJPEG(b []byte, w, h int, g rejilla) (*imagenJPEG, error) {
+	l := &lectorJPEG{b: b, w: w, h: h, g: g}
 	if err := l.leer(); err != nil {
 		return nil, err
 	}
@@ -441,8 +451,8 @@ func (l *lectorJPEG) marco(d []byte) {
 		return
 	}
 	nc := int(d[5])
-	l.h, l.w = int(binary.BigEndian.Uint16(d[1:])), int(binary.BigEndian.Uint16(d[3:]))
-	if l.w == 0 || l.h == 0 || nc != 1 && nc != 3 && nc != 4 {
+	h, w := int(binary.BigEndian.Uint16(d[1:])), int(binary.BigEndian.Uint16(d[3:]))
+	if w == 0 || h == 0 || nc != 1 && nc != 3 && nc != 4 {
 		return
 	}
 	var c []compJPEG
@@ -462,11 +472,116 @@ func (l *lectorJPEG) marco(d []byte) {
 		c[0].h == 4*c[1].h && c[0].v != c[1].v) || nc == 4 && (c[3].h != c[0].h || c[3].v != c[0].v) {
 		return
 	}
-	l.mxx, l.myy = (l.w+8*l.maxH-1)/(8*l.maxH), (l.h+8*l.maxV-1)/(8*l.maxV)
+	l.mxx, l.myy = (w+8*l.maxH-1)/(8*l.maxH), (h+8*l.maxV-1)/(8*l.maxV)
+	bloques := 0
 	for i := range c {
 		c[i].bw, c[i].bh = l.mxx*c[i].h, l.myy*c[i].v
+		c[i].filas = make([][]byte, c[i].bh)
+		bloques += c[i].bw * c[i].bh
 	}
 	l.comp = c
+	l.medir(w, h, 64*bloques)
+}
+
+// Muestras a partir de las que una imagen se guarda reducida, si en la página sale más pequeña, y a partir de las que se
+// guarda reducida siempre. De una progresiva con más de maxCoefsJPEG solo se guarda el primer coeficiente de cada bloque.
+var (
+	muestrasJPEG    = 1 << 27
+	maxMuestrasJPEG = 1 << 30
+	maxCoefsJPEG    = 1 << 28
+)
+
+// medir decide cómo se guarda una imagen de w x h, con n muestras entre todos los componentes.
+func (l *lectorJPEG) medir(w, h, n int) {
+	if n > muestrasJPEG && l.g.nx == 0 && l.w > 0 && l.h > 0 { // g se hizo con las medidas del PDF, que pueden ser otras
+		l.g.rx, l.g.ry = max(l.g.rx, l.g.rx*w/l.w), max(l.g.ry, l.g.ry*h/l.h)
+	}
+	l.w, l.h = w, h
+	for l.esc < 3 && n>>(2*l.esc) > muestrasJPEG && (n>>(2*l.esc) > maxMuestrasJPEG || l.g.deja(w, h, l.esc+1)) {
+		l.esc++
+	}
+	// Un bloque gasta al menos dos bits, o uno en la primera pasada de una progresiva.
+	l.entera, l.porBloque = n/64 <= 4*len(l.b), 64
+	if l.prog {
+		l.entera = n/64 <= 8*len(l.b)
+		if n > maxCoefsJPEG {
+			l.esc, l.porBloque = 3, 1
+		}
+	}
+	l.g = l.g.entre(l.esc)
+}
+
+// entre da la rejilla de una imagen que llega reducida e veces a la mitad.
+func (g rejilla) entre(e int) rejilla {
+	if g.nx == 0 {
+		g.rx, g.ry = max(1, g.rx>>e), max(1, g.ry>>e)
+	}
+	if v := &g.ven; !v.entera() {
+		v.w, v.h, v.x0, v.y0, v.x1, v.y1 = mitades(v.w, e), mitades(v.h, e), v.x0>>e, v.y0>>e, mitades(v.x1, e), mitades(v.y1, e)
+	}
+	return g
+}
+
+// mitades parte n a la mitad e veces, hacia arriba.
+func mitades(n, e int) int { return (n + 1<<e - 1) >> e }
+
+// pedir da n elementos por bloque para cada fila de bloques de un componente, seguidas en todo.
+func pedir[T any](c *compJPEG, todo []T, n int) [][]T {
+	f := make([][]T, c.bh)
+	n *= c.bw
+	for y := range f {
+		f[y] = todo[y*n : (y+1)*n : (y+1)*n]
+	}
+	return f
+}
+
+func (l *lectorJPEG) pedirPlano(c *compJPEG) {
+	if l.entera && c.plano == nil {
+		n := 64 >> (2 * l.esc)
+		c.plano = planosJPEG.tomar(n * c.bw * c.bh)
+		c.filas = pedir(c, c.plano, n)
+	}
+}
+
+func (l *lectorJPEG) pedirCoefs(c *compJPEG) {
+	if c.coefs == nil && l.entera {
+		c.coefs = pedir(c, make([]int16, l.porBloque*c.bw*c.bh), l.porBloque)
+	} else if c.coefs == nil {
+		c.coefs = make([][]int16, c.bh)
+	}
+}
+
+// fila da la fila de bloques y de c para escribir en ella.
+func (l *lectorJPEG) fila(c *compJPEG, y int) []byte {
+	if l.entera {
+		return c.filas[y]
+	}
+	return l.filaNueva(c, y)
+}
+
+func (l *lectorJPEG) filaNueva(c *compJPEG, y int) []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c.filas[y] == nil {
+		c.filas[y] = bytes.Repeat([]byte{128}, c.bw*64>>(2*l.esc))
+	}
+	return c.filas[y]
+}
+
+func (l *lectorJPEG) filaCoefs(c *compJPEG, y int) []int16 {
+	if l.entera {
+		return c.coefs[y]
+	}
+	return l.coefsNuevos(c, y)
+}
+
+func (l *lectorJPEG) coefsNuevos(c *compJPEG, y int) []int16 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c.coefs[y] == nil {
+		c.coefs[y] = make([]int16, l.porBloque*c.bw)
+	}
+	return c.coefs[y]
 }
 
 // huffman lee tablas de códigos hasta la primera que no se entienda; las de antes siguen valiendo.
@@ -583,17 +698,16 @@ func (l *lectorJPEG) pasada(d []byte, p int) int {
 	p = l.partir(s, p)
 	for _, c := range s.comp {
 		c.vista = true
-		if !l.prog && c.plano == nil {
-			c.compJPEG.plano = planosJPEG.tomar(64 * c.bw * c.bh)
-		}
-		if l.prog && c.coefs == nil {
-			c.compJPEG.coefs = make([]int16, 64*c.bw*c.bh)
+		if l.prog {
+			l.pedirCoefs(c.compJPEG)
+		} else {
+			l.pedirPlano(c.compJPEG)
 		}
 	}
-	if l.prog {
-		l.lanzar(s)
-	} else {
+	if !l.prog {
 		l.directa(s)
+	} else if s.z0 == 0 || l.porBloque > 1 {
+		l.lanzar(s)
 	}
 	return p
 }
@@ -703,15 +817,18 @@ func (s *pasadaJPEG) leer(r *bitsJPEG, ant *[4]int32, t *loteJPEG, ini, n int) b
 	return true
 }
 
-// tramo deja en los planos las unidades [m, fin), que están en r. Las que no lleguen quedan en gris.
+// tramo deja en los planos las unidades [m, fin), que están en r. Las que no lleguen quedan en gris, como están ya las filas que
+// se piden según llegan.
 func (l *lectorJPEG) tramo(s *pasadaJPEG, t *loteJPEG, r bitsJPEG, ant [4]int32, m, fin int) {
 	hay := len(r.b) > 0
 	for n := 0; m < fin; m += n {
 		n = min(s.cabe, fin-m)
 		if hay {
 			hay = s.leer(&r, &ant, t, m, n)
-		} else {
+		} else if l.entera {
 			s.gris(t, m, n)
+		} else {
+			return
 		}
 		l.transformar(s, t)
 	}
@@ -720,6 +837,9 @@ func (l *lectorJPEG) tramo(s *pasadaJPEG, t *loteJPEG, r bitsJPEG, ant [4]int32,
 // directa lee una pasada de una secuencial y deja los píxeles en los planos.
 func (l *lectorJPEG) directa(s *pasadaJPEG) {
 	if n := (s.total + s.porTramo - 1) / s.porTramo; n > 1 {
+		if !l.entera {
+			n = len(s.tramos)
+		}
 		paralelo(0, n, 64*s.bloques*s.total, func(ta, tb int) {
 			t := nuevoLote()
 			defer lotesJPEG.devolver(t)
@@ -778,7 +898,7 @@ func (l *lectorJPEG) directa(s *pasadaJPEG) {
 		}()
 	}
 	hay := len(r.b) > 0
-	for m := 0; m < s.total; m += s.cabe {
+	for m := 0; m < s.total && (hay || l.entera); m += s.cabe {
 		t := <-libres
 		if t == nil {
 			t = nuevoLote()
@@ -808,15 +928,36 @@ func (l *lectorJPEG) transformar(s *pasadaJPEG, t *loteJPEG) {
 			c := &s.comp[i]
 			paso := 8 * c.bw
 			for j := range c.uh * c.uv {
-				dst := c.plano[8*((my*c.uv+j/c.uh)*8*c.bw+mx*c.uh+j%c.uh):]
-				if b := (*[64]int16)(t.c[64*k:]); t.lleno[k] {
-					idctBloque(b, c.q, dst, paso)
+				b := (*[64]int16)(t.c[64*k:])
+				dst, x := l.fila(c.compJPEG, my*c.uv+j/c.uh), mx*c.uh+j%c.uh
+				if l.esc > 0 {
+					l.reducido(b, c.q, dst, x, c.bw)
+				} else if t.lleno[k] {
+					idctBloque(b, c.q, dst[8*x:], paso)
 				} else {
-					idctPlano(int32(b[0])*c.q[0], dst, paso)
+					idctPlano(int32(b[0])*c.q[0], dst[8*x:], paso)
 				}
 				k++
 			}
 		}
+	}
+}
+
+// reducido deja en dst, una fila de bw bloques, el bloque x con la media de cada cuadro de 1<<esc píxeles de lado.
+func (l *lectorJPEG) reducido(b *[64]int16, q *[64]int32, dst []byte, x, bw int) {
+	if l.esc == 3 {
+		dst[x] = byte(max(0, min(255, (int32(b[0])*q[0]+4)>>3+128)))
+		return
+	}
+	var t [64]byte
+	idctBloque(b, q, t[:], 8)
+	n, lado := 1<<l.esc, 8>>l.esc
+	for i := range lado * lado {
+		suma := 1 << (2*l.esc - 1)
+		for k := range n * n {
+			suma += int(t[8*(i/lado*n+k/n)+i%lado*n+k%n])
+		}
+		dst[i/lado*lado*bw+lado*x+i%lado] = byte(suma >> (2 * l.esc))
 	}
 }
 
@@ -861,21 +1002,26 @@ func (l *lectorJPEG) acabar() error {
 	for i := range l.comp {
 		c := &l.comp[i]
 		q := l.q[c.tq]
-		if c.plano != nil {
+		if c.coefs == nil || q == nil {
 			continue
 		}
-		c.plano = make([]byte, 64*c.bw*c.bh)
-		if c.coefs == nil || q == nil { // no ha llegado
-			for i := range c.plano {
-				c.plano[i] = 128
-			}
-			continue
-		}
+		l.pedirPlano(c)
 		aw, ah := l.enBloques(c)
 		paralelo(0, ah, 64*aw*ah, func(ya, yb int) {
 			for y := ya; y < yb; y++ {
+				f := c.coefs[y]
+				if f == nil {
+					continue
+				}
+				dst := l.fila(c, y)
 				for x := range aw {
-					idctBloque((*[64]int16)(c.coefs[64*(y*c.bw+x):]), q, c.plano[8*(y*8*c.bw+x):], 8*c.bw)
+					if l.esc == 0 {
+						idctBloque((*[64]int16)(f[64*x:]), q, dst[8*x:], 8*c.bw)
+						continue
+					}
+					var b [64]int16
+					copy(b[:], f[l.porBloque*x:][:l.porBloque])
+					l.reducido(&b, q, dst, x, c.bw)
 				}
 			}
 		})
@@ -899,7 +1045,8 @@ func (l *lectorJPEG) leerParcial(s *pasadaJPEG, k int) {
 			for i := range s.comp {
 				c := &s.comp[i]
 				for j := range c.h * c.v {
-					r.primero(&c.coefs[64*((my*c.v+j/c.h)*c.bw+mx*c.h+j%c.h)], c.dc, &ant[i], s)
+					f := l.filaCoefs(c.compJPEG, my*c.v+j/c.h)
+					r.primero(&f[l.porBloque*(mx*c.h+j%c.h)], c.dc, &ant[i], s)
 				}
 			}
 		}
@@ -913,14 +1060,14 @@ func (l *lectorJPEG) leerParcial(s *pasadaJPEG, k int) {
 			faltan = 0
 			continue
 		}
-		b := (*[64]int16)(c.coefs[64*((m/s.ancho)*c.bw+m%s.ancho):])
+		f := l.filaCoefs(c.compJPEG, m/s.ancho)[l.porBloque*(m%s.ancho):]
 		switch {
 		case s.z0 == 0:
-			r.primero(&b[0], c.dc, &ant[0], s)
+			r.primero(&f[0], c.dc, &ant[0], s)
 		case s.ah == 0:
-			r.banda(b, c.ac, s, &faltan)
+			r.banda((*[64]int16)(f), c.ac, s, &faltan)
 		default:
-			r.afinar(b, c.ac, s, &faltan)
+			r.afinar((*[64]int16)(f), c.ac, s, &faltan)
 		}
 	}
 }
@@ -1062,6 +1209,9 @@ func (r *bitsJPEG) afinar(b *[64]int16, ac *tablaAC, s *pasadaJPEG, faltan *int)
 // imagenJPEG da las filas de un JPEG ya leído, con los colores como los espera un PDF: gris, RGB o tintas tal cual.
 type imagenJPEG struct {
 	w, h, nc int
+	g        rejilla // la que se pidió, para estas medidas
+	esc      int     // si llega reducida (ver lectorJPEG)
+	gris     []byte  // una fila de las que faltan
 	comp     []compJPEG
 	maxH     int
 	maxV     int
@@ -1070,7 +1220,12 @@ type imagenJPEG struct {
 }
 
 func (l *lectorJPEG) imagen() *imagenJPEG {
-	m := &imagenJPEG{w: l.w, h: l.h, nc: len(l.comp), comp: l.comp, maxH: l.maxH, maxV: l.maxV, adobe: l.adobe}
+	m := &imagenJPEG{w: mitades(l.w, l.esc), h: mitades(l.h, l.esc), g: l.g, esc: l.esc, nc: len(l.comp), comp: l.comp, maxH: l.maxH, maxV: l.maxV, adobe: l.adobe}
+	for _, c := range l.comp {
+		if c.plano == nil {
+			m.gris = bytes.Repeat([]byte{128}, max(len(m.gris), 8*c.bw))
+		}
+	}
 	switch m.nc {
 	case 3:
 		c := l.comp
@@ -1106,16 +1261,26 @@ func (m *imagenJPEG) lector() *filasJPEG {
 	return f
 }
 
+// deComp da la fila y de un componente.
+func (m *imagenJPEG) deComp(i, y int) []byte {
+	c := &m.comp[i]
+	f, paso := c.filas[y>>(3-m.esc)], c.bw<<(3-m.esc)
+	if f == nil {
+		return m.gris[:paso]
+	}
+	return f[y&(7>>m.esc)*paso:][:paso]
+}
+
 // fila deja en dst la fila y.
 func (f *filasJPEG) fila(y int, dst []byte) {
 	c, w := f.comp, f.w
-	lum := c[0].plano[y*8*c[0].bw:][:w]
+	lum := f.deComp(0, y)[:w]
 	if f.nc == 1 {
 		copy(dst, lum)
 		return
 	}
 	yc := y * c[1].v / f.maxV
-	cb, cr := c[1].plano[yc*8*c[1].bw:][:8*c[1].bw], c[2].plano[yc*8*c[2].bw:][:8*c[2].bw]
+	cb, cr := f.deComp(1, yc), f.deComp(2, yc)
 	if k := f.maxH / c[1].h; k == 1 {
 		cb, cr = cb[:w], cr[:w]
 	} else {
@@ -1136,7 +1301,7 @@ func (f *filasJPEG) fila(y int, dst []byte) {
 		}
 		return
 	}
-	k := c[3].plano[y*8*c[3].bw:][:w]
+	k := f.deComp(3, y)[:w]
 	if f.ycc {
 		yccARGB(f.rgb, lum, cb, cr)
 		for x, v := range k {
@@ -1217,7 +1382,7 @@ func (m *imagenJPEG) soltar() {
 	defer a.mu.Unlock()
 	for i := range m.comp {
 		b := m.comp[i].plano
-		m.comp[i].plano = nil
+		m.comp[i].plano, m.comp[i].filas = nil, nil
 		if n := cap(b); n >= minPlanoGuardado && n <= maxPlanos {
 			for a.total+n > maxPlanos { // fuera los más antiguos
 				a.total -= cap(a.libre[0])
