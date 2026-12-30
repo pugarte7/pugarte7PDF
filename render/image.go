@@ -538,6 +538,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		}
 		w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
+		dec = nil // solo cuenta en una /ImageMask (7.4.9)
 		r = bytes.NewReader(jp.px)
 		enMemoria = jp.px
 	} else if filtro == "JBIG2Decode" && s != nil {
