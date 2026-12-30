@@ -44,6 +44,8 @@ type Doc struct {
 	mapeo     bool
 	enCurso   sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
 	cif       *cifrado       // nil si no está cifrado
+	sinTabla  bool           // una de sus secciones no se pudo leer (ver completar)
+	sinOculta bool           // y es la de un /XRefStm
 	scanOnce  sync.Once
 	scan      *scan        // ver scanned
 	mirados   atomic.Int64 // octetos leídos por leerDirecto (ver topeMirados)
@@ -103,6 +105,8 @@ func abrir(d *Doc) (doc *Doc, err error) {
 			}
 			return nil, fmt.Errorf("xref: %v", err)
 		}
+	} else if d.incompleta() {
+		d.completar()
 	}
 	if d.Trailer["Encrypt"] != nil {
 		if err := d.prepararCifrado(); err != nil {
@@ -174,30 +178,25 @@ func (d *Doc) leerXref() error {
 	vistos := map[int]bool{}
 	pos := o
 	for n := 0; n < 1000; n++ {
-		if pos <= 0 || pos >= len(b) || vistos[pos] {
+		if vistos[pos] {
+			d.sinTabla = true
 			break
 		}
 		vistos[pos] = true
-		var tr Dict
-		var err error
-		i := SaltarBlancos(b, pos)
-		if bytes.HasPrefix(b[i:], []byte("xref")) {
-			tr, err = d.xrefClasica(i + 4)
-		} else {
-			tr, err = d.xrefStream(i)
-		}
+		tr, err := d.seccion(pos)
 		if err != nil {
 			if d.Trailer == nil {
 				return err
 			}
+			d.sinTabla = true
 			break
 		}
 		if d.Trailer == nil {
 			d.Trailer = tr
 		}
-		if xs, ok := tr["XRefStm"].(int); ok {
-			if _, err := d.xrefStream(xs); err != nil {
-				_ = err
+		if xs, ok := Int(tr["XRefStm"]); ok {
+			if _, err := d.seccion(xs); err != nil {
+				d.sinTabla, d.sinOculta = true, true
 			}
 		}
 		prev, ok := Int(tr["Prev"])
@@ -209,10 +208,76 @@ func (d *Doc) leerXref() error {
 		}
 		pos = prev
 	}
-	if d.Trailer == nil {
-		return errors.New("sin trailer")
-	}
 	return nil
+}
+
+// seccion lee la sección de la tabla que empieza en pos, clásica o en un stream, y devuelve su trailer.
+func (d *Doc) seccion(pos int) (Dict, error) {
+	if pos <= 0 || pos >= len(d.Datos) {
+		return nil, errors.New("sección de la xref fuera del fichero")
+	}
+	i := SaltarBlancos(d.Datos, pos)
+	if bytes.HasPrefix(d.Datos[i:], []byte("xref")) {
+		return d.xrefClasica(i + 4)
+	}
+	return d.xrefStream(i)
+}
+
+// incompleta dice si pueden faltar objetos en la tabla: alguna sección no se pudo leer, o el catálogo no está donde dice,
+// y hay números de los que no dice nada.
+func (d *Doc) incompleta() bool {
+	if !d.sinTabla {
+		r, ok := d.Trailer["Root"].(Ref)
+		if !ok || d.enSuSitio(r.N) {
+			return false
+		}
+	}
+	if d.sinOculta {
+		return true
+	}
+	size, ok := Int(d.Trailer["Size"])
+	for n := 1; n < size; n++ {
+		if n >= len(d.xref) || d.xref[n].tipo == 0 {
+			return true
+		}
+	}
+	return !ok
+}
+
+// enSuSitio dice si en el sitio que la tabla da al objeto n está él (o el object stream en que va).
+func (d *Doc) enSuSitio(n int) bool {
+	if n <= 0 || n >= len(d.xref) {
+		return false
+	}
+	if e := d.xref[n]; e.tipo == 2 {
+		n = int(e.off)
+		if n <= 0 || n >= len(d.xref) {
+			return false
+		}
+	}
+	num, _, _, ok := d.cabeceraObj(int(d.xref[n].off))
+	return ok && num == n
+}
+
+// completar añade a la tabla los objetos que hay en el fichero y ella no tiene. En una híbrida, los que solo están en su
+// /XRefStm figuran como libres (7.5.8.4): sin él, los libres se buscan también.
+func (d *Doc) completar() {
+	suyas := d.xref
+	if d.sinOculta {
+		for n := range suyas {
+			if suyas[n].tipo == 3 {
+				suyas[n].tipo = 0
+			}
+		}
+	}
+	d.xref = slices.Clone(d.scanned().objs)
+	d.xref = append(d.xref, make([]entrada, max(0, len(suyas)-len(d.xref)))...)
+	for n, e := range suyas {
+		if e.tipo != 0 {
+			d.xref[n] = e
+		}
+	}
+	d.recuperarComprimidos(d.Trailer, suyas)
 }
 
 func (d *Doc) xrefClasica(i int) (Dict, error) {
@@ -393,7 +458,7 @@ func (d *Doc) reconstruir() error {
 		}
 		fin = s.trailers[k]
 	}
-	tr = d.recuperarComprimidos(tr)
+	tr = d.recuperarComprimidos(tr, nil)
 	if tr == nil {
 		// Busca un catálogo a mano.
 		for n := range d.xref {
@@ -416,12 +481,12 @@ func (d *Doc) reconstruir() error {
 
 // recuperarComprimidos completa la xref rehecha con lo que hay dentro de los object streams, y si no hay trailer (tr) lo
 // saca del diccionario del último xref stream. De un objeto que esté en varios sitios vale el que va más tarde en el
-// fichero, que es como se actualiza un PDF.
-func (d *Doc) recuperarComprimidos(tr Dict) Dict {
+// fichero, que es como se actualiza un PDF; lo que ya decía la tabla (suyas) no se cambia.
+func (d *Doc) recuperarComprimidos(tr Dict, suyas []entrada) Dict {
 	var stms []int
 	var posTr int64 = -1
 	conTrailer := tr != nil
-	for n, e := range d.xref {
+	for n, e := range d.scanned().objs {
 		switch {
 		case e.tipo != 1:
 		case e.idx == scanObjStm:
@@ -460,6 +525,9 @@ func (d *Doc) recuperarComprimidos(tr Dict) Dict {
 			m := int(m)
 			if m <= 0 || m > 1<<28 || esStm[m] {
 				continue // un object stream no puede ir dentro de otro
+			}
+			if m < len(suyas) && suyas[m].tipo != 0 {
+				continue
 			}
 			if m >= len(d.xref) {
 				nx := make([]entrada, m*2+16)
