@@ -218,9 +218,9 @@ func (it *Interprete) operadorOculto(op []byte, ops []operando) bool {
 	case "Tj", "TJ", "'", "\"":
 		ts := &it.gs.Texto
 		modo := ts.Tr
-		if modo >= 4 {
+		if modo >= 4 && (ts.Fuente == nil || ts.Fuente.tipo != 3) {
 			ts.Tr = 7
-		} else {
+		} else { // en una Type 3 el único modo que cuenta es el 3
 			ts.Tr = 3
 		}
 		it.operadorTexto(string(op), ops)
