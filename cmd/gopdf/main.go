@@ -12,6 +12,7 @@ import (
 	"runtime/pprof"
 	"runtime/trace"
 	"strconv"
+	"sync"
 	"time"
 
 	"gopdf/pdf"
@@ -20,9 +21,14 @@ import (
 
 const version = "0.1.10"
 
-var salida = bufio.NewWriter(os.Stdout)
+var (
+	salida    = bufio.NewWriter(os.Stdout)
+	muxSalida sync.Mutex
+)
 
 func evento(v map[string]any) {
+	muxSalida.Lock()
+	defer muxSalida.Unlock()
 	b, _ := json.Marshal(v)
 	salida.Write(b)
 	salida.WriteByte('\n')
@@ -101,6 +107,11 @@ func main() {
 	evento(map[string]any{"paso": "motor", "nombre": "goPDF", "version": version})
 
 	t := time.Now()
+	var octetos int64
+	if i, err := os.Stat(fichero); err == nil {
+		octetos = i.Size()
+	}
+	g := newGuard(octetos)
 	d, err := pdf.Abrir(fichero)
 	if err != nil {
 		evento(map[string]any{"paso": "abrir", "error": err.Error()})
@@ -121,6 +132,7 @@ func main() {
 			c = render.NuevasCaches() // para medir: cada página como si fuera la primera
 			c.SeDevuelve = true
 		}
+		g.start(map[string]any{"paso": "pagina", "n": k})
 		pagina(d, k, lado, prefijo, c)
 	}
 }
