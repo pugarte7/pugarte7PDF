@@ -95,10 +95,13 @@ func (it *Interprete) entrar(s *pdf.Stream) bool {
 // maxTrabajo y plazoTrabajo: lo que se repite dentro de otros contenidos (octetos, y píxeles de los grupos) deja de ejecutarse
 // cuando en una página pasa de maxTrabajo y hace ya plazoTrabajo que empezó. Si cada nivel llama ocho veces al siguiente no se
 // acabaría nunca, aunque ninguno se contenga a sí mismo. La primera vez de cada uno no cuenta: todas juntas no pasan de lo que
-// mide el archivo. Y lo que da tiempo a dibujar se dibuja, por mucho que se repita.
+// mide el archivo. Y lo que da tiempo a dibujar se dibuja, por mucho que se repita; si se ve de antemano que no, no se espera.
 const maxTrabajo = 1 << 26
 
 var plazoTrabajo = 10 * time.Second
+
+// maxFormas: los formularios que da tiempo a ejecutar en plazoTrabajo, tirando por lo alto.
+const maxFormas = 1 << 22
 
 // trabajoPagina: lo gastado en una página (o en una banda), y los contenidos que ya se han ejecutado dentro de otros.
 type trabajoPagina struct {
@@ -111,7 +114,10 @@ func (it *Interprete) repite() bool { return it.activos != nil && it.activos.rep
 
 // gastar apunta n de trabajo repetido. Devuelve false si ya no se puede repetir más.
 func (it *Interprete) gastar(n int64) bool {
-	return it.trabajo == nil || it.trabajo.gastado.Add(n) <= maxTrabajo || time.Since(it.c.inicio) < plazoTrabajo
+	if it.trabajo == nil || it.trabajo.gastado.Add(n) <= maxTrabajo {
+		return true
+	}
+	return time.Since(it.c.inicio) < plazoTrabajo && it.vecesRaiz().formas < maxFormas
 }
 
 func (it *Interprete) salir() { it.activos = it.activos.padre }

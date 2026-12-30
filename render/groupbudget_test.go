@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // drawnAt draws a page of 1000 x 1000 units at side px and gives the colour at a point in units. The objects go from number 5 on.
@@ -48,5 +49,20 @@ func TestNestedWorkIsDrawn(t *testing.T) {
 				t.Fatalf("%s: use %d of 100 is not drawn: %v", group, i+1, v)
 			}
 		}
+	}
+}
+
+// Eight levels that each call the next one ten times would take minutes: it can be told beforehand, and no time is lost trying.
+func TestHopelessRepetition(t *testing.T) {
+	objs := [][2]string{{"", "/X Do"}}
+	for i := range 8 {
+		objs = append(objs, [2]string{fmt.Sprintf("/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Resources << /XObject << /X %d 0 R >> >>", 6+i), strings.Repeat("/X Do ", 10)})
+	}
+	objs = append(objs, [2]string{"/Type /XObject /Subtype /Form /BBox [0 0 1000 1000]", "0 0 9 9 re f"})
+	d, p := docOf(t, "/XObject << /X 5 0 R >>", objs...)
+	t0 := time.Now()
+	DibujarPagina(d, p, 100, 100, NuevasCaches())
+	if s := time.Since(t0); s > plazoTrabajo/2 {
+		t.Errorf("%v", s)
 	}
 }
