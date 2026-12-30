@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/binary"
 	"math"
 	"slices"
 
@@ -95,9 +96,9 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, claves []uin
 	if len(color) == 0 {
 		color = []int{0}
 	}
-	ycc := false
+	var pasar func([]byte)
 	if esp == nil || esp.N() > len(color) {
-		esp, ycc = espacioDeJPX(im.Espacios, len(color))
+		esp, pasar = espacioDeJPX(im.Espacios, len(color), canales[color[0]].bits)
 	}
 	o.esp, o.n = esp, esp.N()
 	color = color[:o.n]
@@ -129,11 +130,8 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, claves []uin
 				canales[k].fila(y, o.w, o.h, o.px[y*o.w*o.n+c:], o.n, !indexado)
 			}
 			f := o.px[y*o.w*o.n : (y+1)*o.w*o.n]
-			if ycc {
-				for i := 0; i+2 < len(f); i += 3 {
-					l, u, v := float32(f[i]), float32(f[i+1])-128, float32(f[i+2])-128
-					f[i], f[i+1], f[i+2] = octeto(l+1.402*v), octeto(l-0.344136*u-0.714136*v), octeto(l+1.772*u)
-				}
+			if pasar != nil {
+				pasar(f)
 			}
 			if alfa >= 0 {
 				a := o.alfa[y*o.w : (y+1)*o.w]
@@ -156,27 +154,89 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, claves []uin
 }
 
 // espacioDeJPX da el espacio de una imagen de n canales de color: el primero de los suyos que se conozca o, si no, el que toca a ese
-// número (7.4.9). ycc: antes hay que pasarla a RGB.
-func espacioDeJPX(suyos []jpx.Espacio, n int) (esp EspacioColor, ycc bool) {
+// número (7.4.9). Si el suyo no es de los de un PDF, antes hay que pasar cada fila por la función.
+func espacioDeJPX(suyos []jpx.Espacio, n, bits int) (EspacioColor, func([]byte)) {
+	alReves := func(f []byte) {
+		for i, v := range f {
+			f[i] = 255 - v
+		}
+	}
 	for _, s := range suyos {
-		switch {
-		case s.Perfil != nil:
+		if s.Perfil != nil {
 			if len(s.Perfil) > 132 {
 				if p := leerICC(s.Perfil, n); p != nil {
-					return p.simple(), false
+					return p.simple(), nil
 				}
 			}
-		case n >= 3 && (s.Enum == 16 || s.Enum == 18):
-			return esRGB{}, s.Enum == 18
+			continue
+		}
+		var esp EspacioColor
+		var pasar func([]byte)
+		switch s.Enum { // los de la norma del JPX, en sus dos partes
+		case 0: // blanco y negro, y el uno es negro
+			esp, pasar = esGray{}, alReves
+		case 15, 17:
+			esp = esGray{}
+		case 1:
+			esp, pasar = esRGB{}, deYCC(0.2126, 0.0722, true, 3)
+		case 3, 18:
+			esp, pasar = esRGB{}, deYCC(0.299, 0.114, false, 3)
+		case 4:
+			esp, pasar = esRGB{}, deYCC(0.299, 0.114, true, 3)
+		case 11: // CMY
+			esp, pasar = esRGB{}, alReves
+		case 12:
+			esp = esCMYK{}
+		case 13: // YCCK
+			esp, pasar = esCMYK{}, deYCC(0.299, 0.114, false, 4)
+		case 14:
+			esp = labJPX(s.Datos, bits)
+		case 16:
+			esp = esRGB{}
+		}
+		if esp != nil && esp.N() <= n && (esp.N() > 1 || n < 3) {
+			return esp, pasar
 		}
 	}
 	switch {
 	case n < 3:
-		return esGray{}, false
+		return esGray{}, nil
 	case n == 3:
-		return esRGB{}, false
+		return esRGB{}, nil
 	}
-	return esCMYK{}, false
+	return esCMYK{}, nil
+}
+
+// deYCC pasa a RGB las filas de un YCbCr en que el rojo y el azul pesan kr y kb. Si es corto no usa los 256 valores, como el del
+// vídeo. Con cuatro canales, los tres primeros salen al revés: son tintas.
+func deYCC(kr, kb float32, corto bool, n int) func([]byte) {
+	ky, kc, negro := float32(1), float32(1), float32(0)
+	if corto {
+		ky, kc, negro = 255.0/219, 255.0/224, 16
+	}
+	r, b := 2*(1-kr)*kc, 2*(1-kb)*kc
+	gu, gv := b*kb/(1-kr-kb), r*kr/(1-kr-kb)
+	return func(f []byte) {
+		for i := 0; i+n <= len(f); i += n {
+			q := f[i : i+n]
+			l, u, v := ky*(float32(q[0])-negro), float32(q[1])-128, float32(q[2])-128
+			q[0], q[1], q[2] = octeto(l+r*v), octeto(l-gu*u-gv*v), octeto(l+b*u)
+			if n == 4 {
+				q[0], q[1], q[2] = 255-q[0], 255-q[1], 255-q[2]
+			}
+		}
+	}
+}
+
+// labJPX: el CIELab de un JPX. datos dice cuánto miden a* y b* y qué muestra es su cero; si no están, los de costumbre.
+func labJPX(datos []byte, bits int) EspacioColor {
+	tope := float64(uint64(1)<<bits - 1)
+	ra, a0, rb, b0 := 170.0, (tope+1)/2, 200.0, (tope+1)*3/8
+	if len(datos) >= 24 {
+		de := func(i int) float64 { return float64(binary.BigEndian.Uint32(datos[4*i:])) }
+		ra, a0, rb, b0 = de(2), de(3), de(4), de(5)
+	}
+	return esLab{rango: []float64{-a0 * ra / tope, ra - a0*ra/tope, -b0 * rb / tope, rb - b0*rb/tope}}
 }
 
 // bitsJPX da las muestras de una que hace de plantilla: un canal de un bit (7.4.9), ocho en cada octeto.

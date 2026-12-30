@@ -44,6 +44,7 @@ type Paleta struct {
 // el anexo I y en la parte 2, o un perfil ICC.
 type Espacio struct {
 	Enum   int
+	Datos  []byte // los parámetros del enumerado
 	Perfil []byte // si no es nil, vale él
 }
 
@@ -201,7 +202,7 @@ func (im *Imagen) cajas(b []byte, hondo int) (cod []byte) {
 			im.cajas(d, hondo+1)
 		case "colr":
 			if len(d) >= 7 && d[0] == 1 {
-				im.Espacios = append(im.Espacios, Espacio{Enum: be32(d[3:])})
+				im.Espacios = append(im.Espacios, Espacio{Enum: be32(d[3:]), Datos: d[7:]})
 			} else if len(d) > 3 && (d[0] == 2 || d[0] == 3) {
 				im.Espacios = append(im.Espacios, Espacio{Perfil: d[3:]})
 			}

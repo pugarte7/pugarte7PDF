@@ -49,3 +49,47 @@ func TestJPXPaletteAfterItsMap(t *testing.T) {
 		t.Error("the palette after its map is another")
 	}
 }
+
+// The spaces that a JPX names by number, on the two entries of a palette. Red is 1 in bits.j2k.
+func TestJPXEnumeratedSpaces(t *testing.T) {
+	r, g, b := esCMYK{}.RGB([]float64{0, 1, 1, 0})
+	inks := [3]int{int(255*r + 0.5), int(255*g + 0.5), int(255*b + 0.5)}
+	red, black, white := [3]int{255, 0, 0}, [3]int{}, [3]int{255, 255, 255}
+	for _, c := range []struct {
+		space     byte
+		name      string
+		zero, one []byte
+		want      [2][3]int
+	}{
+		{0, "bilevel", nil, nil, [2][3]int{white, black}},
+		{15, "bilevel(2)", nil, nil, [2][3]int{black, white}},
+		{1, "YCbCr(1)", []byte{235, 128, 128}, []byte{63, 102, 240}, [2][3]int{white, red}},
+		{3, "YCbCr(2)", []byte{255, 128, 128}, []byte{76, 85, 255}, [2][3]int{white, red}},
+		{4, "YCbCr(3)", []byte{235, 128, 128}, []byte{81, 90, 240}, [2][3]int{white, red}},
+		{18, "sYCC", []byte{0, 128, 128}, []byte{76, 85, 255}, [2][3]int{black, red}},
+		{11, "CMY", []byte{0, 0, 0}, []byte{0, 255, 255}, [2][3]int{white, red}},
+		{12, "CMYK", []byte{0, 0, 0, 0}, []byte{0, 255, 255, 0}, [2][3]int{white, inks}},
+		{13, "YCCK", []byte{255, 128, 128, 0}, []byte{76, 85, 255, 0}, [2][3]int{white, inks}},
+		{14, "CIELab", []byte{255, 128, 96}, []byte{0, 128, 96}, [2][3]int{white, black}},
+		{16, "sRGB", []byte{255, 255, 255}, []byte{255, 0, 0}, [2][3]int{white, red}},
+	} {
+		boxes := [][]byte{enumerated(c.space)}
+		if n := byte(len(c.zero)); n > 0 {
+			var channels []byte
+			for i := range n {
+				channels = append(channels, 0, 0, 1, i)
+			}
+			boxes = append(boxes, caja("pclr", append(append([]byte{0, 2, n, 7, 7, 7, 7}[:3+n], c.zero...), c.one...)...), caja("cmap", channels...))
+		}
+		px := drawOver(t, 52, [2]string{"/Width 52 /Height 40 /Filter /JPXDecode", string(jp2(fixture(t, "bits.j2k"), boxes...))})
+		for i, x := range []int{7, 45} {
+			if got := [3]int(testInts(px[3*x:][:3])); !pareceA(got, c.want[i]) {
+				t.Errorf("%s: %d is %v, not %v", c.name, i, got, c.want[i])
+			}
+		}
+	}
+	const lab = "/ColorSpace [/Lab << /WhitePoint [0.9642 1 0.8249] /Range [%g %g %g %g] >>]"
+	photoAs(t, "CIELab", fmt.Sprintf(lab, -128*170/255., 127*170/255., -96*200/255., 159*200/255.), [][]byte{enumerated(14)})
+	photoAs(t, "CIELab with ranges", fmt.Sprintf(lab, -100*120/255., 155*120/255., -50*60/255., 205*60/255.), [][]byte{colr(1, 0, 0,
+		0, 0, 0, 14, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 120, 0, 0, 0, 100, 0, 0, 0, 60, 0, 0, 0, 50, 0, 'D', '5', '0')})
+}
