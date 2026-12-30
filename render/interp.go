@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"gopdf/pdf"
 )
@@ -71,6 +72,7 @@ type Estado struct {
 	recPropio bool // en la pila: el recorte no estaba compartido antes de este q
 	// recCortado: el recorte solo está compartido por haber empezado un trozo (ver interpar.go).
 	recCortado bool
+	veces      int32 // en la pila: cuántos q más, detrás de este, guardaron lo mismo
 	CTM        Matriz
 	Rec        *Recorte
 	Relleno    Color
@@ -81,6 +83,13 @@ type Estado struct {
 	Modo       Fusion
 	Mascara    *Cobertura
 	Texto      EstadoTexto
+}
+
+// mismo dice si dos estados son iguales, quitando lo que solo cuenta en la pila. Mira los octetos: puede decir que no sin que cambie nada.
+func (e *Estado) mismo(o *Estado) bool {
+	const ini = unsafe.Offsetof(e.CTM)
+	octetos := func(e *Estado) []byte { return unsafe.Slice((*byte)(unsafe.Pointer(e)), unsafe.Sizeof(*e))[ini:] }
+	return bytes.Equal(octetos(e), octetos(o))
 }
 
 // Interprete ejecuta un stream de contenido sobre un lienzo.
@@ -205,9 +214,9 @@ func (it *Interprete) base() Matriz {
 // Profundidad máxima de formularios y patrones anidados. La norma no pone tope; lo que cuestan lo mide gastar.
 const profMax = 1024
 
-// maxPila: estados que se guardan con q. La norma no pone tope, pero un contenido de millones de q no puede llenar la
+// maxPila: estados distintos que se guardan con q. La norma no pone tope, pero un contenido de millones de q no puede llenar la
 // memoria: de los que no caben se lleva la cuenta, para que sus Q no saquen los de otros.
-const maxPila = 1 << 15
+const maxPila = 1 << 18
 
 // profHonda: a partir de aquí, lo que se rellena cuenta como trabajo (ver gastar). Con unos pocos niveles que se llaman diez veces
 // cada uno, el contenido no llega al tope y los rellenos tardan minutos.
@@ -828,7 +837,10 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		it.recPend = 2
 	// ------------------------------------------------ estado
 	case "q":
-		if len(it.pila) >= maxPila {
+		if n := len(it.pila); n > 0 && it.sinGuardar == 0 && !gs.recCortado && it.pila[n-1].mismo(gs) {
+			it.pila[n-1].veces++
+			break
+		} else if n >= maxPila {
 			it.sinGuardar++
 			break
 		}
@@ -843,7 +855,11 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	case "Q": // una de más no hace nada
 		if it.sinGuardar > 0 {
 			it.sinGuardar--
-		} else if len(it.pila) > 0 {
+		} else if n := len(it.pila); n > 0 && it.pila[n-1].veces > 0 {
+			it.pila[n-1].veces--
+			it.gs = it.pila[n-1]
+			it.gs.recPropio, it.gs.veces = false, 0 // el recorte ya era de varios antes de ese q
+		} else if n > 0 {
 			it.gs = it.pila[len(it.pila)-1]
 			it.pila = it.pila[:len(it.pila)-1]
 			// El recorte solo era de dos por este q: vuelve a ser de uno.
