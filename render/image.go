@@ -137,9 +137,9 @@ func bordeSuave(exacta, ajustada Matriz, pix, pagina IRect) Matriz {
 	return m
 }
 
-// sinPareja: ninguna otra imagen de los recursos del contenido tiene el ancho o el alto de s. Los trozos en que se parte una
-// imagen comparten uno de los dos con sus vecinos; una sin pareja no es un trozo, no hay rendija que pueda quedar, y su
-// borde se suaviza como el de cualquier figura (ver ajustarPixeles).
+// sinPareja: s se pinta una sola vez, y ninguna otra imagen de los recursos del contenido tiene su ancho o su alto. Los trozos en
+// que se parte una imagen comparten uno de los dos con sus vecinos; una sin pareja no es un trozo, no hay rendija que pueda quedar,
+// y su borde se suaviza como el de cualquier figura (ver ajustarPixeles).
 func (it *Interprete) sinPareja(s *pdf.Stream) bool {
 	lados := func(s *pdf.Stream) (int, int) {
 		w, _ := pdf.Int(it.doc.Resolver(s.Dict["Width"]))
@@ -157,7 +157,44 @@ func (it *Interprete) sinPareja(s *pdf.Stream) bool {
 			n++
 		}
 	}
-	return n == 1 // ella misma
+	return n == 1 /* ella misma */ && !it.seRepite(s)
+}
+
+// seRepite dice si el contenido en curso pinta s más de una vez, o si a él lo pintan más de una vez.
+func (it *Interprete) seRepite(s *pdf.Stream) bool {
+	for n := 0; it != nil && n < 8; n++ {
+		veces := 0
+		for nombre, o := range it.doc.Dic(it.recursos["XObject"]) {
+			if it.doc.Str(o) == s {
+				b := it.cont
+				if it.flujo != nil {
+					b = it.flujo.Todo()
+				}
+				veces += contarDo(b, nombre)
+			}
+		}
+		if veces != 1 || it.activos == nil {
+			return veces > 1
+		}
+		s, it = it.activos.s, it.llama
+	}
+	return false
+}
+
+// contarDo cuenta los /nombre Do de b, hasta dos.
+func contarDo(b []byte, nombre pdf.Name) (n int) {
+	busca := []byte("/" + nombre)
+	for n < 2 {
+		i := bytes.Index(b, busca)
+		if i < 0 {
+			break
+		}
+		b = b[i+len(busca):]
+		if c := bytes.TrimLeft(b, "\x00\t\n\f\r "); len(c) < len(b) && len(c) >= 2 && c[0] == 'D' && c[1] == 'o' {
+			n++
+		}
+	}
+	return n
 }
 
 // ajustarPixeles estira hacia fuera, hasta píxeles enteros, el rectángulo en que cae una imagen que no está torcida. Es
