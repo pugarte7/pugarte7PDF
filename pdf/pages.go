@@ -3,6 +3,7 @@ package pdf
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"time"
 )
@@ -23,7 +24,7 @@ type Pagina struct {
 	UserUnit float64
 }
 
-// NumPaginas lee /Count de la raíz del árbol de páginas.
+// NumPaginas lee /Count de la raíz del árbol de páginas. Si no puede ser, las cuenta.
 func (d *Doc) NumPaginas() int {
 	raiz := d.Dic(d.Catalogo()["Pages"])
 	if raiz == nil {
@@ -31,11 +32,17 @@ func (d *Doc) NumPaginas() int {
 			return 0
 		}
 	}
-	n, _ := Int(d.Resolver(raiz["Count"]))
-	if n < 0 {
-		n = 0
+	if n, creible := d.cuenta(raiz, d.Arr(raiz["Kids"])); creible {
+		return n
 	}
-	return n
+	_, quedan, _ := d.buscarPagina(math.MaxInt, true)
+	return math.MaxInt - quedan
+}
+
+// cuenta lee /Count de un nodo con esos hijos, y dice si puede ser verdad.
+func (d *Doc) cuenta(nodo Dict, kids Array) (int, bool) {
+	n, ok := Int(d.Resolver(nodo["Count"]))
+	return n, ok && n >= len(kids)
 }
 
 // recuperarPaginas: el catálogo no lleva a ningún árbol de páginas. Se rehace la xref buscando los objetos por el
@@ -87,8 +94,6 @@ func (d *Doc) rect(o any) ([4]float64, bool) {
 	return r, true
 }
 
-// Pagina devuelve la página n (desde 1). Desciende por el árbol usando /Count para saltarse ramas enteras,
-// sin recursión: hay árboles de un millón de niveles.
 // herencia acumula los atributos heredables al bajar por el árbol de páginas.
 type herencia struct {
 	mb, cb       [4]float64
@@ -148,6 +153,7 @@ func (d *Doc) armarPagina(conAtributos []int, hoja int) *Pagina {
 	return h.pagina(d, nodo, Ref{N: hoja})
 }
 
+// Pagina devuelve la página n (desde 1): la hoja n del árbol, en orden.
 func (d *Doc) Pagina(n int) (*Pagina, error) {
 	if n < 1 {
 		return nil, errors.New("número de página inválido")
@@ -164,82 +170,90 @@ func (d *Doc) Pagina(n int) (*Pagina, error) {
 	if ok && p.Dict != nil {
 		return p, nil
 	}
-	k := n - 1
-	cat := d.Catalogo()
-	nodoRef, _ := cat["Pages"].(Ref)
-	nodo := d.Dic(cat["Pages"])
-	if nodo == nil {
+	if d.Dic(d.Catalogo()["Pages"]) == nil {
 		return nil, errors.New("sin árbol de páginas")
 	}
-	var h herencia
-	visitados := 0
-	for {
-		visitados++
-		if visitados > 50_000_000 {
-			return nil, errors.New("árbol de páginas cíclico")
+	p, _, saltos := d.buscarPagina(n-1, true)
+	if p == nil && saltos {
+		p, _, _ = d.buscarPagina(n-1, false)
+	}
+	if p == nil {
+		return nil, fmt.Errorf("página %d no encontrada", n)
+	}
+	return p, nil
+}
+
+// paso es un nodo del camino hasta una página: los hijos que le quedan y lo que estos heredan.
+type paso struct {
+	n     int // número de objeto; 0 si está escrito en su padre
+	kids  Array
+	h     herencia
+	antes int // páginas que faltaban por pasar al llegar a él
+}
+
+// buscarPagina da la hoja del árbol que tiene k delante; si no hay tantas, nil y las que faltan. Los /Count pueden mentir:
+// solo se usan, con contar, para pasar de largo un nodo sin mirar dentro. Sin recursión: hay árboles de un millón de niveles.
+func (d *Doc) buscarPagina(k int, contar bool) (p *Pagina, quedan int, saltos bool) {
+	camino := []paso{{kids: Array{d.Catalogo()["Pages"]}}}
+	dentro := map[int]bool{} // los nodos del camino, para no dar vueltas
+	hojas := map[int]int{}   // las de los nodos ya recorridos, que pueden salir otra vez
+	for len(camino) > 0 {
+		a := &camino[len(camino)-1]
+		if len(a.kids) == 0 {
+			if a.n > 0 {
+				delete(dentro, a.n)
+				hojas[a.n] = a.antes - k
+			}
+			camino = camino[:len(camino)-1]
+			continue
+		}
+		kid := a.kids[0]
+		a.kids = a.kids[1:]
+		ref, _ := kid.(Ref)
+		nodo := d.Dic(kid)
+		if nodo == nil {
+			nodo = d.Dic(d.Obj(ref.N)) // una página, aunque se pida con otra generación
+		}
+		if nodo == nil {
+			continue
+		}
+		h := a.h
+		kids, tipo := d.Arr(nodo["Kids"]), d.Nombre(nodo["Type"])
+		// Con /Type y /Kids que no casan, es una página si tiene contenido.
+		if kids == nil && tipo != "Pages" || nodo["Contents"] != nil && (kids == nil || tipo == "Page") {
+			if k == 0 {
+				h.tomar(d, nodo)
+				return h.pagina(d, nodo, ref), 0, saltos
+			}
+			k--
+			continue
+		}
+		if dentro[ref.N] {
+			continue
+		}
+		if n, visto := hojas[ref.N]; visto && n <= k {
+			k -= n
+			continue
+		}
+		if n, creible := d.cuenta(nodo, kids); contar && creible && n > 0 && n <= k {
+			k -= n
+			saltos = true
+			continue
 		}
 		h.tomar(d, nodo)
-		kids := d.Arr(nodo["Kids"])
-		if kids == nil {
-			// Es una hoja.
-			if k == 0 {
-				break
-			}
-			return nil, fmt.Errorf("página %d fuera del árbol", n)
+		camino = append(camino, paso{ref.N, kids, h, k})
+		if ref.N > 0 {
+			dentro[ref.N] = true
 		}
-		siguiente := Dict(nil)
-		var sigRef Ref
-		for _, kid := range kids {
-			kd := d.Dic(kid)
-			if kd == nil {
-				continue
-			}
-			esHoja := kd["Kids"] == nil
-			if t := d.Nombre(kd["Type"]); t == "Page" {
-				esHoja = true
-			} else if t == "Pages" {
-				esHoja = false
-			}
-			if esHoja {
-				if k == 0 {
-					siguiente = kd
-					sigRef, _ = kid.(Ref)
-					break
-				}
-				k--
-				continue
-			}
-			c, ok := Int(d.Resolver(kd["Count"]))
-			if !ok || c < 0 {
-				c = 0
-			}
-			if k < c {
-				siguiente = kd
-				sigRef, _ = kid.(Ref)
-				break
-			}
-			k -= c
-		}
-		if siguiente == nil {
-			return nil, fmt.Errorf("página %d no encontrada", n)
-		}
-		if siguiente["Kids"] == nil || d.Nombre(siguiente["Type"]) == "Page" {
-			h.tomar(d, siguiente)
-			nodo = siguiente
-			nodoRef = sigRef
-			break
-		}
-		nodo = siguiente
-		nodoRef = sigRef
 	}
-	return h.pagina(d, nodo, nodoRef), nil
+	return nil, k, saltos
 }
 
 // Contenido devuelve los bytes de /Contents ya descomprimidos y unidos (con un blanco entre trozos).
 func (d *Doc) Contenido(p *Pagina) ([]byte, error) {
 	switch c := d.Resolver(p.Dict["Contents"]).(type) {
 	case *Stream:
-		return Decodificar(c, d)
+		return d.Contents(c, math.MaxInt)
 	case Array:
 		// Se juntan con una sola copia (y ninguna si solo hay uno): con contenidos de cientos de MB, crecer
 		// a base de append los copia varias veces.
@@ -255,7 +269,7 @@ func (d *Doc) Contenido(p *Pagina) ([]byte, error) {
 			b, ok := vistos[s]
 			if !ok {
 				var err error
-				if b, err = Decodificar(s, d); err != nil {
+				if b, err = d.Contents(s, math.MaxInt); err != nil {
 					continue
 				}
 				vistos[s] = b
@@ -269,7 +283,7 @@ func (d *Doc) Contenido(p *Pagina) ([]byte, error) {
 		out := make([]byte, 0, total)
 		for _, b := range partes {
 			out = append(out, b...)
-			out = append(out, '\n')
+			out = append(out, ' ') // y no un fin de línea, que acabaría un comentario
 		}
 		return out, nil
 	}

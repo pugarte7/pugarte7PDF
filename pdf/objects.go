@@ -35,13 +35,16 @@ func Num(o any) (float64, bool) {
 	return 0, false
 }
 
+// maxInt: los reales mayores, que ya no son exactos, se quedan en él, y así caben sus sumas con posiciones y largos.
+const maxInt = 1 << 53
+
 // Int convierte un número PDF a entero (los reales se truncan).
 func Int(o any) (int, bool) {
 	switch v := o.(type) {
 	case int:
 		return v, true
 	case float64:
-		return int(v), true
+		return int(max(-maxInt, min(maxInt, v))), true
 	}
 	return 0, false
 }

@@ -285,9 +285,12 @@ func (p *parser) palabra() []byte {
 	return p.b[p.i:j]
 }
 
+// maxProf: cuántos diccionarios y arrays van unos dentro de otros, como mucho. Con más, lo de dentro no se lee.
+const maxProf = 500
+
 // objeto lee un objeto directo. Las referencias "n g R" se reconocen mirando hacia delante.
 func (p *parser) objeto(prof int) (any, error) {
-	if prof > 500 {
+	if prof > maxProf {
 		p.i++ // siempre se avanza: un diccionario sigue leyendo tras un error, y no acabaría
 		return nil, errSintaxis
 	}
@@ -423,13 +426,7 @@ func (p *parser) dic(prof int) (any, error) {
 	// ¿Es un stream?
 	k := SaltarBlancos(p.b, p.i)
 	if k+6 <= len(p.b) && bytes.Equal(p.b[k:k+6], []byte("stream")) {
-		k += 6
-		if k < len(p.b) && p.b[k] == '\r' {
-			k++
-		}
-		if k < len(p.b) && p.b[k] == '\n' {
-			k++
-		}
+		k = inicioDatos(p.b, k+6)
 		n := -1
 		if p.doc != nil {
 			if l, ok := Int(p.doc.longitud(d["Length"], p.sinStms)); ok {
@@ -439,7 +436,7 @@ func (p *parser) dic(prof int) (any, error) {
 			n = l
 		}
 		fin := -1
-		if n >= 0 && k+n <= len(p.b) {
+		if n >= 0 && n <= len(p.b)-k {
 			// Comprobamos que detrás venga endstream.
 			e := SaltarBlancos(p.b, k+n)
 			if e+9 <= len(p.b) && bytes.Equal(p.b[e:e+9], []byte("endstream")) {
@@ -464,6 +461,25 @@ func (p *parser) dic(prof int) (any, error) {
 		return &Stream{Dict: d, Raw: p.b[k:fin]}, nil
 	}
 	return d, nil
+}
+
+// inicioDatos dice dónde empiezan los datos de un stream si su palabra clave acaba en k: tras el fin de línea, que puede
+// llevar blancos delante.
+func inicioDatos(b []byte, k int) int {
+	i := k
+	for i < len(b) && esBlanco[b[i]] && b[i] != '\r' && b[i] != '\n' {
+		i++
+	}
+	if i == len(b) || !esBlanco[b[i]] {
+		return k
+	}
+	if b[i] == '\r' {
+		i++
+	}
+	if i < len(b) && b[i] == '\n' {
+		i++
+	}
+	return i
 }
 
 // ObjetoDirecto lee un objeto directo (array, diccionario, número...) en b[i:], sin resolver referencias.

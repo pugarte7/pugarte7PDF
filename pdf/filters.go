@@ -58,12 +58,18 @@ func (d *Doc) UltimoFiltro(s *Stream) (Name, Dict) {
 	return fs[len(fs)-1], ps[len(fs)-1]
 }
 
+// maxFiltros: los que puede llevar un stream. Cada uno gasta memoria, y los de verdad llevan dos o tres.
+const maxFiltros = 32
+
 // Lector devuelve los datos del stream con todos los filtros aplicados salvo los de imagen (DCT, JPX...),
 // que se dejan para quien sepa tratarlos. Para streams grandes conviene leer de aquí en vez de usar
 // Decodificar.
 func (d *Doc) Lector(s *Stream) (io.Reader, error) {
 	var r io.Reader = bytes.NewReader(s.Raw)
 	fs, ps := d.filtros(s)
+	if len(fs) > maxFiltros {
+		return nil, fmt.Errorf("%d filtros", len(fs))
+	}
 	for k, f := range fs {
 		p := ps[k]
 		var err error
@@ -74,13 +80,11 @@ func (d *Doc) Lector(s *Stream) (io.Reader, error) {
 				r = conPredictor(r, p, d)
 			}
 		case "LZWDecode", "LZW":
-			early := 1
-			if p != nil {
-				if v, ok := Int(p["EarlyChange"]); ok {
-					early = v
-				}
+			early := p["EarlyChange"]
+			if d != nil {
+				early = d.Resolver(early)
 			}
-			if early == 0 {
+			if v, ok := Int(early); ok && v == 0 {
 				r = lzw.NewReader(r, lzw.MSB, 8)
 			} else {
 				r = newLZW(r)
@@ -139,21 +143,24 @@ func DecodificarHasta(s *Stream, d *Doc, tope int) ([]byte, error) { return deco
 func (d *Doc) soloFlate(s *Stream) *Stream {
 	fs, ps := d.filtros(s)
 	k := len(fs) - 1
-	if k < 1 || fs[k] != "FlateDecode" && fs[k] != "Fl" || !sinPredictor(d, ps[k]) {
+	if k < 1 || k >= maxFiltros || fs[k] != "FlateDecode" && fs[k] != "Fl" || !sinPredictor(d, ps[k]) {
 		return s
 	}
-	antes := &Stream{Dict: Dict{}, Raw: s.Raw}
+	b, err := decodificar(primeros(s, fs, ps, k), d, s.Tope())
+	if err != nil {
+		return s
+	}
+	return &Stream{Dict: Dict{"Filter": Name("FlateDecode")}, Raw: b}
+}
+
+// primeros es s solo con los k primeros de sus filtros.
+func primeros(s *Stream, fs []Name, ps []Dict, k int) *Stream {
 	var f, p Array
 	for i := range k {
 		f = append(f, fs[i])
 		p = append(p, ps[i])
 	}
-	antes.Dict["Filter"], antes.Dict["DecodeParms"] = f, p
-	b, err := decodificar(antes, d, s.Tope())
-	if err != nil {
-		return s
-	}
-	return &Stream{Dict: Dict{"Filter": Name("FlateDecode")}, Raw: b}
+	return &Stream{Dict: Dict{"Filter": f, "DecodeParms": p}, Raw: s.Raw}
 }
 
 func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {
@@ -271,16 +278,25 @@ func conPredictor(r io.Reader, p Dict, d *Doc) io.Reader {
 	if pred < 2 {
 		return r
 	}
-	colores, bpc, cols := num("Colors", 1), num("BitsPerComponent", 8), num("Columns", 1)
-	bpp := (colores*bpc + 7) / 8
-	fila := (colores*bpc*cols + 7) / 8
-	if bpp < 1 || fila < 1 || fila > 1<<28 {
+	colores, bpc := num("Colors", 1), num("BitsPerComponent", 8)
+	bpp, fila := filaPredictor(colores, bpc, num("Columns", 1))
+	if fila == 0 {
 		return r
 	}
 	if pred == 2 {
 		return &tiffPred{r: r, bpp: bpp, fila: make([]byte, fila), bpc: bpc, colores: colores}
 	}
 	return &pngPred{r: bufio.NewReaderSize(r, 1<<16), bpp: bpp, prev: make([]byte, fila), cur: make([]byte, fila+1), sal: make([]byte, fila)}
+}
+
+// filaPredictor da los octetos de un píxel y de una fila; 0 si no puede haberla o si pasa de 16 MB, que se reservan varias
+// veces haya o no datos. Cada factor se mira antes de multiplicar.
+func filaPredictor(colores, bpc, cols int) (bpp, fila int) {
+	const m = 16 << 20 * 8
+	if min(colores, bpc, cols) < 1 || max(colores, bpc, cols) > m || colores*bpc > m || colores*bpc*cols > m {
+		return 0, 0
+	}
+	return (colores*bpc + 7) / 8, (colores*bpc*cols + 7) / 8
 }
 
 type pngPred struct {
@@ -300,15 +316,16 @@ func (p *pngPred) Read(out []byte) (int, error) {
 			p.pend = p.pend[c:]
 			continue
 		}
-		if _, err := io.ReadFull(p.r, p.cur); err != nil {
+		k, _ := io.ReadFull(p.r, p.cur)
+		if k < 2 {
 			if n > 0 {
 				return n, nil
 			}
 			return 0, io.EOF
 		}
-		desfiltrar(p.cur[0], p.sal, p.cur[1:], p.prev, p.bpp)
+		desfiltrar(p.cur[0], p.sal[:k-1], p.cur[1:k], p.prev, p.bpp) // la última puede venir a medias
 		p.prev, p.sal = p.sal, p.prev
-		p.pend = p.prev
+		p.pend = p.prev[:k-1]
 	}
 	return n, nil
 }
@@ -321,9 +338,9 @@ type tiffPred struct {
 	pend         []byte
 }
 
-// sumar deshace el predictor 2 de TIFF en la fila: a cada muestra se le suma la del mismo color del píxel de la izquierda.
-func (p *tiffPred) sumar() {
-	f, n := p.fila, p.colores
+// sumar deshace el predictor 2 de TIFF en la fila f: a cada muestra se le suma la del mismo color del píxel de la izquierda.
+func (p *tiffPred) sumar(f []byte) {
+	n := p.colores
 	switch p.bpc {
 	case 8:
 		for i := n; i < len(f); i++ {
@@ -348,11 +365,12 @@ func (p *tiffPred) sumar() {
 
 func (p *tiffPred) Read(out []byte) (int, error) {
 	if len(p.pend) == 0 {
-		if _, err := io.ReadFull(p.r, p.fila); err != nil {
+		k, _ := io.ReadFull(p.r, p.fila)
+		if k == 0 {
 			return 0, io.EOF
 		}
-		p.sumar()
-		p.pend = p.fila
+		p.pend = p.fila[:k] // la última puede venir a medias
+		p.sumar(p.pend)
 	}
 	n := copy(out, p.pend)
 	p.pend = p.pend[n:]

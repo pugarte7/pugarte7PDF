@@ -68,25 +68,15 @@ func (d *Doc) leerCifrado() (*cifrado, error) {
 	}
 	V, _ := Int(d.Resolver(e["V"]))
 	R, _ := Int(d.Resolver(e["R"]))
-	bits, ok := Int(d.Resolver(e["Length"]))
-	if !ok || bits < 40 {
-		bits = 40
-	}
 	meta := true
 	if b, ok := d.Resolver(e["EncryptMetadata"]).(bool); ok {
 		meta = b
 	}
 	c.metaEnClaro = !meta
 	switch V {
-	case 1:
-		bits = 40
-		c.stm, c.str = cifRC4, cifRC4
-	case 2, 3:
+	case 1, 2, 3:
 		c.stm, c.str = cifRC4, cifRC4
 	case 4, 5:
-		if V == 4 {
-			bits = 128
-		}
 		for n, v := range d.Dic(e["CF"]) {
 			switch d.Nombre(d.Dic(v)["CFM"]) {
 			case "V2":
@@ -130,41 +120,84 @@ func (d *Doc) leerCifrado() (*cifrado, error) {
 	if len(O) < 32 {
 		return nil, errors.New("diccionario /Encrypt inválido")
 	}
-	n := min(bits/8, 16)
-	if R < 3 {
-		n = 5
-	}
 	P, _ := d.Num(e["P"])
 	var id []byte
 	if a := d.Arr(d.Trailer["ID"]); len(a) > 0 {
 		s, _ := d.Resolver(a[0]).(String)
 		id = []byte(s)
 	}
-	// La contraseña vacía puede ser la del usuario o la del propietario, con la que se saca de /O la del usuario.
-	for _, usuario := range [][]byte{rellenoClave, usuarioDeO(O[:32], n, R)} {
-		h := md5.New()
-		h.Write(usuario)
-		h.Write(O[:32])
-		var p4 [4]byte
-		binary.LittleEndian.PutUint32(p4[:], uint32(int64(P)))
-		h.Write(p4[:])
-		h.Write(id)
-		if R >= 4 && !meta {
-			h.Write([]byte{0xFF, 0xFF, 0xFF, 0xFF})
-		}
-		k := h.Sum(nil)
-		if R >= 3 {
-			for range 50 {
-				s := md5.Sum(k[:n])
-				copy(k, s[:])
+	var p4 [4]byte
+	binary.LittleEndian.PutUint32(p4[:], uint32(int64(P)))
+	// /Length puede faltar, estar en octetos o no ser la de la clave: si con la suya no sale /U, vale la que lo dé.
+	suya := 5
+	if v, _ := Int(d.Resolver(e["Length"])); V == 4 {
+		suya = 16
+	} else if v >= 40 {
+		suya = min(v/8, 16)
+	}
+	for _, n := range []int{suya, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5} {
+		// La contraseña vacía puede ser la del usuario o la del propietario, con la que se saca de /O la del usuario.
+		for _, usuario := range [][]byte{rellenoClave, usuarioDeO(O[:32], n, R)} {
+			h := md5.New()
+			h.Write(usuario)
+			h.Write(O[:32])
+			h.Write(p4[:])
+			h.Write(id)
+			if R >= 4 && !meta {
+				h.Write([]byte{0xFF, 0xFF, 0xFF, 0xFF})
 			}
-		}
-		c.clave = k[:n]
-		if c.claveBuena(U, id, R) {
-			return c, nil
+			k := h.Sum(nil)
+			if R >= 3 {
+				for range 50 {
+					s := md5.Sum(k[:n])
+					copy(k, s[:])
+				}
+			}
+			c.clave = k[:n]
+			if c.claveBuena(U, id, R) {
+				if V == 4 && n < 16 {
+					d.alargarClave(c)
+				}
+				return c, nil
+			}
 		}
 	}
 	return c, errContrasena
+}
+
+// alargarClave: con V 4 y una clave corta, Acrobat saca las de los objetos de ella con ceros hasta 16 octetos. No lo dice en
+// ningún sitio: se ve en cuál de las dos descomprime el primer stream Flate, o sale texto de uno sin filtros.
+func (d *Doc) alargarClave(c *cifrado) {
+	larga := *c
+	larga.clave = append(slices.Clone(c.clave), make([]byte, 16-len(c.clave))...)
+	probados := 0
+	for n := 1; n < len(d.xref) && probados < 20; n++ {
+		if d.xref[n].tipo != 1 {
+			continue
+		}
+		s, _ := d.Obj(n).(*Stream) // aún sin descifrar
+		if s == nil || len(s.Raw) == 0 {
+			continue
+		}
+		gen, _, _ := d.lugar(n)
+		seAbre := func(c *cifrado) bool {
+			v := &Stream{Dict: Dict{"Type": s.Dict["Type"], "Filter": s.Dict["Filter"], "DecodeParms": s.Dict["DecodeParms"]}, Raw: s.Raw}
+			c.objeto(d, v, n, gen, false)
+			fs, _ := d.filtros(v)
+			if len(fs) == 0 {
+				return looksLikeContent(v.Raw)
+			}
+			_, err := inflarRapido(v.Raw, 4096)
+			return err == nil && (fs[0] == "FlateDecode" || fs[0] == "Fl")
+		}
+		if ceros := seAbre(&larga); ceros != seAbre(c) {
+			if ceros {
+				c.clave = larga.clave
+			}
+			return
+		}
+		probados++
+	}
 }
 
 // usuarioDeO saca de /O la contraseña del usuario, ya rellena, con la del propietario vacía (algoritmo 7).
@@ -258,11 +291,13 @@ func (c *cifrado) bytes(b []byte, n, g int, m metodoCifrado) []byte {
 	k := c.clave
 	if m != cifAES256 {
 		k = append(append(make([]byte, 0, len(k)+9), k...), byte(n), byte(n>>8), byte(n>>16), byte(g), byte(g>>8))
+		largo := min(len(c.clave)+5, 16)
 		if m == cifAES {
 			k = append(k, "sAlT"...)
+			largo = 16
 		}
 		s := md5.Sum(k)
-		k = s[:min(len(c.clave)+5, 16)]
+		k = s[:largo]
 	}
 	if m == cifRC4 {
 		return rc4De(k, b)
@@ -284,40 +319,42 @@ func (c *cifrado) bytes(b []byte, n, g int, m metodoCifrado) []byte {
 	return out
 }
 
-// objeto descifra las cadenas y el stream del objeto o, que es el n g.
-func (c *cifrado) objeto(o any, n, g int) any {
+// objeto descifra las cadenas y el stream del objeto o, que es el n g. sinStms: ver longitud.
+func (c *cifrado) objeto(d *Doc, o any, n, g int, sinStms bool) any {
 	switch v := o.(type) {
 	case String:
 		return String(c.bytes([]byte(v), n, g, c.str))
 	case Array:
 		for i := range v {
-			v[i] = c.objeto(v[i], n, g)
+			v[i] = c.objeto(d, v[i], n, g, sinStms)
 		}
 	case Dict:
 		for k := range v {
-			v[k] = c.objeto(v[k], n, g)
+			v[k] = c.objeto(d, v[k], n, g, sinStms)
 		}
 	case *Stream:
 		t, _ := v.Dict["Type"].(Name)
 		if t == "XRef" {
 			return v
 		}
-		c.objeto(v.Dict, n, g)
+		c.objeto(d, v.Dict, n, g, sinStms)
 		m := c.stm
 		if t == "Metadata" && c.metaEnClaro {
 			m = cifNinguno
 		}
-		// Un filtro /Crypt propio manda sobre el del documento.
-		f, prm := v.Dict["Filter"], v.Dict["DecodeParms"]
+		// Un filtro /Crypt propio manda sobre el del documento. Lo que vaya por referencia se lee como un /Length: por Resolver,
+		// un filtro que lleva al propio stream no acabaría.
+		valor := func(o any) any { return d.longitud(o, sinStms) }
+		f, prm := valor(v.Dict["Filter"]), valor(v.Dict["DecodeParms"])
 		if a, ok := f.(Array); ok && len(a) > 0 {
-			f = a[0]
+			f = valor(a[0])
 			if p, ok := prm.(Array); ok && len(p) > 0 {
-				prm = p[0]
+				prm = valor(p[0])
 			}
 		}
 		if f == Name("Crypt") {
 			p, _ := prm.(Dict)
-			nm, _ := p["Name"].(Name)
+			nm, _ := valor(p["Name"]).(Name)
 			m = c.filtroCF[nm]
 		}
 		v.Raw = c.bytes(v.Raw, n, g, m)

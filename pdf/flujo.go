@@ -129,13 +129,18 @@ func (d *Doc) FlujoDe(s *Stream) (*Flujo, *Stream) {
 // holguraFlujo: cuántas veces lo estimado se reserva (con un tope de 4 GB de más).
 const holguraFlujo = 4
 
-// flujoDe empieza a descomprimir partes (juntándolas como Contenido) en un búfer de est bytes, que crece
-// si no basta.
-func (d *Doc) flujoDe(partes []*Stream, varias bool, est int) *Flujo {
+func nuevoFlujo(est int) *Flujo {
 	// Con holgura: la memoria que no se llega a tocar no cuesta nada, y lo que no cabe no se entrega hasta el final.
 	f := &Flujo{b: make([]byte, min(est*holguraFlujo, est+4<<30)), hechos: map[int]int{}}
 	f.est.Store(int64(est))
 	f.cond.L = &f.mu
+	return f
+}
+
+// flujoDe empieza a descomprimir partes (juntándolas como Contenido) en un búfer de est bytes, que crece
+// si no basta.
+func (d *Doc) flujoDe(partes []*Stream, varias bool, est int) *Flujo {
+	f := nuevoFlujo(est)
 	if d == nil {
 		go f.producir(d, partes, varias)
 		return f
@@ -191,7 +196,7 @@ func (f *Flujo) producir(d *Doc, partes []*Stream, varias bool) {
 			}
 			go func() {
 				defer close(p.hecho)
-				p.b, p.err = Decodificar(p.s, d)
+				p.b, p.err = d.Contents(p.s, math.MaxInt)
 			}()
 		}
 	}
@@ -206,28 +211,22 @@ func (f *Flujo) producir(d *Doc, partes []*Stream, varias bool) {
 		}
 		<-p.hecho
 		n, ok := p.n, p.ok
-		if !ok {
-			// Como Decodificar: lo que no sea Flate grande, o si el inflador rápido falla (entonces el
-			// camino lento da los mismos bytes al principio y solo se copia lo que falte).
-			if p.grande {
-				p.b, p.err = Decodificar(p.s, d)
+		if p.grande && !ok {
+			// El inflador rápido ha fallado: el camino lento da los mismos bytes al principio, y solo se copia lo que falte.
+			f.mu.Lock()
+			clear(f.hechos)
+			f.mu.Unlock()
+			if r, err := d.Lector(p.s); err == nil {
+				n, ok = f.drip(base, &readDrip{r, make([]byte, dripSize)}, max(maxDripped, 100*len(p.s.Raw))), true
 			}
-			if p.err == nil {
-				f.mu.Lock()
-				hay := max(0, f.listo-base)
-				clear(f.hechos)
-				f.mu.Unlock()
-				if hay < len(p.b) {
-					f.poner(base+hay, p.b[hay:])
-				}
-			}
-			n = len(p.b)
-			ok = p.err == nil
+		} else if !p.grande && p.err == nil {
+			f.poner(base, p.b)
+			n, ok = len(p.b), true
 		}
 		if ok {
 			base += n
 			if varias {
-				f.poner(base, []byte{'\n'})
+				f.poner(base, []byte{' '})
 				base++
 			}
 		}
@@ -256,6 +255,15 @@ type parteFlujo struct {
 // hechas las partes de delante). Devuelve el largo y si fue bien.
 func (f *Flujo) inflarEn(donde chan int, raw []byte) (int, bool) {
 	var base int
+	bomba := func() (int, bool) {
+		n := f.drip(base, newFlateDrip(raw), maxDripped)
+		f.est.Store(int64(base + n + f.tras))
+		return n, true
+	}
+	if muyComprimido(raw) {
+		base = <-donde
+		return bomba()
+	}
 	var b []byte // el búfer: no cambia desde que se sabe la base, solo crece entre partes
 	situar := sync.OnceFunc(func() { base = <-donde; b = f.b })
 	var fuera sobrante
@@ -285,6 +293,12 @@ func (f *Flujo) inflarEn(donde chan int, raw []byte) (int, bool) {
 	situar()
 	if err != nil {
 		return 0, false
+	}
+	if total > max(maxDripped/2, min(3*maxDripped, 100*int64(len(raw)))) {
+		f.mu.Lock()
+		clear(f.hechos)
+		f.mu.Unlock()
+		return bomba()
 	}
 	if fuera.tirado || fuera.partes != nil {
 		f.asegurar(base + int(total))

@@ -4,18 +4,18 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
 )
 
-// Entrada de la tabla xref. tipo 1: off es la posición en el fichero; tipo 2: off es el número del object
-// stream e idx el índice dentro de él.
+// Entrada de la tabla xref. tipo 1: off es la posición en el fichero e idx la generación; tipo 2: off es el número del
+// object stream e idx el índice dentro de él.
 type entrada struct {
 	off  int64
 	idx  int32
@@ -42,11 +42,17 @@ type Doc struct {
 	// segundo desde todos los hilos.
 	repetidos [256]atomic.Pointer[objRepetido]
 	stms      map[int]*objStm
+	enStms    int // lo que ocupan, descomprimidos
 	mapeo     bool
 	enCurso   sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
 	cif       *cifrado       // nil si no está cifrado
-	buscados  atomic.Int32   // ver buscarObj
-	mirados   atomic.Int64   // octetos leídos por leerDirecto (ver topeMirados)
+	filas     int            // entradas leídas de los streams de la tabla (ver maxFilas)
+	reusados  bool           // la tabla tiene objetos en uso con generación (ver anticuada)
+	sinTabla  bool           // una de sus secciones no se pudo leer (ver completar)
+	sinOculta bool           // y es la de un /XRefStm
+	scanOnce  sync.Once
+	scan      *scan        // ver scanned
+	mirados   atomic.Int64 // octetos leídos por leerDirecto (ver topeMirados)
 
 	// PasosFuentes: los que llevan dados los programas de sus fuentes. Los cuenta quien los ejecuta.
 	PasosFuentes atomic.Int64
@@ -103,6 +109,8 @@ func abrir(d *Doc) (doc *Doc, err error) {
 			}
 			return nil, fmt.Errorf("xref: %v", err)
 		}
+	} else if d.incompleta() {
+		d.completar()
 	}
 	if d.Trailer["Encrypt"] != nil {
 		if err := d.prepararCifrado(); err != nil {
@@ -139,7 +147,7 @@ func (d *Doc) EnSegundoPlano(f func()) {
 }
 
 func (d *Doc) ponerEntrada(num int, e entrada) {
-	if num < 0 || num > 1<<28 {
+	if num < 0 || num > maxObject {
 		return
 	}
 	if num >= len(d.xref) {
@@ -156,7 +164,18 @@ func (d *Doc) ponerEntrada(num int, e entrada) {
 	}
 }
 
-func (d *Doc) leerXref() error {
+// enUso apunta en la tabla dónde está el objeto num, y su generación.
+func (d *Doc) enUso(num int, off, gen int64) {
+	d.xref[num] = entrada{off: off, idx: int32(max(0, min(gen, 1<<16))), tipo: 1}
+	d.reusados = d.reusados || gen > 0
+}
+
+func (d *Doc) leerXref() (err error) {
+	defer func() {
+		if r := recover(); r != nil { // algo mal que no se ha previsto: se rehace como las demás rotas
+			err = fmt.Errorf("%v", r)
+		}
+	}()
 	b := d.Datos
 	ini := len(b) - 2048
 	if ini < 0 {
@@ -173,31 +192,26 @@ func (d *Doc) leerXref() error {
 	}
 	vistos := map[int]bool{}
 	pos := o
-	for n := 0; n < 1000; n++ {
-		if pos <= 0 || pos >= len(b) || vistos[pos] {
+	for {
+		if vistos[pos] {
+			d.sinTabla = true
 			break
 		}
 		vistos[pos] = true
-		var tr Dict
-		var err error
-		i := SaltarBlancos(b, pos)
-		if bytes.HasPrefix(b[i:], []byte("xref")) {
-			tr, err = d.xrefClasica(i + 4)
-		} else {
-			tr, err = d.xrefStream(i)
-		}
+		tr, err := d.seccion(pos)
 		if err != nil {
 			if d.Trailer == nil {
 				return err
 			}
+			d.sinTabla = true
 			break
 		}
 		if d.Trailer == nil {
 			d.Trailer = tr
 		}
-		if xs, ok := tr["XRefStm"].(int); ok {
-			if _, err := d.xrefStream(xs); err != nil {
-				_ = err
+		if xs, ok := Int(tr["XRefStm"]); ok {
+			if _, err := d.seccion(xs); err != nil {
+				d.sinTabla, d.sinOculta = true, true
 			}
 		}
 		prev, ok := Int(tr["Prev"])
@@ -209,10 +223,76 @@ func (d *Doc) leerXref() error {
 		}
 		pos = prev
 	}
-	if d.Trailer == nil {
-		return errors.New("sin trailer")
-	}
 	return nil
+}
+
+// seccion lee la sección de la tabla que empieza en pos, clásica o en un stream, y devuelve su trailer.
+func (d *Doc) seccion(pos int) (Dict, error) {
+	if pos <= 0 || pos >= len(d.Datos) {
+		return nil, errors.New("sección de la xref fuera del fichero")
+	}
+	i := SaltarBlancos(d.Datos, pos)
+	if bytes.HasPrefix(d.Datos[i:], []byte("xref")) {
+		return d.xrefClasica(i + 4)
+	}
+	return d.xrefStream(i)
+}
+
+// incompleta dice si pueden faltar objetos en la tabla: alguna sección no se pudo leer, o el catálogo no está donde dice,
+// y hay números de los que no dice nada.
+func (d *Doc) incompleta() bool {
+	if !d.sinTabla {
+		r, ok := d.Trailer["Root"].(Ref)
+		if !ok || d.enSuSitio(r.N) {
+			return false
+		}
+	}
+	if d.sinOculta {
+		return true
+	}
+	size, ok := Int(d.Trailer["Size"])
+	for n := 1; n < size; n++ {
+		if n >= len(d.xref) || d.xref[n].tipo == 0 {
+			return true
+		}
+	}
+	return !ok
+}
+
+// enSuSitio dice si en el sitio que la tabla da al objeto n está él (o el object stream en que va).
+func (d *Doc) enSuSitio(n int) bool {
+	if n <= 0 || n >= len(d.xref) {
+		return false
+	}
+	if e := d.xref[n]; e.tipo == 2 {
+		n = int(e.off)
+		if n <= 0 || n >= len(d.xref) {
+			return false
+		}
+	}
+	num, _, _, ok := d.cabeceraObj(int(d.xref[n].off))
+	return ok && num == n
+}
+
+// completar añade a la tabla los objetos que hay en el fichero y ella no tiene. En una híbrida, los que solo están en su
+// /XRefStm figuran como libres (7.5.8.4): sin él, los libres se buscan también.
+func (d *Doc) completar() {
+	suyas := d.xref
+	if d.sinOculta {
+		for n := range suyas {
+			if suyas[n].tipo == 3 {
+				suyas[n].tipo = 0
+			}
+		}
+	}
+	d.xref = slices.Clone(d.scanned().objs)
+	d.xref = append(d.xref, make([]entrada, max(0, len(suyas)-len(d.xref)))...)
+	for n, e := range suyas {
+		if e.tipo != 0 {
+			d.xref[n] = e
+		}
+	}
+	d.recuperarComprimidos(d.Trailer, suyas)
 }
 
 func (d *Doc) xrefClasica(i int) (Dict, error) {
@@ -255,8 +335,7 @@ func (d *Doc) xrefClasica(i int) (Dict, error) {
 			if !ok {
 				return nil, errors.New("entrada xref inválida")
 			}
-			j = SaltarBlancos(b, j)
-			_, j, _ = LeerNumero(b, j)
+			g, j, _ := LeerNumero(b, SaltarBlancos(b, j))
 			j = SaltarBlancos(b, j)
 			if j >= len(b) {
 				return nil, errors.New("xref truncada")
@@ -272,13 +351,18 @@ func (d *Doc) xrefClasica(i int) (Dict, error) {
 				continue
 			}
 			if tipo == 'n' && num < len(d.xref) && d.xref[num].tipo == 0 {
-				d.xref[num] = entrada{off: int64(ofs), tipo: 1}
+				gen, _ := Int(g)
+				d.enUso(num, int64(ofs), int64(gen))
 			} else if tipo == 'f' && num < len(d.xref) && d.xref[num].tipo == 0 {
 				d.xref[num].tipo = 3 // libre: bloquea entradas más antiguas
 			}
 		}
 	}
 }
+
+// maxFilas: las entradas que se leen de los streams de la tabla, si no hay más que octetos en el fichero. Unos KB pueden dar
+// miles de millones; sin las que falten, los objetos se buscan (ver completar).
+var maxFilas = 4 << 20
 
 func (d *Doc) xrefStream(i int) (Dict, error) {
 	b := d.Datos
@@ -303,10 +387,6 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 	s, ok := o.(*Stream)
 	if !ok {
 		return nil, errors.New("xref stream: no es un stream")
-	}
-	datos, err := DecodificarAcotado(s, nil)
-	if err != nil {
-		return nil, err
 	}
 	w, ok := s.Dict["W"].(Array)
 	if !ok || len(w) < 3 {
@@ -333,6 +413,23 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 			indice = append(indice, n)
 		}
 	}
+	// Solo se descomprime hasta la última entrada que puede ser de un objeto, y sin pasar de maxFilas con las de antes.
+	filas, utiles := 0, 0
+	for k := 0; k+1 < len(indice); k += 2 {
+		primero, cuenta := indice[k], max(0, min(indice[k+1], 1<<32))
+		if primero <= maxObject && primero+cuenta > 1 {
+			utiles = filas + min(cuenta, maxObject+1-primero)
+		}
+		filas += cuenta
+	}
+	quedan := max(maxFilas, len(b)) - d.filas
+	datos, err := DecodificarHasta(s, nil, min(max(1, min(utiles, quedan+1)*total), s.Tope()))
+	if err != nil {
+		return nil, err
+	}
+	if d.filas += len(datos) / total; len(datos)/total > quedan {
+		return nil, errors.New("xref stream: demasiadas entradas")
+	}
 	campo := func(p []byte) int64 {
 		var v int64
 		for _, c := range p {
@@ -342,14 +439,11 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 	}
 	pos := 0
 	for k := 0; k+1 < len(indice); k += 2 {
-		primero, cuenta := indice[k], indice[k+1]
+		primero, cuenta := indice[k], min(indice[k+1], (len(datos)-pos)/total)
 		if cuenta > 0 {
-			d.ponerEntrada(primero+cuenta-1, entrada{})
+			d.ponerEntrada(min(primero+cuenta-1, maxObject), entrada{}) // reserva
 		}
 		for n := 0; n < cuenta; n++ {
-			if pos+total > len(datos) {
-				break
-			}
 			fila := datos[pos : pos+total]
 			pos += total
 			tipo := int64(1)
@@ -359,94 +453,41 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 			f1 := campo(fila[ws[0] : ws[0]+ws[1]])
 			f2 := campo(fila[ws[0]+ws[1]:])
 			num := primero + n
-			if num == 0 || num >= len(d.xref) || d.xref[num].tipo != 0 {
+			if num <= 0 || num >= len(d.xref) || d.xref[num].tipo != 0 {
 				continue
 			}
 			switch tipo {
-			case 0:
-				d.xref[num].tipo = 3
 			case 1:
-				d.xref[num] = entrada{off: f1, tipo: 1}
+				d.enUso(num, f1, f2)
 			case 2:
 				d.xref[num] = entrada{off: f1, idx: int32(f2), tipo: 2}
+			default: // libre, o de los que aún no existen, que son null (7.5.8.3)
+				d.xref[num].tipo = 3
 			}
 		}
 	}
 	return s.Dict, nil
 }
 
-// reconstruir busca "n g obj" en todo el fichero cuando la xref está rota.
+// reconstruir hace la tabla con lo que hay en el fichero cuando la suya está rota.
 func (d *Doc) reconstruir() error {
-	b := d.Datos
-	d.xref = nil
+	s := d.scanned()
+	d.xref = slices.Clone(s.objs)
 	d.Trailer = nil
 	var tr Dict
-	for i := 0; i < len(b); {
-		k := bytes.Index(b[i:], []byte("obj"))
-		if k < 0 {
-			break
-		}
-		k += i
-		i = k + 3
-		// Retrocede: blancos, generación, blancos, número.
-		j := k - 1
-		for j >= 0 && esBlanco[b[j]] {
-			j--
-		}
-		fg := j + 1
-		for j >= 0 && b[j] >= '0' && b[j] <= '9' {
-			j--
-		}
-		if j+1 == fg {
-			continue
-		}
-		fn := j
-		for j >= 0 && esBlanco[b[j]] {
-			j--
-		}
-		if j == fn {
-			continue
-		}
-		fin := j + 1
-		for j >= 0 && b[j] >= '0' && b[j] <= '9' {
-			j--
-		}
-		if j+1 == fin {
-			continue
-		}
-		num := 0
-		for _, c := range b[j+1 : fin] {
-			num = num*10 + int(c-'0')
-			if num > 1<<28 {
-				break
-			}
-		}
-		if num <= 0 || num > 1<<28 {
-			continue
-		}
-		if num >= len(d.xref) {
-			nx := make([]entrada, num*2+16)
-			copy(nx, d.xref)
-			d.xref = nx
-		}
-		d.xref[num] = entrada{off: int64(j + 1), tipo: 1}
-	}
 	// Vale el último trailer con catálogo. Cada uno se lee como mucho hasta el siguiente: si no, miles de ellos sin
 	// cerrar se leerían enteros hasta el final del fichero.
-	for fin := len(b); tr == nil; {
-		k := bytes.LastIndex(b[:fin], []byte("trailer"))
-		if k < 0 {
-			break
-		}
-		p := &parser{b: b[:fin], i: k + 7}
+	fin := len(d.Datos)
+	for k := len(s.trailers) - 1; k >= 0 && tr == nil; k-- {
+		p := &parser{b: d.Datos[:fin], i: s.trailers[k]}
 		if o, err := p.objeto(0); err == nil {
 			if t, ok := o.(Dict); ok && t["Root"] != nil {
 				tr = t
 			}
 		}
-		fin = k
+		fin = s.trailers[k]
 	}
-	tr = d.recuperarComprimidos(tr)
+	tr = d.recuperarComprimidos(tr, nil)
 	if tr == nil {
 		// Busca un catálogo a mano.
 		for n := range d.xref {
@@ -469,22 +510,17 @@ func (d *Doc) reconstruir() error {
 
 // recuperarComprimidos completa la xref rehecha con lo que hay dentro de los object streams, y si no hay trailer (tr) lo
 // saca del diccionario del último xref stream. De un objeto que esté en varios sitios vale el que va más tarde en el
-// fichero, que es como se actualiza un PDF.
-func (d *Doc) recuperarComprimidos(tr Dict) Dict {
+// fichero, que es como se actualiza un PDF; lo que ya decía la tabla (suyas) no se cambia.
+func (d *Doc) recuperarComprimidos(tr Dict, suyas []entrada) Dict {
 	var stms []int
 	var posTr int64 = -1
 	conTrailer := tr != nil
-	for n, e := range d.xref {
-		if e.tipo != 1 {
-			continue
-		}
-		cab := d.Datos[e.off:min(e.off+2048, int64(len(d.Datos)))]
-		if k := bytes.Index(cab, []byte("stream")); k >= 0 {
-			cab = cab[:k]
-		}
-		if bytes.Contains(cab, []byte("ObjStm")) {
+	for n, e := range d.scanned().objs {
+		switch {
+		case e.tipo != 1:
+		case e.idx == scanObjStm:
 			stms = append(stms, n)
-		} else if !conTrailer && e.off > posTr && bytes.Contains(cab, []byte("XRef")) {
+		case e.idx == scanXRef && !conTrailer && e.off > posTr:
 			if s, ok := d.Obj(n).(*Stream); ok && s.Dict["Root"] != nil {
 				tr, posTr = s.Dict, e.off
 			}
@@ -516,14 +552,13 @@ func (d *Doc) recuperarComprimidos(tr Dict) Dict {
 		}
 		for k, m := range st.nums {
 			m := int(m)
-			if m <= 0 || m > 1<<28 || esStm[m] {
+			if m <= 0 || esStm[m] {
 				continue // un object stream no puede ir dentro de otro
 			}
-			if m >= len(d.xref) {
-				nx := make([]entrada, m*2+16)
-				copy(nx, d.xref)
-				d.xref = nx
+			if m < len(suyas) && suyas[m].tipo != 0 {
+				continue
 			}
+			d.xref = growTable(d.xref, m)
 			if e := d.xref[m]; e.tipo != 1 || e.off < off {
 				d.xref[m] = entrada{off: int64(n), idx: int32(k), tipo: 2}
 			}
@@ -577,68 +612,53 @@ func (d *Doc) Obj(n int) any {
 	return o
 }
 
-// cabeceraObj lee "n g obj" en i: la generación y dónde empieza el objeto.
-func (d *Doc) cabeceraObj(i int) (gen any, j int, ok bool) {
+// cabeceraObj lee "n g obj" en i: los dos números y dónde empieza el objeto.
+func (d *Doc) cabeceraObj(i int) (num, gen, j int, ok bool) {
 	b := d.Datos
 	if i < 0 || i >= len(b) {
-		return nil, 0, false
+		return 0, 0, 0, false
 	}
-	if _, j, ok = LeerNumero(b, SaltarBlancos(b, i)); !ok {
-		return nil, 0, false
+	if num, j, ok = leerEntero(b, SaltarBlancos(b, i)); !ok {
+		return 0, 0, 0, false
 	}
-	if gen, j, ok = LeerNumero(b, SaltarBlancos(b, j)); !ok {
-		return nil, 0, false
+	if gen, j, ok = leerEntero(b, SaltarBlancos(b, j)); !ok {
+		return 0, 0, 0, false
 	}
 	j = SaltarBlancos(b, j)
-	return gen, j, bytes.HasPrefix(b[j:], []byte("obj"))
+	return num, gen, j + 3, bytes.HasPrefix(b[j:], []byte("obj"))
 }
 
-// maxBuscados: objetos que se buscan por el fichero como mucho; cada búsqueda lo recorre entero.
-const maxBuscados = 64
-
-// buscarObj busca el objeto n por el fichero (el último, que es el vigente) cuando la xref señala mal. -1 si no está.
-func (d *Doc) buscarObj(n int) int {
-	if d.buscados.Add(1) > maxBuscados {
-		return -1
+// lugar dice qué generación es la del objeto n, que está tal cual en el fichero (tipo 1), y dónde empieza. Si no está
+// donde dice la tabla (no hay nada, o hay otro), vale el último que haya en el fichero.
+func (d *Doc) lugar(n int) (gen, i int, ok bool) {
+	num, gen, i, ok := d.cabeceraObj(int(d.xref[n].off))
+	if ok && num == n {
+		return gen, i, true
 	}
-	b := d.Datos
-	num := []byte(strconv.Itoa(n))
-	for fin := len(b); fin > 0; {
-		i := bytes.LastIndex(b[:fin], num)
-		if i < 0 {
-			return -1
-		}
-		fin = i
-		k := i + len(num)
-		if i > 0 && EsRegular(b[i-1]) || k >= len(b) || !esBlanco[b[k]] {
-			continue
-		}
-		if _, _, ok := d.cabeceraObj(i); ok {
-			return i
-		}
+	s := d.scanned()
+	if n >= len(s.objs) || s.objs[n].tipo == 0 {
+		return 0, 0, false
 	}
-	return -1
+	_, gen, i, ok = d.cabeceraObj(int(s.objs[n].off))
+	return gen, i, ok
 }
 
 // leerDirecto lee el objeto n, que está tal cual en el fichero (tipo 1). Con sinStms no carga ningún object
 // stream (ver parser.sinStms).
 func (d *Doc) leerDirecto(n int, sinStms bool) any {
-	e := d.xref[n]
-	b := d.Datos
-	gen, j, ok := d.cabeceraObj(int(e.off))
+	gen, i, ok := d.lugar(n)
 	if !ok {
-		if gen, j, ok = d.cabeceraObj(d.buscarObj(n)); !ok {
-			return nil
-		}
+		return nil
 	}
+	b := d.Datos
 	// Un objeto sin cerrar se lee hasta el final del fichero; con miles de ellos no se acabaría nunca.
 	tope := d.mirados.Load() > 3*int64(len(b))+topeMirados
 	if tope {
-		b = b[:min(len(b), j+largoTrasTope)]
+		b = b[:min(len(b), i+largoTrasTope)]
 	}
-	p := &parser{b: b, i: j + 3, doc: d, sinStms: sinStms}
+	p := &parser{b: b, i: i, doc: d, sinStms: sinStms}
 	o, err := p.objeto(0)
-	d.mirados.Add(int64(p.i - j - p.saltado))
+	d.mirados.Add(int64(p.i - i - p.saltado))
 	if err != nil || tope && p.i >= len(b) && len(b) < len(d.Datos) {
 		return nil
 	}
@@ -646,8 +666,7 @@ func (d *Doc) leerDirecto(n int, sinStms bool) any {
 		s.Ref = Ref{n, 0}
 	}
 	if d.cif != nil && n != d.cif.num {
-		g, _ := Int(gen)
-		o = d.cif.objeto(o, n, g)
+		o = d.cif.objeto(d, o, n, gen, sinStms)
 	}
 	return o
 }
@@ -714,9 +733,18 @@ func (d *Doc) objStream(n int) *objStm {
 	st.once.Do(func() {
 		quedan := maxRefsStm
 		st.cargar(d, n, nil, &quedan)
+		d.mu.Lock()
+		if d.enStms += len(st.datos); d.enStms > maxEnStms {
+			d.stms, d.enStms = map[int]*objStm{n: st}, len(st.datos)
+		}
+		d.mu.Unlock()
 	})
 	return st
 }
+
+// maxEnStms: lo que se guarda de los object streams descomprimidos. Cada objeto leído ya tiene su sitio, y al stream que
+// haga falta otra vez se le vuelve a descomprimir.
+var maxEnStms = 256 << 20
 
 // maxStmsAnidados: object streams que hay que leer para poder leer otro, como mucho.
 const maxStmsAnidados = 4
@@ -790,24 +818,51 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 	copia := *s
 	s = &copia
 	s.Dict = dic
-	datos, err := DecodificarAcotado(s, d)
-	if err != nil {
-		st.err = err
-		return
-	}
 	first, _ := Int(dic["First"])
 	cuantos, hayN := Int(dic["N"])
 	if !hayN {
 		// Sin saber cuántos hay: los que quepan antes del primer objeto (cada uno, al menos "n p ").
 		cuantos = max(first, 0)/4 + 1
 	}
-	if cuantos < 0 || cuantos > 1<<24 || first < 0 || first > len(datos) {
+	if cuantos < 0 || cuantos > 1<<24 || first < 0 {
 		st.err = errors.New("object stream inválido")
 		return
 	}
+	// Uno de pocos KB puede dar cientos de MB: se descomprime a pasos, y se deja donde acaba su último objeto.
+	for tope := max(1<<20, 16*len(s.Raw)); ; tope *= 16 {
+		tope = min(tope, s.Tope())
+		datos, err := DecodificarHasta(s, d, tope)
+		if err != nil {
+			st.err = err
+			return
+		}
+		entero := st.leerIndice(datos, first, cuantos, hayN)
+		if len(datos) < tope || tope == s.Tope() {
+			break
+		}
+		// Con algo más: el último puede ser una referencia, y skipValue solo pasa su primer número.
+		if ult := int(slices.Max(append(st.offs, 0))); entero && ult > 0 {
+			if fin, ok := skipValue(datos, ult); ok && fin+64 <= len(datos) {
+				st.datos = slices.Clone(datos[:fin+64])
+				break
+			}
+		}
+	}
+	if first > len(st.datos) {
+		st.err = errors.New("object stream inválido")
+	}
+	for k, off := range st.offs {
+		if off < 0 || int(off) >= len(st.datos) || st.nums[k] < 0 || st.nums[k] > maxObject {
+			st.nums[k], st.offs[k] = 0, 0 // no es ninguno, pero cuenta para los de detrás
+		}
+	}
+}
+
+// leerIndice lee de datos, lo que hay descomprimido, qué objetos lleva y dónde. Dice si están todos.
+func (st *objStm) leerIndice(datos []byte, first, cuantos int, hayN bool) bool {
 	st.datos = datos
-	st.offs = make([]int32, 0, cuantos)
-	st.nums = make([]int32, 0, cuantos)
+	st.offs = make([]int32, 0, min(cuantos, len(datos)/4+1))
+	st.nums = make([]int32, 0, cap(st.offs))
 	i := 0
 	for k := 0; k < cuantos; k++ {
 		if !hayN && SaltarBlancos(datos, i) >= first {
@@ -817,7 +872,7 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 		if !ok {
 			a, j1, ok := LeerNumero(datos, SaltarBlancos(datos, i))
 			if !ok {
-				break
+				return false
 			}
 			na, _ = Int(a)
 			j = j1
@@ -826,16 +881,23 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 		if !ok {
 			b, j3, ok := LeerNumero(datos, SaltarBlancos(datos, j))
 			if !ok {
-				break
+				return false
 			}
 			nb, _ = Int(b)
 			j2 = j3
 		}
 		i = j2
-		st.nums = append(st.nums, int32(na))
-		st.offs = append(st.offs, int32(first+nb))
+		st.nums = append(st.nums, int32(max(-1, min(maxObject+1, na))))
+		if nb < 0 {
+			nb = -1 - first
+		}
+		st.offs = append(st.offs, int32(min(math.MaxInt32, first+nb)))
 	}
+	return true
 }
+
+// maxPrecarga: con más que esto, los object streams se descomprimen según hacen falta, y no se quedan.
+const maxPrecarga = 1 << 30
 
 // PrecargarObjStms descomprime en paralelo todos los object streams del documento. Sirve cuando hay que
 // recorrer muchos objetos repartidos por ellos (árboles de páginas enormes).
@@ -862,26 +924,32 @@ func (d *Doc) precargar() {
 	}
 	close(trabajos)
 	nodos := make([]nodoIdx, len(d.xref))
+	// Acceso directo: cada entrada de un objeto comprimido apuntará a su posición dentro de los datos descomprimidos
+	// (tipo 4), sin cerrojo ni búsqueda.
+	dir := make([]*objStm, len(d.xref))
+	var ocupan atomic.Int64
 	for w := 0; w < runtime.NumCPU(); w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for n := range trabajos {
+				if ocupan.Load() > maxPrecarga {
+					continue
+				}
 				// Cada stream se indexa nada más descomprimirlo, mientras sigue en la caché.
-				indexarStm(d.objStream(n), nodos)
+				st := d.objStream(n)
+				if indexarStm(st, nodos); st.err == nil {
+					dir[n] = st
+				}
+				ocupan.Add(int64(len(st.datos)))
 			}
 		}()
 	}
 	wg.Wait()
-	d.nodos = nodos
-	// Acceso directo: cada entrada de un objeto comprimido apunta ya a su posición dentro de los datos
-	// descomprimidos (tipo 4), sin cerrojo ni búsqueda.
-	dir := make([]*objStm, len(d.xref))
-	for _, n := range lista {
-		if st := d.stms[n]; st != nil && st.err == nil {
-			dir[n] = st
-		}
+	if ocupan.Load() > maxPrecarga {
+		return
 	}
+	d.nodos = nodos
 	// Cada entrada es independiente: la tabla (millones de entradas) se reparte entre los hilos.
 	nh := runtime.NumCPU()
 	for h := 0; h < nh; h++ {
@@ -890,7 +958,7 @@ func (d *Doc) precargar() {
 			defer wg.Done()
 			for n := a; n < b; n++ {
 				e := d.xref[n]
-				ok := e.tipo == 2 && int(e.off) < len(dir)
+				ok := e.tipo == 2 && e.off > 0 && int(e.off) < len(dir)
 				var st *objStm
 				k := int(e.idx)
 				if ok {
@@ -965,9 +1033,22 @@ func (d *Doc) Resolver(o any) any {
 		if !ok {
 			return o
 		}
+		if d.reusados && d.anticuada(r) {
+			return nil
+		}
 		o = d.Obj(r.N)
 	}
 	return nil
+}
+
+// anticuada dice si r es de un objeto que se borró: su número lo tiene otro, de una generación posterior (7.3.10). Lo han
+// de decir la tabla y el propio objeto, que hay ficheros descuidados.
+func (d *Doc) anticuada(r Ref) bool {
+	if r.N <= 0 || r.N >= len(d.xref) || d.xref[r.N].tipo != 1 || int(d.xref[r.N].idx) <= r.G {
+		return false
+	}
+	num, gen, _, ok := d.cabeceraObj(int(d.xref[r.N].off))
+	return ok && num == r.N && gen == int(d.xref[r.N].idx)
 }
 
 // Atajos para leer valores ya resueltos.

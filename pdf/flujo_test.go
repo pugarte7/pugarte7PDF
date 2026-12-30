@@ -48,7 +48,7 @@ func TestFlujo(t *testing.T) {
 			}
 			quiero = append(quiero, b...)
 			if c.varias {
-				quiero = append(quiero, '\n')
+				quiero = append(quiero, ' ')
 			}
 		}
 		for _, est := range []int{len(quiero) + 1000, len(quiero) / 3} {
