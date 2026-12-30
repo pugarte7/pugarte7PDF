@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -113,5 +114,61 @@ func TestMatteBeforeConversion(t *testing.T) {
 				t.Errorf("%s of %d samples a side: %v, and without a matte %v", c.name, side, got, want)
 			}
 		}
+	}
+}
+
+// maskedImage gives an image of w x h samples of the colour that maskedRed uses, and its mask of mw x mh with bits bits a sample, opaque
+// in its lower half.
+func maskedImage(w, h, mw, mh, bits int) [][2]string {
+	const dict = "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent %d /Filter /FlateDecode "
+	n := (mw*bits + 7) / 8 * mh
+	return [][2]string{
+		{fmt.Sprintf(dict+"/ColorSpace [/Indexed /DeviceRGB 0 <dc1e1e>] /SMask 6 0 R", w, h, 8), deflated(make([]byte, w*h))},
+		{fmt.Sprintf(dict+"/ColorSpace /DeviceGray", mw, mh, bits), deflated([]byte(strings.Repeat("\x00", n/2) + strings.Repeat("\xff", n-n/2)))},
+	}
+}
+
+// An image and its mask have each its own size, and only the axis on which the image has samples to spare is reduced.
+func TestMaskOfAnotherSize(t *testing.T) {
+	red, white := [3]int{220, 30, 30}, [3]int{255, 255, 255}
+	for _, c := range [][5]int{{1, 1, 600, 600, 8}, {600, 1, 600, 600, 8}, {600, 1, 1000, 1000, 1}, {1, 600, 600, 600, 8}, {600, 600, 600, 4, 8}, {600, 600, 1, 1000, 8}, {50, 50, 16, 600, 1}, {600, 600, 1000, 900, 8}} {
+		for _, side := range []int{100, 200, 1000} {
+			for _, turn := range []string{"1000 0 0 1000 0 0 cm ", "0 1000 -1000 0 1000 0 cm ", "-1000 0 0 -1000 1000 1000 cm "} {
+				_, at := drawOf(t, side, "/XObject << /I 5 0 R >>", append([][2]string{{"", turn + "/I Do"}}, maskedImage(c[0], c[1], c[2], c[3], c[4])...)...)
+				up, down := at(500, 700), at(500, 300)
+				switch turn[0] {
+				case '0':
+					up, down = at(300, 500), at(700, 500)
+				case '-':
+					up, down = down, up
+				}
+				if !pareceA(up, white) || !pareceA(down, red) {
+					t.Errorf("%v on %d pixels, %s: %v over %v", c, side, turn, up, down)
+				}
+			}
+		}
+	}
+}
+
+// A mask takes memory for what is drawn, also under a turned image, not for all of its samples.
+func TestMaskMemory(t *testing.T) {
+	for _, c := range []struct {
+		name, matrix   string
+		w, h, mw, mh   int
+		bits, megabyte int
+	}{
+		{"turned", "0 1000 -1000 0 1000 0 cm", 1000, 1000, 1000, 1000, 8, 6},
+		{"finer and turned", "0 1000 -1000 0 1000 0 cm", 500, 500, 4000, 4000, 1, 12},
+		{"zoomed", "30000 0 0 30000 -20000 -14500 cm", 1000, 1000, 3000, 3000, 8, 25},
+	} {
+		d, p := docOf(t, "/XObject << /I 5 0 R >>", append([][2]string{{"", c.matrix + " /I Do"}}, maskedImage(c.w, c.h, c.mw, c.mh, c.bits)...)...)
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		DibujarPagina(d, p, 100, 100, NuevasCaches())
+		runtime.ReadMemStats(&b)
+		if used := int(b.TotalAlloc-a.TotalAlloc) >> 20; used > c.megabyte {
+			t.Errorf("%s: %d MB, no more than %d expected", c.name, used, c.megabyte)
+		}
+		d.Cerrar()
 	}
 }

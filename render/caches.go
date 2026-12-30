@@ -32,6 +32,8 @@ type Caches struct {
 	// Lo que se está haciendo ahora, por su clave; el canal se cierra al acabar (ver unaVez).
 	haciendo map[any]chan struct{}
 
+	leyendo lecturas
+
 	estadoCapas *estadoCapas
 
 	pag    uint32 // páginas empezadas (ver nuevaPagina)
