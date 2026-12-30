@@ -38,7 +38,7 @@ type textoActivo struct {
 	dentro  bool
 }
 
-// glifo es el contorno de un glifo en unidades de texto (1 = tamaño de la fuente) y su tinta media.
+// glifo es el contorno de un glifo en unidades de texto (1 = tamaño de la fuente), el área que cubre y su caja.
 type glifo struct {
 	tr    *Trazado
 	tinta float64
@@ -82,13 +82,12 @@ type Tipo struct {
 	propia    bool                       // sustituta con su propia codificación (Symbol, ZapfDingbats)
 	falta     float64                    // ancho de los códigos que no están en /Widths (/MissingWidth)
 	// Type3
-	procs      map[int]*pdf.Stream
-	matriz     Matriz
-	recT3      pdf.Dict
-	mu         sync.Mutex
-	glifos     map[int]*glifo
-	tintaMedia float64
-	tabla      atomic.Pointer[[256][2]float64] // ver tablaSimple
+	procs  map[int]*pdf.Stream
+	matriz Matriz
+	recT3  pdf.Dict
+	mu     sync.Mutex
+	glifos map[int]*glifo
+	tabla  atomic.Pointer[[256]letraDiminuta] // ver tablaSimple
 }
 
 var (
@@ -911,7 +910,6 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			}
 		}
 	}
-	// Tinta: área del contorno respecto a la caja ancho x 0,7 em.
 	area := 0.0
 	for _, p := range g.tr.Aplanar(Identidad, 0.01) {
 		n := len(p.P) / 2
@@ -920,12 +918,10 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			area += p.P[2*k]*p.P[2*j+1] - p.P[2*j]*p.P[2*k+1]
 		}
 	}
-	w := f.ancho(code) / 1000
-	if w <= 0 {
-		w = 0.5
-	}
-	g.tinta = min(1, math.Abs(area/2)/(w*0.7))
 	g.caja = g.tr.Caja(Identidad)
+	if math.Abs(area) > 0 {
+		g.tinta = min(math.Abs(area/2), (g.caja.X1-g.caja.X0)*(g.caja.Y1-g.caja.Y0))
+	}
 	f.mu.Lock()
 	f.glifos[code] = g
 	f.mu.Unlock()
@@ -1098,16 +1094,8 @@ func (it *Interprete) mostrar(s []byte) {
 		ts.Fuente = f
 	}
 	tam := ts.Tam
-	if f.cm == nil && f.tipo != 3 && ts.Tr < 4 {
-		// Cadena diminuta de una fuente simple: solo hace falta el avance y la tinta media, sin glifos.
-		trm := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
-		if math.Sqrt(math.Abs(trm.Det())) < 1.5 {
-			if it.apunte != nil {
-				it.apunte.todo()
-			}
-			it.mostrarDiminuto(f, s)
-			return
-		}
+	if f.tipo != 3 && ts.Tr < 4 && it.mostrarDiminuto(f, s) {
+		return
 	}
 	// Códigos.
 	var codes []int
@@ -1128,19 +1116,6 @@ func (it *Interprete) mostrar(s []byte) {
 	}
 	modo := ts.Tr
 	invisible := modo == 3
-	// Matriz de texto -> dispositivo para medir el tamaño.
-	trm := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
-	tamDisp := math.Sqrt(math.Abs(trm.Det()))
-	diminuto := tamDisp < 1.5 && f.tipo != 3 && modo < 4 && !vertical
-	var cajaIni Matriz
-	var avanceTotal float64
-	var tinta float64
-	if diminuto {
-		cajaIni = ta.tm
-		if it.apunte != nil {
-			it.apunte.todo()
-		}
-	}
 	for k, code := range codes {
 		w0 := f.ancho(code) / 1000
 		if f.tipo == 3 {
@@ -1151,10 +1126,7 @@ func (it *Interprete) mostrar(s []byte) {
 			w1, vx, vy = f.vertical(code)
 		}
 		if !invisible && (!it.soloEstado || (modo >= 4 && f.tipo != 3)) {
-			if diminuto {
-				g := f.glifoDe(code)
-				tinta += g.tinta * w0
-			} else if f.tipo == 3 {
+			if f.tipo == 3 {
 				it.glifoT3(f, code, tam)
 			} else {
 				g := f.glifoDe(code)
@@ -1178,95 +1150,124 @@ func (it *Interprete) mostrar(s []byte) {
 			ta.tm = Matriz{1, 0, 0, 1, 0, w1/1000*tam + esp}.Mul(ta.tm)
 			continue
 		}
-		tx := (w0*tam + esp) * ts.Tz
-		avanceTotal += tx
-		ta.tm = Matriz{1, 0, 0, 1, tx, 0}.Mul(ta.tm)
-	}
-	if diminuto && !invisible && avanceTotal != 0 && !it.soloEstado {
-		// Caja de la cadena con la tinta media de sus glifos.
-		alfa := tinta / max(1e-9, avanceTotal/(tam*ts.Tz))
-		if alfa > 1 {
-			alfa = 1
-		}
-		m := cajaIni.Mul(it.gs.CTM)
-		if it.diminutoPintable(&it.gs.Relleno) {
-			var q [8]float64
-			q[0], q[1] = m.Aplicar(0, ts.Ts)
-			q[2], q[3] = m.Aplicar(avanceTotal, ts.Ts)
-			q[4], q[5] = m.Aplicar(avanceTotal, ts.Ts+tam*0.7)
-			q[6], q[7] = m.Aplicar(0, ts.Ts+tam*0.7)
-			if it.pintarDiminuto(q[:], &it.gs.Relleno, it.gs.AlfaR*float32(alfa)) {
-				return
-			}
-		}
-		tr := &Trazado{}
-		tr.Rect(0, ts.Ts, avanceTotal, tam*0.7)
-		l := NuevasLineas()
-		LineasRelleno(tr.Aplanar(m, tolAplanado), l)
-		lim := it.limite()
-		cov := Rasterizar(l, lim, false)
-		if cov != nil {
-			cov = it.conRecorte(cov)
-			it.pintar(cov, &it.gs.Relleno, it.gs.AlfaR*float32(alfa))
-		}
+		ta.tm = Matriz{1, 0, 0, 1, (w0*tam + esp) * ts.Tz, 0}.Mul(ta.tm)
 	}
 }
 
-// mostrarDiminuto: mostrar para una cadena de una fuente simple cuyo tamaño en el dispositivo no llega a
-// 1,5 píxeles. Pinta una caja con la tinta media de sus glifos y avanza la matriz de texto.
-func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte) {
-	ts := &it.gs.Texto
-	ta := &it.txt
+// letraDiminuta: lo que hace falta de una letra para pintarla de una vez con sus vecinas, en ems.
+type letraDiminuta struct {
+	ancho, tinta float64
+	caja         Rect
+}
+
+// hileraDiminuta: letras seguidas, en ems desde el principio de la cadena. y0 e y1 son sumas: cada letra cuenta según su tinta.
+type hileraDiminuta struct {
+	tinta, x0, x1, y0, y1 float64
+}
+
+// mostrarDiminuto es mostrar para letra tan pequeña que no se le ven las formas: las que van seguidas se pintan como una sola caja
+// con su tinta media. Falso si no lo es (y entonces no ha hecho nada).
+func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte) bool {
+	ts, ta := &it.gs.Texto, &it.txt
 	tam := ts.Tam
-	tab := f.tablaSimple()
-	invisible := ts.Tr == 3
-	cajaIni := ta.tm
-	var avanceTotal, tinta float64
-	for _, c := range s {
-		e := &tab[c]
-		tinta += e[1] * e[0]
-		esp := ts.Tc
-		if c == 32 {
-			esp += ts.Tw
-		}
-		avanceTotal += (e[0]*tam + esp) * ts.Tz
+	m := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
+	esc := m.EscalaMax()
+	if !(esc < 1.5) || f.cm != nil && f.cm.vertical {
+		return false
 	}
-	ta.tm = Matriz{1, 0, 0, 1, avanceTotal, 0}.Mul(ta.tm)
-	if invisible || avanceTotal == 0 || it.soloEstado {
+	visible := ts.Tr != 3 && esc > 0
+	var tabla *[256]letraDiminuta
+	if f.cm == nil {
+		tabla = f.tablaSimple()
+	}
+	pixel := 1 / math.Hypot(m[0], m[1]) // en ems: un hueco menor no se ve
+	var memoria [4]hileraDiminuta
+	hs := memoria[:0]
+	x, avance := 0.0, 0.0
+	for i := 0; i < len(s); {
+		var l *letraDiminuta
+		esp := ts.Tc
+		if tabla != nil {
+			l = &tabla[s[i]]
+			if s[i] == 32 {
+				esp += ts.Tw
+			}
+			i++
+		} else {
+			cid, n := f.cm.siguiente(s[i:])
+			v := f.letraDiminuta(cid)
+			l = &v
+			if n == 1 && s[i] == 32 {
+				esp += ts.Tw
+			}
+			i += max(n, 1)
+		}
+		if visible && l.tinta > 0 {
+			a, b := x+l.caja.X0, x+l.caja.X1
+			if k := len(hs) - 1; k < 0 || a > hs[k].x1+pixel || b < hs[k].x0-pixel {
+				hs = append(hs, hileraDiminuta{x0: a, x1: b})
+			}
+			h := &hs[len(hs)-1]
+			h.x0, h.x1 = min(h.x0, a), max(h.x1, b)
+			h.tinta += l.tinta
+			h.y0 += l.tinta * l.caja.Y0
+			h.y1 += l.tinta * l.caja.Y1
+		}
+		x += l.ancho + esp/tam
+		avance += (l.ancho*tam + esp) * ts.Tz
+	}
+	ta.tm = Matriz{1, 0, 0, 1, avance, 0}.Mul(ta.tm)
+	if !it.soloEstado {
+		for i := range hs {
+			it.pintarHilera(&hs[i], &m)
+		}
+	}
+	return true
+}
+
+// pintarHilera pinta la caja de unas letras diminutas, que m lleva a píxeles.
+func (it *Interprete) pintarHilera(h *hileraDiminuta, m *Matriz) {
+	y0, y1 := h.y0/h.tinta, h.y1/h.tinta
+	var q [8]float64
+	q[0], q[1] = m.Aplicar(h.x0, y0)
+	q[2], q[3] = m.Aplicar(h.x1, y0)
+	q[4], q[5] = m.Aplicar(h.x1, y1)
+	q[6], q[7] = m.Aplicar(h.x0, y1)
+	caja := Rect{min(q[0], q[2], q[4], q[6]), min(q[1], q[3], q[5], q[7]), max(q[0], q[2], q[4], q[6]), max(q[1], q[3], q[5], q[7])}
+	if it.apunte != nil {
+		it.apunte.nota(caja)
+	}
+	lim := it.limite()
+	if caja.Pixeles().Interseca(lim).Vacio() {
 		return
 	}
-	alfa := min(tinta/max(1e-9, avanceTotal/(tam*ts.Tz)), 1)
-	m := cajaIni.Mul(it.gs.CTM)
-	if it.diminutoPintable(&it.gs.Relleno) {
-		var q [8]float64
-		q[0], q[1] = m.Aplicar(0, ts.Ts)
-		q[2], q[3] = m.Aplicar(avanceTotal, ts.Ts)
-		q[4], q[5] = m.Aplicar(avanceTotal, ts.Ts+tam*0.7)
-		q[6], q[7] = m.Aplicar(0, ts.Ts+tam*0.7)
-		if it.pintarDiminuto(q[:], &it.gs.Relleno, it.gs.AlfaR*float32(alfa)) {
-			return
-		}
+	col, alfa := &it.gs.Relleno, it.gs.AlfaR*float32(min(h.tinta/((h.x1-h.x0)*(y1-y0)), 1))
+	if it.diminutoPintable(col) && it.pintarDiminuto(q[:], col, alfa) {
+		return
 	}
-	tr := &Trazado{}
-	tr.Rect(0, ts.Ts, avanceTotal, tam*0.7)
-	l := NuevasLineas()
-	LineasRelleno(tr.Aplanar(m, tolAplanado), l)
-	if cov := Rasterizar(l, it.limite(), false); cov != nil {
-		cov = it.conRecorte(cov)
-		it.pintar(cov, &it.gs.Relleno, it.gs.AlfaR*float32(alfa))
+	l := it.lineas.Reiniciar()
+	LineasRelleno([]Polilinea{{P: q[:]}}, l)
+	if s, rec, ok := it.pinturaEnCola(col, cajaLineas(l), false); ok && it.dest.encolarLineas(l, lim, modoNoNulo, s, alfa, rec) {
+		return
+	}
+	if cov := Rasterizar(l, lim, false); cov != nil {
+		it.pintar(it.conRecorte(cov), col, alfa)
 	}
 }
 
-// tablaSimple: avance (en unidades de texto) y tinta de los 256 códigos de una fuente de un byte. Se
-// calcula una vez por fuente.
-func (f *Tipo) tablaSimple() *[256][2]float64 {
+func (f *Tipo) letraDiminuta(code int) letraDiminuta {
+	g := f.glifoDe(code)
+	return letraDiminuta{f.ancho(code) / 1000, g.tinta, g.caja}
+}
+
+// tablaSimple: las letras de los 256 códigos de una fuente de un byte. Se hace una vez por fuente.
+func (f *Tipo) tablaSimple() *[256]letraDiminuta {
 	if t := f.tabla.Load(); t != nil {
 		return t
 	}
-	t := new([256][2]float64)
-	for c := 0; c < 256; c++ {
-		t[c][0] = f.ancho(c) / 1000
-		t[c][1] = f.glifoDe(c).tinta
+	t := new([256]letraDiminuta)
+	for c := range t {
+		t[c] = f.letraDiminuta(c)
 	}
 	f.tabla.CompareAndSwap(nil, t)
 	return f.tabla.Load()
