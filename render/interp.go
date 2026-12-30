@@ -137,7 +137,6 @@ type Interprete struct {
 	prof    int
 	activos *activo        // ver entrar
 	trabajo *trabajoPagina // ver gastar
-	pisados *atomic.Int64  // ver trazosolape.go
 	enGlifo bool           // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c       *Caches
 	txt     textoActivo
@@ -206,7 +205,7 @@ const profMax = 1024
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(trabajoPagina), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(trabajoPagina), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).
@@ -934,8 +933,9 @@ func (it *Interprete) limite() IRect {
 const tolAplanado = 0.03
 
 func (it *Interprete) lineasRelleno() *Lineas {
-	l := NuevasLineas()
-	LineasRelleno(it.tr.Aplanar(it.gs.CTM, tolAplanado), l)
+	l, ps := NuevasLineas(), it.tr.Aplanar(it.gs.CTM, tolAplanado)
+	LineasRelleno(ps, l)
+	l.mirar = !goesAroundOnce(ps)
 	return l
 }
 
@@ -1056,6 +1056,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	}
 	l := it.lineas.Reiniciar()
 	LineasRelleno(ps, l)
+	l.mirar = solape == nil && !goesAroundOnce(ps)
 	if solape != nil {
 		if seSolapa = <-solape; seSolapa {
 			modo = modoDensidad
@@ -1108,8 +1109,12 @@ func (it *Interprete) rellenar(parImpar bool) {
 	}
 }
 
+// minPerimFino: píxeles de perímetro a partir de los que un relleno se mira como geometría fina. Con menos, se hace fila a
+// fila (ver windings.go), que es exacto.
+var minPerimFino = 4e6
+
 // geometriaFina dice si un relleno no nulo está hecho de piezas mucho más finas que un píxel: grosor medio
-// (2·área / perímetro) por debajo de un cuarto de píxel, con bastante perímetro para que importe. Las
+// (2·área / perímetro) por debajo de un cuarto de píxel, con tanto perímetro que no se puede ir borde a borde. Las
 // piezas se orientan todas igual (ver orientarPiezas).
 func geometriaFina(ps []Polilinea) bool {
 	areas, fina := medirFinura(ps)
@@ -1141,7 +1146,7 @@ func medirFinura(ps []Polilinea) ([]float64, bool) {
 		areas[i] = a / 2
 		area += math.Abs(a / 2)
 	}
-	return areas, perim >= 1e5 && 2*area/perim <= maxGrosorFino
+	return areas, perim >= minPerimFino && 2*area/perim <= maxGrosorFino
 }
 
 // orientarPiezas da la vuelta a las piezas de área negativa: con esa finura, dos de sentido contrario casi nunca se
@@ -1281,12 +1286,7 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t1 = time.Now()
 	}
-	hondo := it.trazoHondo(l)
-	pisado, sePisa := []Polilinea(nil), hondo != nil
-	if !sePisa {
-		pisado, sePisa = it.trazoPisado(l)
-	}
-	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok && !sePisa {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok {
 		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
 		}
@@ -1296,11 +1296,6 @@ func (it *Interprete) trazar() {
 	cov := Rasterizar(l, lim, false)
 	if cov == nil {
 		return
-	}
-	if hondo != nil {
-		cubrirHondo(hondo, cov)
-	} else if sePisa {
-		quitarPisado(pisado, cov)
 	}
 	if tiempos {
 		t2 = time.Now()

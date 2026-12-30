@@ -3,6 +3,7 @@ package render
 import (
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -98,6 +99,10 @@ type Lineas struct {
 	// ver: si no es nil, lo que se ve, en el espacio del trazado y con lo que pueda sobresalir la pluma. Un trazo no deja aquí
 	// las piezas que caen fuera: cada una es un polígono cerrado, así que dentro no cambian nada.
 	ver *Rect
+	// pisa: el contorno de un trazo se pisa en alguna esquina (ver bordesTrazo).
+	pisa bool
+	// mirar: puede dar más de una vuelta a algún punto, o unas en un sentido y otras en el otro (ver windings.go).
+	mirar bool
 }
 
 // NSegs: número de segmentos, con los de los trozos.
@@ -142,7 +147,7 @@ func (l *Lineas) Reiniciar() *Lineas {
 	clear(l.Trozos)
 	l.Trozos = l.Trozos[:0]
 	l.MinX, l.MinY, l.MaxX, l.MaxY = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
-	l.ver = nil
+	l.ver, l.pisa, l.mirar = nil, false, false
 	return l
 }
 
@@ -231,6 +236,7 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 	}
 	w, h := r.W(), r.H()
 	cov := &Cobertura{R: r, A: pedirCov(w * h)}
+	mirar := l.mirar && modo != modoDensidad
 	// Para máscaras grandes repartimos por franjas horizontales.
 	listas := l.listas()
 	nseg := l.NSegs()
@@ -256,6 +262,15 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 		// Integrar sí escala con el área tocada: en paralelo si es mucha.
 		paralelo(0, h, areaFilas(rng), func(ya, yb int) {
 			integrar(acc, rng, cov.A, w, h, ya, yb, parImpar)
+			if mirar {
+				t := poolWindings.Get().(*windings)
+				t.start(float64(r.X0), float64(r.Y0), w, ya, yb)
+				for _, S := range listas {
+					t.add(S)
+				}
+				t.finish(rng, cov.A, modo == modoParImpar)
+				poolWindings.Put(t)
+			}
 		})
 		devolverAcc(acc, rng, w)
 		cov.Fil = rng
@@ -269,7 +284,7 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 	alto := (h + nf - 1) / nf
 	fil := make([]int32, 2*h)
 	if nseg >= 1<<16 {
-		rasterizarClasificado(listas, nseg, r, alto, cov, fil, modo, nw)
+		rasterizarClasificado(listas, nseg, r, alto, cov, fil, modo, nw, mirar)
 		cov.Fil = fil
 		return cov
 	}
@@ -291,6 +306,13 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 			rng := rangosVacios(yb - ya)
 			acumular(l.S, acc, rng, float64(r.X0), float64(r.Y0+ya), w, yb-ya, 0, yb-ya)
 			integrar(acc, rng, cov.A[ya*w:yb*w], w, yb-ya, 0, yb-ya, parImpar)
+			if mirar {
+				t := poolWindings.Get().(*windings)
+				t.start(float64(r.X0), float64(r.Y0+ya), w, 0, yb-ya)
+				t.add(l.S)
+				t.finish(rng, cov.A[ya*w:yb*w], modo == modoParImpar)
+				poolWindings.Put(t)
+			}
 			devolverAcc(acc, rng, w)
 			copy(fil[2*ya:2*yb], rng)
 		}(f, ya, yb)
@@ -304,7 +326,7 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 // recorra todos, primero se apunta (en paralelo, por piezas seguidas) qué segmentos cruza cada franja, y
 // luego cada franja acumula solo los suyos, en el mismo orden relativo. Los que no la cruzan no le
 // aportan nada (acumular los descarta), así que el resultado es idéntico.
-func rasterizarClasificado(listas [][]float64, nseg int, r IRect, alto int, cov *Cobertura, fil []int32, modo, nw int) {
+func rasterizarClasificado(listas [][]float64, nseg int, r IRect, alto int, cov *Cobertura, fil []int32, modo, nw int, mirar bool) {
 	w, h := r.W(), r.H()
 	nf := (h + alto - 1) / alto
 	type pieza struct {
@@ -367,12 +389,38 @@ func rasterizarClasificado(listas [][]float64, nseg int, r IRect, alto int, cov 
 				ya, yb := f*alto, min((f+1)*alto, h)
 				acc := pedirAcc((w + 2) * (yb - ya))
 				rng := rangosVacios(yb - ya)
+				var t *windings
+				if mirar {
+					n := 0
+					for _, pz := range piezas {
+						n += len(pz.cub[f])
+					}
+					t = poolWindings.Get().(*windings)
+					t.start(float64(r.X0), float64(r.Y0+ya), w, 0, yb-ya)
+					t.edges = slices.Grow(t.edges, n)
+				}
+				// De unos cuantos en unos cuantos, para leerlos de memoria una sola vez.
+				lote := make([]float64, 0, 4*128)
+				sumar := func() {
+					acumular(lote, acc, rng, float64(r.X0), float64(r.Y0+ya), w, yb-ya, 0, yb-ya)
+					if mirar {
+						t.add(lote)
+					}
+					lote = lote[:0]
+				}
 				for _, pz := range piezas {
 					for _, k := range pz.cub[f] {
-						acumular(pz.s[k:k+4], acc, rng, float64(r.X0), float64(r.Y0+ya), w, yb-ya, 0, yb-ya)
+						if lote = append(lote, pz.s[k:k+4]...); len(lote) == cap(lote) {
+							sumar()
+						}
 					}
 				}
+				sumar()
 				integrar(acc, rng, cov.A[ya*w:yb*w], w, yb-ya, 0, yb-ya, modo)
+				if mirar {
+					t.finish(rng, cov.A[ya*w:yb*w], modo == modoParImpar)
+					poolWindings.Put(t)
+				}
 				devolverAcc(acc, rng, w)
 				copy(fil[2*ya:2*yb], rng)
 			}

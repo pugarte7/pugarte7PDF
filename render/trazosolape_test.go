@@ -4,6 +4,7 @@ import (
 	"gopdf/pdf"
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 )
 
@@ -19,14 +20,12 @@ func TestTrazoPisado(t *testing.T) {
 	media := func(esc float64, corregir bool) float64 {
 		l := NuevasLineas()
 		Trazar(&tr, Matriz{esc, 0, 0, esc, 0, 0}, Estilo{Ancho: 0.2, Inglete: 10}, l)
+		if !l.mirar {
+			t.Fatal("no se ve que el trazo se puede pisar")
+		}
+		l.mirar = corregir
 		lado := int(100 * esc)
 		c := Rasterizar(l, IRect{0, 0, lado, lado}, false)
-		if ps, si := trazoPisado(l); corregir {
-			if !si {
-				t.Fatal("no se ve que el trazo se pisa")
-			}
-			quitarPisado(ps, c)
-		}
 		return mediaCob(c, int(20*esc), int(20*esc), int(80*esc), int(80*esc))
 	}
 	bien, suma, m := media(16, true), media(1, false), media(1, true)
@@ -48,8 +47,13 @@ func TestTrazoSinPisar(t *testing.T) {
 	}
 	l := NuevasLineas()
 	Trazar(&tr, Matriz{1, 0, 0, 1, 0, 0}, Estilo{Ancho: 0.4, Inglete: 10}, l)
-	if _, si := trazoPisado(l); si {
-		t.Error("una línea que no se cruza no se pisa")
+	if l.mirar {
+		t.Error("una línea que siempre avanza no puede pisarse")
+	}
+	a := Rasterizar(l, IRect{0, 0, 100, 100}, false)
+	l.mirar = true
+	if b := Rasterizar(l, IRect{0, 0, 100, 100}, false); !slices.Equal(a.A, b.A) {
+		t.Error("al mirarla cambia")
 	}
 }
 

@@ -115,7 +115,8 @@ func TestTrazoLongitudCero(t *testing.T) {
 	}
 }
 
-// El trazo enorme que acumula sin guardar segmentos da la misma cobertura que el camino normal.
+// El trazo enorme que acumula sin guardar segmentos da la misma cobertura que el camino normal si no mira dónde se pisa, menos
+// lo poquísimo que ponen y quitan las esquinas de los más finos.
 func TestTrazarDirecto(t *testing.T) {
 	r := rand.New(rand.NewSource(5))
 	lim := IRect{0, 0, 400, 300}
@@ -147,6 +148,7 @@ func TestTrazarDirecto(t *testing.T) {
 		if tinta := Trazar(&tr, ctm, e, l); tinta != 1 {
 			t.Fatal("tinta", tinta)
 		}
+		l.mirar = false
 		b := Rasterizar(l, lim, false)
 		en := func(c *Cobertura, x, y int) float32 {
 			if x < c.R.X0 || x >= c.R.X1 || y < c.R.Y0 || y >= c.R.Y1 {
@@ -160,7 +162,7 @@ func TestTrazarDirecto(t *testing.T) {
 		}
 		for y := range 300 {
 			for x := range 400 {
-				if p, q := en(a, x, y), en(b, x, y); absF(p-q) > 0.004 {
+				if p, q := en(a, x, y), en(b, x, y); absF(p-q) > 0.015 {
 					t.Fatalf("caso %d: en %d,%d da %v y debe ser %v", caso, x, y, p, q)
 				}
 			}

@@ -45,7 +45,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	if it.puntos > 0 {
 		h.covs = it.covs // en un azulejo, lo de dentro de los grupos acaba también con él
 	}
-	h.activos, h.trabajo, h.pisados = it.activos, it.trabajo, it.pisados
+	h.activos, h.trabajo = it.activos, it.trabajo
 	return h
 }
 
