@@ -185,7 +185,7 @@ type Interprete struct {
 	// it.tr cuando hace falta su geometría.
 	soloEstado     bool
 	recorteCortado bool // se ha estrechado un recorte con recCortado
-	// colorFijo: dentro de un glifo Type 3 que empieza con d1 (solo da la forma), los colores no cuentan.
+	// colorFijo: dentro de un glifo Type 3 que empieza con d1 o de una celda sin color (solo dan la forma), los colores no cuentan.
 	colorFijo bool
 	prefijo   []*parteTrazado
 	reinicios int // trazados acabados (finTrazado)

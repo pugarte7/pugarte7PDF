@@ -283,6 +283,7 @@ func (it *Interprete) celda(p *Patron, col *Color, pt int, dest *Lienzo, ctm Mat
 	}
 	h := it.subinterprete(dest, gs, p.Recursos)
 	h.baseFija = &ctm
+	h.colorFijo = pt == 2 // y si pone colores, los pone aunque pinte un glifo que solo da la forma
 	return h
 }
 

@@ -147,3 +147,37 @@ func TestTooManyCopiesOfCell(t *testing.T) {
 		t.Errorf("the form is %v and the pattern %v", a, b)
 	}
 }
+
+// An uncoloured cell only gives the shape: its colour operators do nothing (8.7.3.3). A coloured one keeps its own colours, also when it paints
+// a Type 3 glyph that only gives the shape.
+func TestCellColourOperators(t *testing.T) {
+	const cell = "/PatternType 1 /TilingType 1 /BBox [0 0 50 50] /XStep 50 /YStep 50 "
+	image := [2]string{"/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB", "\xff\x00\x00"}
+	for _, c := range []struct {
+		name, content string
+		want          [3]int
+	}{
+		{"rg", "1 0 0 rg 0 0 50 50 re f", [3]int{0, 0, 255}},
+		{"cs and scn", "/DeviceRGB cs 1 0 0 scn 0 0 50 50 re f", [3]int{0, 0, 255}},
+		{"RG", "1 0 0 RG 200 w 0 0 m 50 50 l S", [3]int{0, 0, 255}},
+		{"in a form", "/F Do", [3]int{0, 0, 255}},
+		{"an image", "50 0 0 50 0 0 cm /I Do", [3]int{255, 0, 0}},
+		{"a coloured cell", "/Pattern cs /Q scn 0 0 50 50 re f", [3]int{0, 0, 255}},
+	} {
+		_, at := drawOf(t, 100, "/ColorSpace << /C [/Pattern /DeviceRGB] >> /Pattern << /P 5 0 R >>", [2]string{"", "/C cs 0 0 1 /P scn 0 0 1000 1000 re f"},
+			[2]string{cell + "/PaintType 2 /Resources << /XObject << /I 6 0 R /F 7 0 R >> /Pattern << /Q 8 0 R >> >>", c.content}, image,
+			[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 50 50]", "0 1 0 rg 0 0 50 50 re f"},
+			[2]string{cell + "/PaintType 1 /Resources << >>", "0 1 0 rg 0 0 50 50 re f"})
+		if got := at(500, 500); got != c.want {
+			t.Errorf("%s: %v, not %v", c.name, got, c.want)
+		}
+	}
+	_, at := drawOf(t, 100, "/Font << /F 5 0 R >> /Pattern << /P 6 0 R >>", [2]string{"", "/Pattern cs /P scn BT /F 1000 Tf (a) Tj ET"},
+		[2]string{"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [.001 0 0 .001 0 0] /FirstChar 97 /LastChar 97 /Widths [1000]" +
+			" /Encoding << /Type /Encoding /Differences [97 /a] >> /CharProcs << /a 7 0 R >> /Resources << >> >>", ""},
+		[2]string{cell + "/PaintType 1 /Resources << >>", "0 1 0 rg 0 0 50 50 re f"},
+		[2]string{"", "1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f*"})
+	if got := at(500, 500); got != [3]int{0, 255, 0} {
+		t.Errorf("a Type 3 glyph painted with a coloured cell: %v", got)
+	}
+}
