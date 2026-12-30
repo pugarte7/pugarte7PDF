@@ -1,6 +1,10 @@
 package render
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 // One image takes other colours under resources with another default colour space (8.6.5.6), in any order of use.
 func TestImageUnderOtherDefaults(t *testing.T) {
@@ -30,6 +34,27 @@ func TestImageUnderOtherDefaults(t *testing.T) {
 				[2]string{"/FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1]", "{ 3 1 roll }"})
 			if got := [2][3]int{at(250, 500), at(750, 500)}; got != c.want {
 				t.Errorf("%s, %s: %v, want %v", c.space, first, got, c.want)
+			}
+		}
+	}
+}
+
+// The samples of a soft mask are its values: no default space converts them.
+func TestDefaultGrayLeavesMasks(t *testing.T) {
+	const space = " /ColorSpace << /DefaultGray [/CalGray << /WhitePoint [.95 1 1.09] /Gamma 4 >>] >>"
+	for _, mw := range []int{10, 400} { // the image, of 20 samples a side, has its weights only from a finer mask
+		for _, side := range []int{10, 100, 800} {
+			dict := "/Type /XObject /Subtype /Image /BitsPerComponent 8 /Width %d /Height %d "
+			_, at := drawOf(t, side, "/XObject << /I 5 0 R /G 7 0 R >>"+space,
+				[2]string{"", "500 0 0 1000 0 0 cm /I Do 1 0 0 1 1 0 cm /G Do"},
+				[2]string{fmt.Sprintf(dict, 20, 20) + "/ColorSpace /DeviceRGB /SMask 6 0 R", strings.Repeat("\xff\x00\x00", 400)},
+				[2]string{fmt.Sprintf(dict, mw, mw) + "/ColorSpace /DeviceGray", strings.Repeat("\x80", mw*mw)},
+				[2]string{fmt.Sprintf(dict, 20, 20) + "/ColorSpace /DeviceGray", strings.Repeat("\x80", 400)})
+			if got := at(250, 500); !pareceA(got, [3]int{255, 127, 127}) {
+				t.Errorf("mask of %d on %d pixels: %v", mw, side, got)
+			}
+			if got := at(750, 500); !pareceA(got, [3]int{71, 71, 71}) {
+				t.Errorf("gray image on %d pixels: %v", side, got)
 			}
 		}
 	}

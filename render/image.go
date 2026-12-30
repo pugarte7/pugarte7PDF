@@ -823,7 +823,8 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		gm.prestada = true
 		m := m
-		mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, recursos) })
+		// Sin recursos: sus muestras son opacidades, y /DefaultGray no las cambia.
+		mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, pdf.Dict{}) })
 	}
 	if m != nil && (mw != w || mh != h) {
 		leerMascara() // a la vez que el color: no dependen una del otro
@@ -831,7 +832,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	var pesos *pesosMascara
 	if m != nil && ven.entera() && w <= maxMuestrasPesadas/h && (mate == nil && (ow < w || oh < h) || mate != nil && !sinTorcer) {
 		var opaca bool
-		if pesos, opaca = it.leerPesos(m, esStencil, w, h, recursos); opaca {
+		if pesos, opaca = it.leerPesos(m, esStencil, w, h); opaca {
 			m, mate, mascara, img.conMascara = nil, nil, nil, true
 		}
 	}

@@ -21,13 +21,13 @@ const maxPesosMascara = 1 << 28
 
 // leerPesos lee las opacidades de la máscara s (ver mascaraImagen) de una imagen de w x h muestras; nil si son todas opacas o si
 // no se sabe leer.
-func (it *Interprete) leerPesos(s *pdf.Stream, explicita bool, w, h int, recursos pdf.Dict) (p *pesosMascara, opaca bool) {
+func (it *Interprete) leerPesos(s *pdf.Stream, explicita bool, w, h int) (p *pesosMascara, opaca bool) {
 	d := it.doc
 	mw, mh := medidas(d, s)
 	if mw <= 0 || mh <= 0 || mw > 1<<20 || mh > 1<<20 || mw*mh > maxPesosMascara {
 		return nil, false
 	}
-	bpc, valor := it.opacidades(s, explicita, recursos)
+	bpc, valor := it.opacidades(s, explicita)
 	if valor == nil {
 		return nil, false
 	}
@@ -131,7 +131,7 @@ func (p *pesosMascara) promediar(datos []byte, mw, mh, bpc int, valor *[256]byte
 
 // opacidades da los bits de una muestra de la máscara s y la opacidad de cada valor (de 16 bits, según los 8 de arriba). Una
 // máscara suave se lee como cualquier imagen, con su /Decode y su espacio de color. nil si no es de un componente.
-func (it *Interprete) opacidades(s *pdf.Stream, explicita bool, recursos pdf.Dict) (bpc int, t *[256]byte) {
+func (it *Interprete) opacidades(s *pdf.Stream, explicita bool) (bpc int, t *[256]byte) {
 	d := it.doc
 	dec := d.Nums(s.Dict["Decode"])
 	f, _ := d.UltimoFiltro(s)
@@ -150,7 +150,7 @@ func (it *Interprete) opacidades(s *pdf.Stream, explicita bool, recursos pdf.Dic
 	}
 	var esp EspacioColor = esGray{}
 	if cs := d.Resolver(s.Dict["ColorSpace"]); cs != nil {
-		esp = it.c.espacio(d, cs, recursos)
+		esp = it.c.espacio(d, cs, nil) // sin los recursos: ver decodificar
 	}
 	bpc, _ = pdf.Int(d.Resolver(s.Dict["BitsPerComponent"]))
 	if foto || bpc <= 0 {
