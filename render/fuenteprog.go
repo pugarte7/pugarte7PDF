@@ -16,6 +16,7 @@ type programaFuente struct {
 	tipo1   bool           // charstrings Type 1 (si no, Type 2)
 	lenIV   int            // Type 1: bytes aleatorios al principio de cada charstring cifrado
 	subrs   [][]byte       // subrutinas locales (Type 1, o CFF no CID)
+	ocupa   int            // octetos del programa, si va incrustado
 	// Type 2 (CFF)
 	gsubrs  [][]byte
 	fdSubrs [][][]byte   // subrutinas locales de cada FD (CFF CID)

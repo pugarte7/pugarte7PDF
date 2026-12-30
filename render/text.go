@@ -53,6 +53,7 @@ type glifoRapido struct {
 
 // Fuente PDF ya preparada.
 type Tipo struct {
+	usada
 	rapidos  [256]atomic.Pointer[glifoRapido] // los últimos, por código (ver glifoDe)
 	tipo     int                              // 0 simple, 1 Type0, 3 Type3
 	sf       *sfnt.Font
@@ -139,7 +140,20 @@ func (c *Caches) fuente(d *pdf.Doc, o any) *Tipo {
 	if !cachear {
 		return leerFuente(d, d.Dic(o))
 	}
-	return unaVez(c, c.fuentes, k, func() *Tipo { return leerFuente(d, d.Dic(o)) }, func(*Tipo) {})
+	return unaVez(c, c.fuentes, k, func() *Tipo { return leerFuente(d, d.Dic(o)) }, func(f *Tipo) { c.marcar(&f.usada) })
+}
+
+func (f *Tipo) uso() usada { return f.usada }
+
+// octetos: lo que ocupa el programa que trae incrustado.
+func (f *Tipo) octetos() int {
+	switch {
+	case f.prog != nil:
+		return f.prog.ocupa
+	case f.cmaps != nil:
+		return f.cmaps.ocupa
+	}
+	return 0
 }
 
 // Fuentes que se adelantan como mucho (ver adelantarFuentes), y octetos comprimidos de la más grande.
@@ -326,7 +340,7 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 		if s == nil {
 			continue
 		}
-		b, err := pdf.DecodificarAcotado(s, d)
+		b, err := leerPrograma(d, s)
 		if err != nil || len(b) == 0 {
 			continue
 		}
@@ -336,6 +350,7 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 			p, err = leerType1(b)
 		} else {
 			if f, cm := abrirTrueType(b, &d.PasosFuentes); f != nil {
+				cm.ocupa = len(b)
 				return f, nil, cm
 			}
 			if cff := leerTablasTT(b)["CFF "]; cff != nil { // OpenType que sfnt no entiende: su CFF
@@ -346,6 +361,7 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 			}
 		}
 		if err == nil {
+			p.ocupa = len(b)
 			return nil, p, nil
 		}
 	}

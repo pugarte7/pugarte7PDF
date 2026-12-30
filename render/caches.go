@@ -168,12 +168,14 @@ func (c *Caches) guardado(v any) {
 	}
 	var todas []entrada
 	total := 0
-	c.cadaEntrada(func(v guardable, quitar func()) {
+	ver := func(v guardable, quitar func()) {
 		if n := v.octetos(); n > 0 {
 			todas = append(todas, entrada{v.uso().vez, n, quitar})
 			total += n
 		}
-	})
+	}
+	c.cadaEntrada(ver)
+	entradas(c.fuentes, ver) // de una página a otra se quedan: ocupan poco y volver a leerlas se nota
 	if total <= maxBytesPagina {
 		return
 	}

@@ -4,9 +4,12 @@ import (
 	"encoding/binary"
 	"slices"
 	"sort"
+	"sync"
 	"sync/atomic"
 
 	"golang.org/x/image/font/sfnt"
+
+	"gopdf/pdf"
 )
 
 // Fuentes TrueType incrustadas. Quien hace un PDF suele recortarlas a los glifos que usa y quitarles las
@@ -18,29 +21,70 @@ import (
 type tablasTT map[string][]byte
 
 func leerTablasTT(b []byte) tablasTT {
+	t := tablasTT{}
+	directorioTT(b, func(nombre string, o, l int) {
+		if _, ya := t[nombre]; !ya && o < len(b) {
+			t[nombre] = b[o:min(o+l, len(b))]
+		}
+	})
+	return t
+}
+
+// directorioTT da a ver el nombre, el sitio y el largo de cada tabla de b, quepan o no.
+func directorioTT(b []byte, ver func(nombre string, o, l int)) {
 	if len(b) < 12 {
-		return nil
+		return
 	}
+	be := binary.BigEndian
 	dir := 0
 	if string(b[:4]) == "ttcf" && len(b) >= 16 { // colección: la primera fuente
-		if dir = int(binary.BigEndian.Uint32(b[12:])); dir < 0 || dir+12 > len(b) {
-			return nil
+		if dir = int(be.Uint32(b[12:])); dir+12 > len(b) {
+			return
 		}
 	}
-	n := int(binary.BigEndian.Uint16(b[dir+4:]))
-	t := tablasTT{}
+	n := int(be.Uint16(b[dir+4:]))
 	for i := 0; i < n && dir+28+16*i <= len(b); i++ {
 		e := b[dir+12+16*i:]
-		o, l := uint64(binary.BigEndian.Uint32(e[8:])), uint64(binary.BigEndian.Uint32(e[12:]))
-		if o >= uint64(len(b)) {
-			continue
+		ver(string(e[:4]), int(be.Uint32(e[8:])), int(be.Uint32(e[12:])))
+	}
+}
+
+// enormes: de una en una, las fuentes que ya se descomprimen entre todos los núcleos y las que crecen sin medida.
+var enormes sync.Mutex
+
+// leerPrograma descomprime el programa de una fuente. Si da mucho más de lo que ocupa, solo hasta donde acaba su última
+// tabla: las hay con cientos de megas de ceros detrás.
+func leerPrograma(d *pdf.Doc, s *pdf.Stream) ([]byte, error) {
+	grande := len(s.Raw) > 2<<20
+	if grande {
+		enormes.Lock()
+		defer enormes.Unlock()
+	}
+	tope := max(4<<20, 8*len(s.Raw))
+	b, err := pdf.DecodificarHasta(s, d, tope)
+	if err != nil || len(b) < tope {
+		return b, err
+	}
+	fin := 0
+	directorioTT(b, func(nombre string, o, l int) {
+		switch nombre {
+		case "CFF ", "cmap", "cvt ", "fpgm", "glyf", "head", "hhea", "hmtx", "loca", "maxp", "post", "prep":
+			fin = max(fin, o+l)
 		}
-		nombre := string(e[:4])
-		if _, ya := t[nombre]; !ya {
-			t[nombre] = b[o:min(o+l, uint64(len(b)))]
+	})
+	if fin = min(fin, s.Tope()); fin == 0 { // no es una sfnt
+		fin = s.Tope()
+	}
+	if fin > len(b) {
+		if !grande {
+			enormes.Lock()
+			defer enormes.Unlock()
+		}
+		if b, err = pdf.DecodificarHasta(s, d, fin); err != nil {
+			return nil, err
 		}
 	}
-	return t
+	return slices.Clone(b[:min(fin, len(b))]), nil
 }
 
 // abrirTrueType lee una fuente sfnt incrustada, rehaciéndola si hace falta. Devuelve también sus cmap.
@@ -193,6 +237,7 @@ type cmapsTT struct {
 	montada                bool // sus glifos ya salen en su sitio (ver ttprograma.go)
 	simbolos, mac, unicode []byte
 	tt                     tablasTT // la fuente entera, para sangria
+	ocupa                  int      // octetos del programa, si va incrustado
 }
 
 // sangria: lo que hay que correr en horizontal el glifo g, en unidades de la fuente. El margen izquierdo que da hmtx manda
