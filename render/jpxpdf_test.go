@@ -61,3 +61,38 @@ func TestReducedJPXIndices(t *testing.T) {
 		}
 	}
 }
+
+// One channel of one bit is as good for a stencil as the same bits in any other filter (7.4.9), and there /Decode counts.
+// bits.j2k: x/5 + y/7 is a multiple of 3, or x > 40.
+func TestJPXStencil(t *testing.T) {
+	const w, h = 52, 40
+	b := fixture(t, "bits.j2k")
+	bits := make([]byte, h*7)
+	for y := range h {
+		for x := range w {
+			if (x/5+y/7)%3 == 0 || x > 40 {
+				bits[7*y+x/8] |= 0x80 >> (x % 8)
+			}
+		}
+	}
+	const size = " /Subtype /Image /Width 52 /Height 40 /BitsPerComponent 1 /ImageMask true"
+	for _, decode := range []string{"", " /Decode [1 0]"} {
+		for _, side := range []int{120, 52, 20} {
+			for name, content := range map[string]string{
+				"alone":   "1 0 0 rg 1000 0 0 1000 0 0 cm /M Do",
+				"as mask": "1000 0 0 1000 0 0 cm /I Do",
+				"turned":  "1 0 0 rg 500 400 -400 500 450 50 cm /M Do",
+			} {
+				draw := func(filter, data string) []byte {
+					d, p := docOf(t, "/XObject << /I 5 0 R /M 6 0 R >>", [2]string{"", content},
+						[2]string{"/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Mask 6 0 R", "\x40"},
+						[2]string{filter + size + decode, data})
+					return DibujarPagina(d, p, side, side, NuevasCaches())
+				}
+				if !bytes.Equal(draw("/Filter /JPXDecode", string(b)), draw("", string(bits))) {
+					t.Errorf("%s%s at %d", name, decode, side)
+				}
+			}
+		}
+	}
+}

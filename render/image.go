@@ -532,27 +532,29 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if !esMascara && (cso == nil || esp.N() != 1) {
 			esp = esGray{}
 		}
-	} else if filtro == "JPXDecode" && !esMascara {
+	} else if filtro == "JPXDecode" {
 		if r, err = d.Lector(s); err != nil {
 			return nil
 		}
 		raw, _ := io.ReadAll(r)
-		if jp = leerJPX(raw, espacioJPX(cso, esp), g, opacidadJPX(d, dic), d.Nums(dic["Matte"])...); jp == nil {
+		if esMascara {
+			if bitsJB, w, h = bitsJPX(raw); bitsJB == nil {
+				return nil
+			}
+			r = bytes.NewReader(bitsJB)
+		} else if jp = leerJPX(raw, espacioJPX(cso, esp), g, opacidadJPX(d, dic), d.Nums(dic["Matte"])...); jp == nil {
 			return nil
+		} else {
+			w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
+			dec = nil // solo cuenta en una /ImageMask (7.4.9)
+			r = bytes.NewReader(jp.px)
+			enMemoria = jp.px
 		}
-		w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
-		dec = nil // solo cuenta en una /ImageMask (7.4.9)
-		r = bytes.NewReader(jp.px)
-		enMemoria = jp.px
 	} else if filtro == "JBIG2Decode" && s != nil {
 		if bitsJB = leerJBIG2(d, s, w, h); bitsJB == nil {
 			return nil
 		}
 		r, bpc = bytes.NewReader(bitsJB), 1
-	} else if filtro == "JPXDecode" || filtro == "JBIG2Decode" {
-		// Una máscara en JPEG 2000 no es legal: un gris neutro.
-		img := &imagenDec{w: 1, h: 1, px: []float32{0.5, 0.5, 0.5, 1}, mascara: esMascara}
-		return img
 	} else {
 		if s != nil {
 			r, err = d.Lector(s)

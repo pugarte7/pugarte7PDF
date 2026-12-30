@@ -142,6 +142,32 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, mate ...floa
 	return o
 }
 
+// bitsJPX da las muestras de una que hace de plantilla: un canal de un bit (7.4.9), ocho en cada octeto.
+func bitsJPX(raw []byte) (bits []byte, w, h int) {
+	im, err := jpx.Abrir(raw)
+	if err != nil {
+		return nil, 0, 0
+	}
+	reducir := 0
+	for reducir < im.Niveles() && !im.Cabe(reducir) {
+		reducir++
+	}
+	planos, err := im.Decodificar(reducir)
+	if err != nil {
+		return nil, 0, 0
+	}
+	p := &planos[0]
+	c, fila, paso := canalJPX{p: p, bits: p.Bits}, make([]byte, p.W), (p.W+7)/8
+	bits = make([]byte, paso*p.H)
+	for y := range p.H {
+		c.fila(y, p.W, p.H, fila, 1, true)
+		for x, v := range fila {
+			bits[y*paso+x/8] |= v >> 7 << (7 - x%8)
+		}
+	}
+	return bits, p.W, p.H
+}
+
 func octeto(v float32) byte { return byte(max(0, min(v+0.5, 255))) }
 
 // canalJPX es un plano, quizá a través de una columna de la paleta.
