@@ -911,8 +911,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	case "BT", "ET", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Td", "TD", "Tm", "T*", "Tj", "TJ", "'", "\"":
 		it.operadorTexto(string(op), ops)
 	case "d0", "d1":
-		it.colorFijo = string(op) == "d1"
-		it.operadorTexto(string(op), ops)
+		if it.colorFijo = string(op) == "d1"; it.colorFijo {
+			gs.Trazo, gs.AlfaT = gs.Relleno, gs.AlfaR // sus trazos también son del color del texto
+		}
 	// ------------------------------------------------ contenido marcado
 	case "BMC", "BDC", "EMC":
 		it.marcaContenido(string(op), ops)
