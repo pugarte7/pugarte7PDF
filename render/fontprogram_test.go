@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"golang.org/x/image/font/gofont/goregular"
@@ -499,5 +500,36 @@ func TestOpenTypeBoth(t *testing.T) {
 	tt["CFF "] = []byte{1, 0, 4, 4, 0, 1, 1, 9, 9}
 	if s := psPoints(pdfFont(t, dict, "FontFile3", openType(font, 0, nil, tt)).glifoDe('B').tr); s != want {
 		t.Errorf("a broken CFF: %.60s, want %.60s", s, want)
+	}
+}
+
+// A glyph program with too much work is not drawn, whatever it is made of, and does not keep others from being drawn.
+func TestCharstringLimits(t *testing.T) {
+	thousand := func(s string) string { return strings.Repeat(s, 1000) }
+	// Five million numbers, by two levels of subroutines.
+	subrs := []string{thousand("0 ") + "hstem return", thousand("0 callsubr ") + "return"}
+	const million = "1 callsubr "
+	t1 := readType1(t, type1Font{subrs: subrs, glyphs: []string{".notdef", "0 0 hsbw endchar",
+		"A", "0 700 hsbw " + strings.Repeat(million, 5) + bar(100), "B", "0 700 hsbw " + million + bar(200)}})
+	biased := strings.NewReplacer("0 callsubr", "-107 callgsubr", "1 callsubr", "-106 callgsubr")
+	cff, err := leerCFF(cffFont{gsubrs: []string{subrs[0], biased.Replace(subrs[1])}, glyphs: []string{".notdef", "endchar",
+		"A", biased.Replace(strings.Repeat(million, 5)) + bar(100), "B", biased.Replace(million) + bar(200)}}.bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, p := range map[string]*programaFuente{"Type 1": t1, "CFF": cff} {
+		p.pasos = &atomic.Int64{}
+		length := func(name string) int {
+			tr, _ := p.contorno(p.glifoNombre(name))
+			return barLength(tr)
+		}
+		if a, b := length("A"), length("B"); a != -1 || b != 200 {
+			t.Errorf("%s: %d and %d, want -1 and 200", kind, a, b)
+		}
+		// Once the document has spent its share, only those of a usual size.
+		p.pasos.Store(maxPasosContornos)
+		if b, notdef := length("B"), length(".notdef"); b != -1 || notdef != -1 {
+			t.Errorf("%s, nothing left: %d, want -1", kind, b)
+		}
 	}
 }

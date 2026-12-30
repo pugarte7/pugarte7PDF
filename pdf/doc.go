@@ -48,7 +48,7 @@ type Doc struct {
 	buscados  atomic.Int32   // ver buscarObj
 	mirados   atomic.Int64   // octetos leídos por leerDirecto (ver topeMirados)
 
-	// PasosFuentes: los que llevan dados los programas de sus fuentes TrueType. Los cuenta quien los ejecuta.
+	// PasosFuentes: los que llevan dados los programas de sus fuentes. Los cuenta quien los ejecuta.
 	PasosFuentes atomic.Int64
 	paginas      *arbol
 	Aparte       sync.Map     // lo que quiera guardar por objeto quien dibuja

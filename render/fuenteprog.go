@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // programaFuente: un programa de fuente PostScript incrustado —CFF (FontFile3 /Type1C o /CIDFontType0C) o
@@ -26,7 +27,8 @@ type programaFuente struct {
 	defW    []float64    // defaultWidthX de cada FD (o del único Private)
 	nomW    []float64    // nominalWidthX
 	esCID   bool
-	cids    []int32 // CID de cada glifo (CFF CID); nil si el CID es el número del glifo
+	cids    []int32       // CID de cada glifo (CFF CID); nil si el CID es el número del glifo
+	pasos   *atomic.Int64 // los de las fuentes del documento que la trae; nil si es del sistema
 }
 
 // milesimas es la FontMatrix de casi todas: 1000 unidades por em.
@@ -73,26 +75,40 @@ func (p *programaFuente) glifoCID(cid int) int {
 	return g
 }
 
-// Límites contra programas hostiles.
+// Límites contra programas hostiles: unas pocas subrutinas que se llaman unas a otras son miles de millones de pasos. Un paso es
+// un número o un operador; con maxPuntosGlif puntos hay como mucho un millón.
 const (
-	maxOpsGlifo   = 1 << 18
-	maxProfSubr   = 10
-	maxPuntosGlif = 1 << 18
+	maxPasosContorno  = 1 << 22
+	pasosLibres       = 1 << 15 // los que tiene cualquier glifo, haya gastado lo que haya gastado el documento
+	maxPasosContornos = 1 << 27 // entre todos los glifos de un documento que pasan de los libres
+	maxProfSubr       = 10
+	maxPuntosGlif     = 1 << 18
 )
 
-// contorno devuelve el contorno del glifo en em (y hacia arriba) y su avance en milésimas.
+// contorno devuelve el contorno del glifo en em (y hacia arriba) y su avance en milésimas. El que pasa de los límites sale vacío.
 func (p *programaFuente) contorno(gid int) (*Trazado, float64) {
-	tr := &Trazado{}
-	ancho := p.dibujar(gid, 0, 0, tr, 0)
-	return tr, ancho
+	t := &trazador{p: p, tr: &Trazado{}, quedan: maxPasosContorno}
+	if p.pasos != nil && p.pasos.Load() >= maxPasosContornos {
+		t.quedan = pasosLibres
+	}
+	total := t.quedan
+	ancho := t.dibujar(gid, 0, 0, 0)
+	if n := total - t.quedan; p.pasos != nil && n > pasosLibres {
+		p.pasos.Add(int64(n))
+	}
+	if t.agotado() {
+		return &Trazado{}, ancho
+	}
+	return t.tr, ancho
 }
 
 // dibujar añade el glifo, desplazado (dx, dy) en espacio de glifo, y devuelve su avance en milésimas.
-func (p *programaFuente) dibujar(gid int, dx, dy float64, tr *Trazado, prof int) float64 {
+func (t *trazador) dibujar(gid int, dx, dy float64, prof int) float64 {
+	p := t.p
 	if gid < 0 || gid >= len(p.cs) || prof > 2 {
 		return 0
 	}
-	t := &trazador{p: p, tr: tr, x: dx, y: dy, dx: dx, dy: dy, mat: p.matriz}
+	*t = trazador{p: p, tr: t.tr, quedan: t.quedan, puntos: t.puntos, x: dx, y: dy, dx: dx, dy: dy, mat: p.matriz}
 	if p.tipo1 {
 		t.ejecutar1(p.cs[gid], 0)
 	} else {
@@ -106,14 +122,15 @@ func (p *programaFuente) dibujar(gid int, dx, dy float64, tr *Trazado, prof int)
 		t.ejecutar2(p.cs[gid], 0)
 	}
 	t.cerrar()
-	if t.seac != nil {
-		s := t.seac
+	ancho := t.ancho * t.mat[0] * 1000
+	if s := t.seac; s != nil {
 		base := p.glifoNombre(nombreEstandar(int(s[3])))
 		acento := p.glifoNombre(nombreEstandar(int(s[4])))
-		p.dibujar(base, dx, dy, tr, prof+1)
-		p.dibujar(acento, dx+t.sbx+s[1]-s[0], dy+s[2], tr, prof+1)
+		dx2, dy2 := dx+t.sbx+s[1]-s[0], dy+s[2]
+		t.dibujar(base, dx, dy, prof+1)
+		t.dibujar(acento, dx2, dy2, prof+1)
 	}
-	return t.ancho * t.mat[0] * 1000
+	return ancho
 }
 
 func (p *programaFuente) anchoFD(fd int, nominal bool) float64 {
@@ -127,7 +144,7 @@ func (p *programaFuente) anchoFD(fd int, nominal bool) float64 {
 	return 0
 }
 
-// trazador interpreta un charstring.
+// trazador interpreta el charstring de un glifo y los de sus partes.
 type trazador struct {
 	p       *programaFuente
 	mat     Matriz
@@ -138,8 +155,8 @@ type trazador struct {
 	x, y    float64
 	dx, dy  float64 // dónde está el origen del glifo
 	abierto bool
-	ops     int
 	fin     bool
+	quedan  int // pasos que puede dar todavía
 	puntos  int
 	// Type 2
 	nStems     int
@@ -215,9 +232,12 @@ func (t *trazador) cerrar() {
 	}
 }
 
-func (t *trazador) agotado() bool {
-	t.ops++
-	return t.fin || t.ops > maxOpsGlifo || t.puntos > maxPuntosGlif
+func (t *trazador) agotado() bool { return t.quedan < 0 || t.puntos > maxPuntosGlif }
+
+// sigue apunta un paso y dice si se puede dar.
+func (t *trazador) sigue() bool {
+	t.quedan--
+	return !t.fin && !t.agotado()
 }
 
 // sesgo de los índices de subrutina de Type 2.
@@ -286,7 +306,7 @@ func (t *trazador) ejecutar2(code []byte, prof int) {
 		return
 	}
 	a := func(k int) float64 { return t.pila[k] }
-	for i := 0; i < len(code) && !t.fin; {
+	for i := 0; i < len(code) && t.sigue(); {
 		if v, j := leerNumCS(code, i, false); j >= 0 {
 			t.push(v)
 			i = j
@@ -294,9 +314,6 @@ func (t *trazador) ejecutar2(code []byte, prof int) {
 		}
 		b := code[i]
 		i++
-		if t.agotado() {
-			return
-		}
 		switch b {
 		case 1, 3, 18, 23: // hstem vstem hstemhm vstemhm
 			t.anchoT2(t.n%2 == 1)
@@ -535,7 +552,7 @@ func (t *trazador) ejecutar1(code []byte, prof int) {
 		return
 	}
 	a := func(k int) float64 { return t.pila[k] }
-	for i := 0; i < len(code) && !t.fin; {
+	for i := 0; i < len(code) && t.sigue(); {
 		if v, j := leerNumCS(code, i, true); j >= 0 {
 			t.push(v)
 			i = j
@@ -543,9 +560,6 @@ func (t *trazador) ejecutar1(code []byte, prof int) {
 		}
 		b := code[i]
 		i++
-		if t.agotado() {
-			return
-		}
 		switch b {
 		case 13: // hsbw
 			if t.n >= 2 {
@@ -665,7 +679,7 @@ func (t *trazador) escape1(e byte) {
 		if k < 0 || k > t.n {
 			k = t.n
 		}
-		args := append([]float64(nil), t.pila[t.n-k:t.n]...)
+		args := t.pila[t.n-k : t.n]
 		t.n -= k
 		switch otro {
 		case 0: // fin de flex: dos curvas con los 7 puntos recogidos

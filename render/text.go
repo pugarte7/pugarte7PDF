@@ -351,6 +351,7 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 			}
 		}
 		if err == nil {
+			p.pasos = &d.PasosFuentes
 			return nil, p, cmaps
 		}
 	}
