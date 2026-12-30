@@ -134,7 +134,9 @@ type cffFont struct {
 	glyphs        []string // name, or CID if cid, and charstring of each one
 	cid           bool
 	matrix        []float64 // FontMatrix of the Top DICT, if any
-	fdMatrix      []float64 // and that of the only FD
+	fdMatrix      []float64 // and that of the FDs
+	fds           int       // how many there are, all with the same Private; 1 if 0
+	fdSelect      string    // the table; all of them the first FD if empty
 	charset       int       // a predefined charset, if not 0, instead of the one of the glyphs
 	encoding      string    // the table; StandardEncoding if empty
 	subrs, gsubrs []string
@@ -225,7 +227,12 @@ func (f cffFont) bytes() []byte {
 		}
 		b := slices.Concat([]byte{1, 0, 4, 4}, cffIndex([][]byte{[]byte("Test")}), cffIndex([][]byte{top}), cffIndex(names), index(f.gsubrs))
 		was := at
-		for i, x := range [][]byte{charset, []byte(f.encoding), cffIndex(cs), make([]byte, 1+len(cs)), cffIndex([][]byte{fd}), slices.Concat(private, index(f.subrs))} {
+		fdSelect := []byte(f.fdSelect)
+		if f.fdSelect == "" {
+			fdSelect = make([]byte, 1+len(cs))
+		}
+		for i, x := range [][]byte{charset, []byte(f.encoding), cffIndex(cs), fdSelect, cffIndex(slices.Repeat([][]byte{fd}, max(1, f.fds))),
+			slices.Concat(private, index(f.subrs))} {
 			at[i] = float64(len(b))
 			b = append(b, x...)
 		}
@@ -531,5 +538,24 @@ func TestCharstringLimits(t *testing.T) {
 		if b, notdef := length("B"), length(".notdef"); b != -1 || notdef != -1 {
 			t.Errorf("%s, nothing left: %d, want -1", kind, b)
 		}
+	}
+}
+
+// A CFF does not give more work than its size: the ranges of an FDSelect do not go back, the FDs with the same subroutines share them, and
+// a DICT has a limited stack.
+func TestCFFBounded(t *testing.T) {
+	p, err := leerCFF(cffFont{cid: true, fds: 3, fdSelect: "\x03\x00\x04" + "\x00\x00\x00" + "\x00\x02\x01" + "\x00\x00\x02" + "\x00\x03\x01" + "\x00\x04",
+		subrs: []string{"return"}, glyphs: []string{"0", "endchar", "1", "endchar", "2", "endchar", "3", "endchar"}}.bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := fmt.Sprint(p.fdSel); s != "[0 0 2 1]" {
+		t.Errorf("FDs %s, want [0 0 2 1]", s)
+	}
+	if &p.fdSubrs[0][0] != &p.fdSubrs[2][0] {
+		t.Error("the subroutines are repeated")
+	}
+	if n := len(dicCFF(append(bytes.Repeat([]byte{139}, 1000), 5))[5]); n > 100 {
+		t.Errorf("%d operands", n)
 	}
 }

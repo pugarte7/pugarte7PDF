@@ -53,11 +53,15 @@ func indiceCFF(b []byte, off int) ([][]byte, int, error) {
 	return out, datos + ant, nil
 }
 
+// maxOperandosCFF: los que puede llevar un operador de un DICT.
+const maxOperandosCFF = 48
+
 // dicCFF lee un DICT: operador (12 x se guarda como 1200+x) -> operandos.
 func dicCFF(b []byte) map[int][]float64 {
 	d := map[int][]float64{}
 	var ops []float64
 	for i := 0; i < len(b); {
+		ops = ops[:min(len(ops), maxOperandosCFF)]
 		c := b[i]
 		switch {
 		case c == 28:
@@ -138,8 +142,9 @@ func entero(d map[int][]float64, op, k int, def int) int {
 	return def
 }
 
-// privadoCFF lee un Private DICT (tamaño y desplazamiento en el Top DICT o en un FD): anchos y subrutinas.
-func privadoCFF(b []byte, d map[int][]float64) (defW, nomW float64, subrs [][]byte) {
+// privadoCFF lee un Private DICT (tamaño y desplazamiento en el Top DICT o en un FD): anchos y subrutinas. leidas son las
+// subrutinas de los anteriores, por su sitio.
+func privadoCFF(b []byte, d map[int][]float64, leidas map[int][][]byte) (defW, nomW float64, subrs [][]byte) {
 	v := d[18]
 	if len(v) < 2 {
 		return
@@ -156,7 +161,11 @@ func privadoCFF(b []byte, d map[int][]float64) (defW, nomW float64, subrs [][]by
 		nomW = w[0]
 	}
 	if s := p[19]; len(s) > 0 {
-		subrs, _, _ = indiceCFF(b, off+int(s[0]))
+		o := off + int(s[0])
+		if _, ya := leidas[o]; !ya {
+			leidas[o], _, _ = indiceCFF(b, o)
+		}
+		subrs = leidas[o]
 	}
 	return
 }
@@ -201,7 +210,7 @@ func leerCFF(b []byte) (*programaFuente, error) {
 		switch {
 		case sid < len(std):
 			return std[sid]
-		case sid-len(std) < len(cadenas):
+		case sid-len(std) < len(cadenas) && len(cadenas[sid-len(std)]) < 1<<10: // todos los glifos pueden llamarse igual
 			return string(cadenas[sid-len(std)])
 		}
 		return ""
@@ -258,9 +267,10 @@ func leerCFF(b []byte) (*programaFuente, error) {
 		if len(fds) > 256 {
 			fds = fds[:256]
 		}
+		leidas := map[int][][]byte{}
 		for _, f := range fds {
 			df := dicCFF(f)
-			dw, nw, subrs := privadoCFF(b, df)
+			dw, nw, subrs := privadoCFF(b, df, leidas)
 			// La matriz puede ir en cada FD, en el Top o repartida entre los dos.
 			m := Identidad
 			if v := df[1207]; len(v) == 6 {
@@ -287,12 +297,11 @@ func leerCFF(b []byte) (*programaFuente, error) {
 				if so+3 <= len(b) {
 					nr := int(b[so+1])<<8 | int(b[so+2])
 					i := so + 3
+					g := 0 // los tramos van en orden: ninguno vuelve atrás
 					for r := 0; r < nr && i+5 <= len(b); r++ {
-						ini := int(b[i])<<8 | int(b[i+1])
-						fd := b[i+2]
-						fin := int(b[i+3])<<8 | int(b[i+4])
-						for g := max(ini, 0); g < fin && g < ng; g++ {
-							p.fdSel[g] = fd
+						fin := min(int(b[i+3])<<8|int(b[i+4]), ng)
+						for g = max(g, int(b[i])<<8|int(b[i+1])); g < fin; g++ {
+							p.fdSel[g] = b[i+2]
 						}
 						i += 3
 					}
@@ -301,7 +310,7 @@ func leerCFF(b []byte) (*programaFuente, error) {
 		}
 		return p, nil
 	}
-	dw, nw, subrs := privadoCFF(b, top)
+	dw, nw, subrs := privadoCFF(b, top, map[int][][]byte{})
 	p.defW, p.nomW, p.subrs = []float64{dw}, []float64{nw}, subrs
 	for g := ng - 1; g >= 0; g-- {
 		if n := nombre(int(sids[g])); n != "" {
