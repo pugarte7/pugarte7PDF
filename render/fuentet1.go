@@ -215,6 +215,7 @@ func leerType1(b []byte) (*programaFuente, error) {
 	p := &programaFuente{tipo1: true, lenIV: 4, nombres: map[string]int{}, matriz: milesimas}
 
 	// Parte en claro: FontMatrix y Encoding.
+	var codif [256]string
 	l := &lexT1{b: claro}
 	for f := l.ficha(); f != ""; f = l.ficha() {
 		switch f {
@@ -234,17 +235,17 @@ func leerType1(b []byte) (*programaFuente, error) {
 			g := l.ficha()
 			switch g {
 			case "StandardEncoding":
-				for c := range p.codif {
-					p.codif[c] = nombreEstandar(c)
+				for c := range codif {
+					codif[c] = nombreEstandar(c)
 				}
 				continue
 			case "ISOLatin1Encoding":
-				p.codif = codificacionLatin1()
+				codif = codificacionLatin1()
 				continue
 			case "[": // los nombres de todos los códigos
 				for c := 0; g != "" && g != "]"; c++ {
 					if g = l.ficha(); c < 256 && len(g) > 1 && g[0] == '/' {
-						p.codif[c] = g[1:]
+						codif[c] = g[1:]
 					}
 				}
 				continue
@@ -254,7 +255,7 @@ func leerType1(b []byte) (*programaFuente, error) {
 				if g == "dup" {
 					c, err := enteroT1(l.ficha())
 					if n := l.ficha(); err == nil && c >= 0 && c < 256 && len(n) > 1 && n[0] == '/' {
-						p.codif[c] = n[1:]
+						codif[c] = n[1:]
 					}
 				}
 				g = l.ficha()
@@ -358,5 +359,8 @@ func leerType1(b []byte) (*programaFuente, error) {
 		p.nombres[".notdef"] = 0
 	}
 	p.cs = cs
+	for c, n := range codif {
+		p.codif[c] = p.glifoNombre(n)
+	}
 	return p, nil
 }

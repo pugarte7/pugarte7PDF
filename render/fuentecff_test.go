@@ -197,7 +197,7 @@ func TestType1Minima(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := p.glifoNombre(p.codif[65])
+	g := p.codif[65]
 	if g == 0 {
 		t.Fatalf("sin glifo para el código 65: %v", p.nombres)
 	}

@@ -13,7 +13,7 @@ import (
 type programaFuente struct {
 	cs      [][]byte       // charstring de cada glifo
 	nombres map[string]int // nombre de glifo -> glifo
-	codif   [256]string    // codificación propia de la fuente
+	codif   [256]int       // glifo de cada código en la codificación propia de la fuente (0 si no lo da)
 	matriz  Matriz         // FontMatrix: de espacio de glifo a em
 	tipo1   bool           // charstrings Type 1 (si no, Type 2)
 	lenIV   int            // Type 1: bytes aleatorios al principio de cada charstring cifrado

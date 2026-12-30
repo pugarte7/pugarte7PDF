@@ -630,3 +630,23 @@ func TestCFFPredefinedCharsets(t *testing.T) {
 		}
 	}
 }
+
+// The Encoding of a CFF gives the code of each glyph, whatever its name is; its supplement goes by names.
+func TestCFFEncodingOfGlyphs(t *testing.T) {
+	for _, names := range [][3]string{{"A", "A", "A"}, {".notdef", ".notdef", ".notdef"}, {"B", "C", "A"}} {
+		f := cffFont{encoding: "\x80\x03ABC" + "\x01Z\x00\x22", glyphs: []string{".notdef", bar(50)}}
+		supplement := 50
+		for i, n := range names {
+			f.glyphs = append(f.glyphs, n, bar(100*(i+1)))
+			if n == "A" && supplement == 50 {
+				supplement = 100 * (i + 1)
+			}
+		}
+		font := pdfFont(t, "/Subtype /Type1 /FontDescriptor 6 0 R", "FontFile3", f.bytes())
+		for code, want := range map[int]int{'A': 100, 'B': 200, 'C': 300, 'Z': supplement} {
+			if x := barLength(font.glifoDe(code).tr); x != want && (x != -1 || want != 50) {
+				t.Errorf("%s: code %c is %d, want %d", names, code, x, want)
+			}
+		}
+	}
+}

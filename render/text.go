@@ -500,8 +500,8 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	if f.prog != nil && !porCmap {
 		// Manda lo que diga /Encoding; lo que no diga, o no se encuentre, la codificación de la fuente.
 		hay := false
-		for _, n := range f.prog.codif {
-			hay = hay || n != "" && n != ".notdef"
+		for _, g := range f.prog.codif {
+			hay = hay || g != 0
 		}
 		for code := 0; code < 256; code++ {
 			var g int
@@ -512,7 +512,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 				}
 			}
 			if g == 0 {
-				g = f.prog.glifoNombre(f.prog.codif[code])
+				g = f.prog.codif[code]
 			}
 			if g == 0 && !hay {
 				g = f.prog.glifoNombre(nombres[code])

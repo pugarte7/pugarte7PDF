@@ -321,15 +321,15 @@ func leerCFF(b []byte) (*programaFuente, error) {
 			p.nombres[n] = g
 		}
 	}
-	// Codificación propia.
+	// Codificación propia: las predefinidas van por nombres; las demás dan el código de cada glifo, y varios pueden llamarse igual.
 	switch eo := entero(top, 16, 0, 0); {
 	case eo == 0:
-		for c := 0; c < 256; c++ {
-			p.codif[c] = nombreEstandar(c)
+		for c := range p.codif {
+			p.codif[c] = p.glifoNombre(nombreEstandar(c))
 		}
 	case eo == 1:
 		for c, sid := range codificacionExperta() {
-			p.codif[c] = nombre(sid)
+			p.codif[c] = p.glifoNombre(nombre(sid))
 		}
 	case eo > 1 && eo < len(b):
 		formato := b[eo]
@@ -341,7 +341,7 @@ func leerCFF(b []byte) (*programaFuente, error) {
 				i++
 				for g := 1; g <= n && i < len(b); g++ {
 					if g < ng {
-						p.codif[b[i]] = nombre(int(sids[g]))
+						p.codif[b[i]] = g
 					}
 					i++
 				}
@@ -356,7 +356,7 @@ func leerCFF(b []byte) (*programaFuente, error) {
 					i += 2
 					for k := 0; k <= quedan && c+k < 256; k++ {
 						if g < ng {
-							p.codif[c+k] = nombre(int(sids[g]))
+							p.codif[c+k] = g
 						}
 						g++
 					}
@@ -367,7 +367,7 @@ func leerCFF(b []byte) (*programaFuente, error) {
 			n := int(b[i])
 			i++
 			for k := 0; k < n && i+2 < len(b); k++ {
-				p.codif[b[i]] = nombre(int(b[i+1])<<8 | int(b[i+2]))
+				p.codif[b[i]] = p.glifoNombre(nombre(int(b[i+1])<<8 | int(b[i+2])))
 				i += 3
 			}
 		}
