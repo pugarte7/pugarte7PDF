@@ -1314,43 +1314,35 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 		i++
 	}
 	ini := i
-	// Fin: "EI" rodeado de blancos.
+	// Filtros abreviados.
+	if f, ok := dic["F"]; ok {
+		dic["Filter"] = abreviaturaFiltro(f)
+	}
+	if p, ok := dic["DP"]; ok {
+		dic["DecodeParms"] = p
+	}
+	st := &pdf.Stream{Dict: dic, Raw: b[ini:]}
+	// Los datos dicen dónde acaban, y dentro puede haber cualquier cosa, también un «EI». Si no es verdad, el primer "EI" rodeado
+	// de blancos.
 	fin := -1
 	desde := ini
-	filtro := dic["F"]
-	if filtro == nil {
-		filtro = dic["Filter"]
+	f := dic["Filter"]
+	if a, ok := f.(pdf.Array); ok && len(a) > 0 {
+		f = a[0]
 	}
-	if a, ok := filtro.(pdf.Array); ok && len(a) == 1 {
-		filtro = a[0]
-	}
-	if f, _ := abreviaturaFiltro(filtro).(pdf.Name); f == "DCTDecode" {
+	if f == pdf.Name("DCTDecode") {
 		if k := bytes.Index(b[ini:], []byte{0xFF, 0xD9}); k >= 0 {
 			desde = ini + k + 2 // en un JPEG, después de su marca de fin
 		}
 	}
-	if filtro == nil {
-		// Sin filtro se sabe cuánto ocupan, y dentro puede haber cualquier cosa, también un «EI».
-		if k := ini + it.largoEnLinea(dic); k >= ini && k <= len(b) {
-			if e := pdf.SaltarBlancos(b, k); e+1 < len(b) && b[e] == 'E' && b[e+1] == 'I' && (e+2 == len(b) || !pdf.EsRegular(b[e+2])) {
-				desde = e
-				fin = e
-			}
+	it.doc.FilterEnd(st, it.largoEnLinea(dic), func(k int) bool {
+		e := pdf.SaltarBlancos(b, ini+k)
+		if e+1 >= len(b) || b[e] != 'E' || b[e+1] != 'I' || e+2 < len(b) && pdf.EsRegular(b[e+2]) {
+			return false
 		}
-	}
-	if a, ok := filtro.(pdf.Array); ok && len(a) > 0 {
-		filtro = a[0]
-	}
-	if f, _ := abreviaturaFiltro(filtro).(pdf.Name); f == "FlateDecode" {
-		// Los datos comprimidos dicen dónde acaban, y dentro también puede haber un «EI».
-		if n := it.largoEnLinea(dic); n >= 0 {
-			if k := pdf.FinFlate(b[ini:], 2*n+1<<16); k > 0 {
-				if e := pdf.SaltarBlancos(b, ini+k); e+1 < len(b) && b[e] == 'E' && b[e+1] == 'I' && (e+2 == len(b) || !pdf.EsRegular(b[e+2])) {
-					desde, fin = e, e
-				}
-			}
-		}
-	}
+		fin = e
+		return true
+	})
 	for k := desde; fin < 0 && k+1 < len(b); k++ {
 		if b[k] == 'E' && b[k+1] == 'I' && (k == desde || pdf.EsBlanco(b[k-1])) && (k+2 >= len(b) || pdf.EsBlanco(b[k+2])) && esContenido(b[k+2:]) {
 			fin = k
@@ -1366,15 +1358,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	if fin < 0 {
 		return len(b)
 	}
-	datos := b[ini:fin]
-	// Filtros abreviados.
-	if f, ok := dic["F"]; ok {
-		dic["Filter"] = abreviaturaFiltro(f)
-	}
-	if p, ok := dic["DP"]; ok {
-		dic["DecodeParms"] = p
-	}
-	st := &pdf.Stream{Dict: dic, Raw: datos}
+	st.Raw = b[ini:fin]
 	ctm := it.gs.CTM
 	if !it.enGlifo {
 		ctm = ajustarPixeles(ctm)
@@ -1398,7 +1382,6 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	return fin + 2
 }
 
-// esContenido: lo que sigue a un EI parece contenido y no los datos de la imagen, donde EI puede salir por azar.
 // largoEnLinea son los octetos que ocupan los datos de una imagen en línea sin filtro; negativo si no se sabe.
 func (it *Interprete) largoEnLinea(dic pdf.Dict) int {
 	get := func(corto, largo pdf.Name) any {
@@ -1424,6 +1407,7 @@ func (it *Interprete) largoEnLinea(dic pdf.Dict) int {
 	return (w*n*bpc + 7) / 8 * h
 }
 
+// esContenido: lo que sigue a un EI parece contenido y no los datos de la imagen, donde EI puede salir por azar.
 func esContenido(b []byte) bool {
 	for _, c := range b[:min(len(b), 12)] {
 		if c >= 0x7F || c < ' ' && !pdf.EsBlanco(c) {
