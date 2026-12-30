@@ -17,7 +17,7 @@ var (
 const (
 	maxLado  = 1 << 20
 	maxJunto = 1 << 26 // de la fila de símbolos de un diccionario: son muchos, uno al lado de otro
-	maxGasto = 600e6   // trabajo que se admite por imagen, en píxeles aritméticos: un A0 a 600 ppp
+	maxGasto = 720e6   // trabajo que se admite por imagen, en píxeles aritméticos: un A0 o un ARCH E a 600 ppp, con sus mapas
 )
 
 // Imagen es el resultado: un bit por píxel, 1 = negro, el píxel de la izquierda en el bit de más peso; Paso octetos por fila, con
@@ -389,7 +389,7 @@ func (p *propias) elegir(v, propia int, de ...int) *tabla {
 }
 
 // porSimbolo es lo que cuesta tener un símbolo en la lista de un segmento, que se copia un par de veces.
-const porSimbolo = 64
+const porSimbolo = 128
 
 // simbolosDe junta los símbolos que cita un segmento. Con pocos octetos se citan muchas veces los mismos, y quien los junta
 // puede ser citado igual: se pagan antes de copiarlos.

@@ -213,3 +213,20 @@ func TestPageBands(t *testing.T) {
 		}
 	}
 }
+
+// The largest sheets, scanned at 600 dpi, are within what an image can ask for.
+func TestLargestSheets(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		w, h int
+	}{{"A0", 19866, 28087}, {"ARCH E", 21600, 28800}} {
+		q := &deco{tope: maxGasto}
+		if err := protegido(func() {
+			q.cabe(c.w, c.h) // the page
+			q.cabe(c.w, c.h) // and its only region
+			q.gastarGenerica(c.w, c.h, 0, plantillas[0].ats)
+		}); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
