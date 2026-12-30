@@ -383,13 +383,25 @@ func (p *propias) elegir(v, propia int, de ...int) *tabla {
 	return normas[de[v]]
 }
 
-func (q *deco) simbolosDe(s *segmento) (ms []*mapa) {
+// porSimbolo es lo que cuesta tener un símbolo en la lista de un segmento, que se copia un par de veces.
+const porSimbolo = 64
+
+// simbolosDe junta los símbolos que cita un segmento. Con pocos octetos se citan muchas veces los mismos, y quien los junta
+// puede ser citado igual: se pagan antes de copiarlos.
+func (q *deco) simbolosDe(s *segmento) []*mapa {
+	n := 0
+	for _, k := range s.refs {
+		if h := q.hechos[k]; h != nil {
+			n += len(h.simbolos)
+		}
+	}
+	q.gastar(porSimbolo * n)
+	ms := make([]*mapa, 0, n)
 	for _, k := range s.refs {
 		if h := q.hechos[k]; h != nil {
 			ms = append(ms, h.simbolos...)
 		}
 	}
-	q.gastar(len(ms))
 	return ms
 }
 
