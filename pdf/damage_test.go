@@ -178,6 +178,8 @@ func TestPredictorRowSize(t *testing.T) {
 	for i := range data {
 		data[i] = byte(i)
 	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	for _, p := range [][3]string{
 		{"1", "8", "2305843009213693952"}, {"1", "8", "9223372036854775807"}, {"1", "9223372036854775807", "8"}, {"4294967296", "4294967296", "1"},
 		{"4294967296", "4", "1073741824"}, {"1", "8", "-1"}, {"-1", "8", "-8"}, {"0", "8", "8"}, {"1", "0", "8"}, {"1", "8", "0"}, {"1", "8", "268435456"},
@@ -198,6 +200,9 @@ func TestPredictorRowSize(t *testing.T) {
 				t.Errorf("predictor %d of %v: %d bytes, %v", predictor, p, len(b), err)
 			}
 		}
+	}
+	if runtime.ReadMemStats(&after); after.TotalAlloc-before.TotalAlloc > 64<<20 {
+		t.Errorf("%d MB for some rows of %d bytes", (after.TotalAlloc-before.TotalAlloc)>>20, len(data))
 	}
 }
 

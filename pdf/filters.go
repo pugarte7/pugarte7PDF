@@ -287,10 +287,11 @@ func conPredictor(r io.Reader, p Dict, d *Doc) io.Reader {
 	return &pngPred{r: bufio.NewReaderSize(r, 1<<16), bpp: bpp, prev: make([]byte, fila), cur: make([]byte, fila+1), sal: make([]byte, fila)}
 }
 
-// filaPredictor da los octetos de un píxel y de una fila; 0 si no puede haberla. Cada factor se mira antes de multiplicar.
+// filaPredictor da los octetos de un píxel y de una fila; 0 si no puede haberla o si pasa de 16 MB, que se reservan varias
+// veces haya o no datos. Cada factor se mira antes de multiplicar.
 func filaPredictor(colores, bpc, cols int) (bpp, fila int) {
-	const m = 1 << 28
-	if min(colores, bpc, cols) < 1 || max(colores, bpc, cols) > m || colores*bpc > m || colores*bpc*cols > 8*m {
+	const m = 16 << 20 * 8
+	if min(colores, bpc, cols) < 1 || max(colores, bpc, cols) > m || colores*bpc > m || colores*bpc*cols > m {
 		return 0, 0
 	}
 	return (colores*bpc + 7) / 8, (colores*bpc*cols + 7) / 8
