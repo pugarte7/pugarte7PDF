@@ -233,7 +233,7 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 	it.c.mu.Lock()
 	t, ok := it.c.teselas[k]
 	if ok {
-		t.pag = it.c.pag
+		it.c.marcar(&t.usada)
 	}
 	it.c.mu.Unlock()
 	if ok {
@@ -245,7 +245,7 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 	defer it.salir()
 	return copiaBandas(it, it.c.teselas, k, func() *tesela {
 		return it.dibujarTesela(p, col, pt, bx0, by0, xs, ys, sx, sy)
-	}, func(t *tesela) { t.pag = it.c.pag })
+	}, func(t *tesela) { it.c.marcar(&t.usada) })
 }
 
 // medidaTesela da el tamaño de la tesela de una celda de sx x sy píxeles y la matriz que lleva el patrón a ella.
@@ -1133,7 +1133,7 @@ func coberturaLlena(c *Cobertura) bool {
 }
 
 // bytes: la memoria que ocupa la tesela con sus copias alineadas.
-func (t *tesela) bytes() int {
+func (t *tesela) octetos() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	n := cap(t.px)

@@ -639,7 +639,7 @@ func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienz
 	it.c.mu.Lock()
 	l, ok := it.c.mallas[k]
 	if ok && l != nil {
-		l.pag = it.c.pag
+		it.c.marcar(&l.usada)
 	}
 	it.c.mu.Unlock()
 	if ok {
@@ -648,9 +648,10 @@ func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienz
 	l = it.mallaEnLienzoSin(sh, ctm, lim)
 	it.c.mu.Lock()
 	if l != nil {
-		l.pag = it.c.pag
+		it.c.marcar(&l.usada)
 	}
 	it.c.mallas[k] = l
+	it.c.guardado(l)
 	it.c.mu.Unlock()
 	return l
 }

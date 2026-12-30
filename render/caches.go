@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"sync"
@@ -33,11 +34,19 @@ type Caches struct {
 
 	estadoCapas *estadoCapas
 
-	pag uint32 // páginas empezadas (ver nuevaPagina)
+	pag    uint32 // páginas empezadas (ver nuevaPagina)
+	vez    uint32 // usos de las entradas (ver marcar)
+	nuevos int    // octetos guardados desde que se miró si sobraban (ver guardado)
 }
 
-// usada: la última página que usó una entrada (con Caches.mu cogido).
-type usada struct{ pag uint32 }
+// usada: la última página que usó una entrada, y en qué orden (con Caches.mu cogido).
+type usada struct{ pag, vez uint32 }
+
+// marcar apunta que una entrada se usa ahora (con c.mu cogido).
+func (c *Caches) marcar(u *usada) {
+	c.vez++
+	u.pag, u.vez = c.pag, c.vez
+}
 
 // contenidoDec: el contenido descomprimido de un formulario, un patrón o un glifo. Con f, uno enorme que se va
 // descomprimiendo.
@@ -76,27 +85,106 @@ func (it *Interprete) ejecutarContenido(v *contenidoDec) {
 // con más sitio, en 300 documentos enteros, no se gana tiempo y se gasta un tercio más de memoria.
 var maxBytesCaches = 32 << 20
 
-// podar quita de m lo que se usó por última vez en la página pag.
-func podar[K comparable, V any](m map[K]V, pag uint32, uso func(V) uint32) {
-	for k, v := range m {
-		if uso(v) == pag {
-			delete(m, k)
-		}
+// Una imagen que no se pudo leer y una malla sin nada que pintar se guardan como nil: no ocupan y no se sueltan.
+func (l *Lienzo) uso() usada {
+	if l == nil {
+		return usada{}
 	}
+	return l.usada
 }
 
-func usoLienzo(l *Lienzo) uint32 {
+func (l *Lienzo) octetos() int {
 	if l == nil {
 		return 0
 	}
-	return l.pag
+	return 4 * cap(l.P)
 }
 
-func usoImagen(i *imagenDec) uint32 {
+func (i *imagenDec) uso() usada {
+	if i == nil {
+		return usada{}
+	}
+	return i.usada
+}
+
+func (i *imagenDec) octetos() int {
 	if i == nil {
 		return 0
 	}
-	return i.pag
+	n := 4 * cap(i.px)
+	if i.bits != nil {
+		n += len(i.bits.datos) / 4
+		if o := i.bits.oct; o != nil {
+			n += o.n * i.w * i.h
+		}
+	}
+	return n
+}
+
+func (t *tesela) uso() usada       { return t.usada }
+func (v *contenidoDec) uso() usada { return v.usada }
+
+// guardable: lo que se suelta de las cachés cuando ocupan demasiado.
+type guardable interface {
+	uso() usada
+	octetos() int
+}
+
+// cadaEntrada llama a ver con lo que hay guardado en las cachés que se pueden aligerar y cómo quitarlo.
+func (c *Caches) cadaEntrada(ver func(v guardable, quitar func())) {
+	entradas(c.contenidos, ver)
+	entradas(c.imagenes, ver)
+	entradas(c.teselas, ver)
+	entradas(c.grupos, ver)
+	entradas(c.gruposRem, ver)
+	entradas(c.mallas, ver)
+}
+
+func entradas[K comparable, V guardable](m map[K]V, ver func(v guardable, quitar func())) {
+	for k, v := range m {
+		ver(v, func() { delete(m, k) })
+	}
+}
+
+// maxBytesPagina: lo que se guarda de lo dibujado en una sola página. Miles de grupos, de patrones o de tamaños de una
+// imagen, cada uno distinto, no caben en ningún ordenador; y al que se vuelva a usar mucho después se le vuelve a hacer.
+var maxBytesPagina = 512 << 20
+
+// guardado cuenta v, que se acaba de guardar. Si las cachés pasan de maxBytesPagina suelta lo que hace más que no se usa,
+// hasta dejarlas en la mitad (con c.mu cogido). Quien lo esté usando lo sigue teniendo.
+func (c *Caches) guardado(v any) {
+	g, ok := v.(guardable)
+	if !ok {
+		return
+	}
+	if c.nuevos += g.octetos(); c.nuevos < maxBytesPagina/4 {
+		return
+	}
+	c.nuevos = 0
+	type entrada struct {
+		vez     uint32
+		octetos int
+		quitar  func()
+	}
+	var todas []entrada
+	total := 0
+	c.cadaEntrada(func(v guardable, quitar func()) {
+		if n := v.octetos(); n > 0 {
+			todas = append(todas, entrada{v.uso().vez, n, quitar})
+			total += n
+		}
+	})
+	if total <= maxBytesPagina {
+		return
+	}
+	slices.SortFunc(todas, func(a, b entrada) int { return cmp.Compare(a.vez, b.vez) })
+	for _, e := range todas {
+		if total <= maxBytesPagina/2 {
+			break
+		}
+		e.quitar()
+		total -= e.octetos
+	}
 }
 
 // nuevaPagina se llama al empezar a dibujar una página: si las cachés pasan de maxBytesCaches suelta lo que hace más
@@ -106,49 +194,22 @@ func (c *Caches) nuevaPagina() {
 	defer c.mu.Unlock()
 	peso := map[uint32]int{}
 	total := 0
-	suma := func(pag uint32, n int) {
-		peso[pag] += n
-		total += n
-	}
-	for _, v := range c.contenidos {
-		suma(v.pag, v.octetos())
-	}
-	for _, v := range c.imagenes {
-		if v != nil {
-			suma(v.pag, 4*cap(v.px))
-			if v.bits != nil {
-				suma(v.pag, len(v.bits.datos)/4)
-				if o := v.bits.oct; o != nil {
-					suma(v.pag, o.n*v.w*v.h)
-				}
-			}
+	c.cadaEntrada(func(v guardable, _ func()) {
+		if n := v.octetos(); n > 0 {
+			peso[v.uso().pag] += n
+			total += n
 		}
-	}
-	for _, v := range c.teselas {
-		suma(v.pag, v.bytes())
-	}
-	for _, v := range c.grupos {
-		suma(v.pag, 4*cap(v.P))
-	}
-	for _, v := range c.gruposRem {
-		suma(v.pag, 4*cap(v.P))
-	}
-	for _, v := range c.mallas {
-		if v != nil {
-			suma(v.pag, 4*cap(v.P))
-		}
-	}
+	})
 	if total > maxBytesCaches {
 		for _, pag := range slices.Sorted(maps.Keys(peso)) {
 			if total <= maxBytesCaches || pag == c.pag {
 				break
 			}
-			podar(c.contenidos, pag, func(v *contenidoDec) uint32 { return v.pag })
-			podar(c.imagenes, pag, usoImagen)
-			podar(c.teselas, pag, func(v *tesela) uint32 { return v.pag })
-			podar(c.grupos, pag, usoLienzo)
-			podar(c.gruposRem, pag, usoLienzo)
-			podar(c.mallas, pag, usoLienzo)
+			c.cadaEntrada(func(v guardable, quitar func()) {
+				if v.uso().pag == pag {
+					quitar()
+				}
+			})
 			total -= peso[pag]
 		}
 	}
@@ -202,6 +263,7 @@ func unaVez[K comparable, V any](c *Caches, m map[K]V, k K, hacer func() V, usar
 		if hecho { // si no, hacer ha fallado: que lo intente quien esperaba
 			usar(v)
 			m[k] = v
+			c.guardado(v)
 		}
 		delete(c.haciendo, k)
 		c.mu.Unlock()
@@ -230,7 +292,7 @@ func (c *Caches) contenidoVivo(d *pdf.Doc, s *pdf.Stream) *contenidoDec {
 		}
 		b, _ := pdf.DecodificarHasta(s, d, maxContenidoForm)
 		return &contenidoDec{b: b}
-	}, func(v *contenidoDec) { v.pag = c.pag })
+	}, func(v *contenidoDec) { c.marcar(&v.usada) })
 }
 
 // clave para objetos PDF: la referencia si la hay, si no el propio valor (punteros y mapas son comparables

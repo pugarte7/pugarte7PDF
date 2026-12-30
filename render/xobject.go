@@ -495,7 +495,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		h.recortarCaja(caja)
 		h.ejecutarContenido(contenido)
 		return g
-	}, func(g *Lienzo) { g.pag = it.c.pag })
+	}, func(g *Lienzo) { it.c.marcar(&g.usada) })
 	// Dispositivo -> copia canónica.
 	m := inv.Mul(can)
 	zona := lim.Interseca(it.dest.R)
@@ -684,7 +684,7 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 		h.recortarCaja(caja)
 		h.ejecutarContenido(contenido)
 		return g
-	}, func(g *Lienzo) { g.pag = it.c.pag })
+	}, func(g *Lienzo) { it.c.marcar(&g.usada) })
 	// Vista desplazada (comparte los píxeles).
 	dx, dy := int(ox), int(oy)
 	return &Lienzo{R: IRect{g.R.X0 + dx, g.R.Y0 + dy, g.R.X1 + dx, g.R.Y1 + dy}, P: g.P}

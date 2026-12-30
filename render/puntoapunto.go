@@ -231,7 +231,7 @@ func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recur
 		h.ejecutarContenido(contenido)
 		g.vaciarCola()
 		return g
-	}, func(g *Lienzo) { g.pag = it.c.pag })
+	}, func(g *Lienzo) { it.c.marcar(&g.usada) })
 	zona := lim.Interseca(it.dest.R)
 	if zona.Vacio() {
 		return true

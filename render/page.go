@@ -291,6 +291,7 @@ func copiaBandas[K comparable, V any](it *Interprete, m map[K]V, k K, hacer func
 	c.mu.Lock()
 	usar(v)
 	m[k] = v
+	c.guardado(v)
 	c.mu.Unlock()
 	return v
 }

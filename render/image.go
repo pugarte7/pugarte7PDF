@@ -428,7 +428,7 @@ func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 	k := imgClave{s, g}
 	return unaVez(c, c.imagenes, k, func() *imagenDec { return it.decodificar(s, s.Dict, g, nil) }, func(img *imagenDec) {
 		if img != nil {
-			img.pag = c.pag
+			c.marcar(&img.usada)
 		}
 	})
 }
