@@ -472,19 +472,12 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		leerAnchosSimples(d, fd, f.anchos)
 	}
 	nombres, dichos := codificacionDe(d, fd)
-	simbolica, marcada := false, false // marcada: lo dice /Flags, aunque haya /Encoding
+	simbolica := false
 	if fd != nil {
 		if desc := d.Dic(fd["FontDescriptor"]); desc != nil {
 			fl, _ := pdf.Int(d.Resolver(desc["Flags"]))
 			simbolica = fl&4 != 0
-			marcada = simbolica
 			f.falta, _ = d.Num(desc["MissingWidth"])
-		}
-		switch e := d.Resolver(fd["Encoding"]).(type) {
-		case pdf.Dict:
-			simbolica = false
-		case pdf.Name:
-			simbolica = simbolica && !codificacionConocida(string(e))
 		}
 	}
 	if f.prog != nil {
@@ -512,8 +505,13 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	var buf sfnt.Buffer
 	for code := 0; code < 256; code++ {
 		r := runaDeNombre(nombres[code])
-		if r == 0 && nombres[code] == "" {
-			r = rune(winAnsi[code])
+		if nombres[code] == "" {
+			switch {
+			case f.susti || f.cmaps == nil:
+				r = rune(winAnsi[code])
+			case !simbolica && f.cmaps.unicode != nil && code >= ' ':
+				r = rune(code) // va tal cual a la cmap, también a la Unicode
+			}
 		}
 		f.runas[code] = r
 		if f.sf == nil {
@@ -533,10 +531,11 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			f.gid[code] = g
 			continue
 		}
-		if simbolica && f.cmaps != nil {
+		directo := simbolica && !dichos[code] // de lo que no hable /Encoding
+		if directo && f.cmaps != nil {
 			g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
 		}
-		if simbolica && g == 0 {
+		if directo && g == 0 {
 			g, _ = f.sf.GlyphIndex(&buf, rune(0xF000+code))
 			if g == 0 {
 				g, _ = f.sf.GlyphIndex(&buf, rune(code))
@@ -548,7 +547,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		if g == 0 && nombres[code] != "" {
 			// Nombre de glifo en la tabla post de la fuente.
 			g = f.glifoPorNombre(&buf, nombres[code])
-			if g == 0 && marcada && f.cmaps != nil {
+			if g == 0 && simbolica && f.cmaps != nil {
 				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
 			}
 			if g == 0 && !f.susti && dichos[code] {
@@ -561,7 +560,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 					g = sfnt.GlyphIndex(f.cmaps.runa(x))
 				}
 			}
-			if g == 0 && (marcada || r == 0 || f.cmaps.unicode == nil) {
+			if g == 0 && (simbolica || r == 0 || f.cmaps.unicode == nil) {
 				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
 			}
 			if g == 0 && f.cmaps.vacia() && code < f.sf.NumGlyphs() {
@@ -692,10 +691,9 @@ func codificacion(d *pdf.Doc, fd pdf.Dict) [256]string {
 func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 	var n [256]string
 	var dichos [256]bool
-	base := "WinAnsiEncoding"
-	dicha := false
-	if fd != nil && (d.Nombre(fd["Subtype"]) != "TrueType" || d.Resolver(fd["Encoding"]) == nil) {
-		base = "StandardEncoding"
+	base, dicha := "StandardEncoding", false
+	if _, nombrada := d.Resolver(fd["Encoding"]).(pdf.Name); fd == nil || nombrada && d.Nombre(fd["Subtype"]) == "TrueType" {
+		base = "WinAnsiEncoding" // para un nombre desconocido
 	}
 	var dif pdf.Array
 	if fd != nil {
