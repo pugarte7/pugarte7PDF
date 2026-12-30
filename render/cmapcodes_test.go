@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/image/font/gofont/goregular"
+
 	"gopdf/pdf"
 )
 
@@ -78,5 +80,69 @@ func TestManyCodeRanges(t *testing.T) {
 	}
 	if d := time.Since(start); d > time.Second/2 || sum != 0x24*letters {
 		t.Errorf("%d letters with %d ranges: %v, sum %d", letters, ranges, d, sum)
+	}
+}
+
+// drawCodes draws a string, in hexadecimal, with an embedded TrueType font, that CMap and that CIDToGIDMap.
+func drawCodes(t *testing.T, cmap, gids, text string) []byte {
+	t.Helper()
+	to := "/Identity"
+	if gids != "" {
+		to = "9 0 R"
+	}
+	d, p := docOf(t, "/Font << /F 5 0 R >>", [2]string{"", "BT /F 300 Tf 50 400 Td <" + text + "> Tj ET"},
+		[2]string{"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding 6 0 R /DescendantFonts [7 0 R] >>"},
+		[2]string{"/Type /CMap /CMapName /P", cmap},
+		[2]string{"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> " +
+			"/DW 700 /FontDescriptor << /Type /FontDescriptor /FontName /X /Flags 4 /FontFile2 8 0 R >> /CIDToGIDMap " + to + " >>"},
+		[2]string{fmt.Sprintf("/Length1 %d", len(goregular.TTF)), string(goregular.TTF)},
+		[2]string{"/Type /Z", gids + "\x00"})
+	return DibujarPagina(d, p, 100, 100, NuevasCaches())
+}
+
+// Where a code has no CID, or the font has no glyph for it, the notdef mappings of the CMap say which one to show (9.7.6.3).
+func TestNotdefMappings(t *testing.T) {
+	const cid = "1 begincodespacerange <00> <FF> endcodespacerange 1 begincidrange <41> <5A> 1 endcidrange "
+	const notdef = "2 beginnotdefrange <00> <40> 7 <10> <1F> 9 endnotdefrange 2 beginnotdefchar <21> 5 <42> 6 endnotdefchar "
+	parent := &pdf.Stream{Dict: pdf.Dict{}, Raw: []byte(cid + notdef)}
+	for _, c := range []struct {
+		name     string
+		sections string
+		more     pdf.Dict
+		text     string
+		want     []int
+	}{
+		{"none", cid, nil, "41 21 5B", []int{1, 0, 0}},
+		{"range and char", cid + notdef, nil, "00 40 10 1F 20 21 22 41 42 5B", []int{7, 7, 9, 9, 7, 5, 7, 1, 2, 0}},
+		{"before the CIDs", notdef + cid, nil, "20 21 41", []int{7, 5, 1}},
+		{"of another CMap", "1 begincidchar <22> 30 endcidchar 1 beginnotdefchar <23> 31 endnotdefchar", pdf.Dict{"UseCMap": parent},
+			"20 21 22 23 41", []int{7, 5, 30, 31, 1}},
+	} {
+		if got := cids(cmapOf(c.sections, c.more), c.text); !slices.Equal(got, c.want) {
+			t.Errorf("%s: CIDs %v, want %v", c.name, got, c.want)
+		}
+	}
+	if got := cids(predefinedCMap("90ms-RKSJ-H"), "0A 20 41"); !slices.Equal(got, []int{231, 231, 264}) {
+		t.Errorf("90ms-RKSJ-H: CIDs %v", got)
+	}
+
+	// The glyphs 36 and 37 of the font are two letters, and it has less than a thousand.
+	direct := func(gid int) []byte {
+		return drawCodes(t, fmt.Sprintf("1 begincodespacerange <00> <FF> endcodespacerange 1 begincidchar <41> %d endcidchar", gid), "", "4141")
+	}
+	const few = "1 begincodespacerange <00> <FF> endcodespacerange 2 begincidchar <41> 36 <42> 60000 endcidchar "
+	for _, c := range []struct {
+		name, cmap, gids, text string
+		gid                    int
+	}{
+		{"no CID", few + "1 beginnotdefrange <20> <50> 37 endnotdefrange", "", "4344", 37},
+		{"no glyph", few + "1 beginnotdefrange <20> <50> 37 endnotdefrange", "", "4242", 37},
+		{"no glyph for the substitute", few + "1 beginnotdefrange <20> <50> 50000 endnotdefrange", "", "4243", 0},
+		{"no glyph in CIDToGIDMap", few + "1 beginnotdefrange <20> <50> 2 endnotdefrange", "\x00\x00\x00\x00\x00\x25", "4241", 37},
+		{"has a glyph", few + "1 beginnotdefrange <20> <50> 37 endnotdefrange", "", "4141", 36},
+	} {
+		if !slices.Equal(drawCodes(t, c.cmap, c.gids, c.text), direct(c.gid)) {
+			t.Errorf("%s: not glyph %d", c.name, c.gid)
+		}
 	}
 }

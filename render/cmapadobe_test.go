@@ -39,7 +39,7 @@ func TestCMapsAgainstAdobe(t *testing.T) {
 			c.espacios = append(c.espacios, c.padre.espacios...)
 		}
 		c.leer(b)
-		c.rangos = sinSolapes(c.rangos)
+		c.rangos, c.notdef = sinSolapes(c.rangos, true), sinSolapes(c.notdef, false)
 		c.porLargo = indexarEspacios(c.espacios)
 		read[name] = c
 		return c

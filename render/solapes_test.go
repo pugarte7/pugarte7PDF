@@ -7,7 +7,7 @@ import (
 
 // Los rangos de un CMap pueden pisarse: en cada código manda el último definido, y el resto del rango pisado sigue valiendo.
 func TestSinSolapes(t *testing.T) {
-	c := &cmap{rangos: sinSolapes([]rangoCID{{1, 0x20, 0x7e, 3}, {1, 0x58, 0x58, 500}})}
+	c := &cmap{rangos: sinSolapes([]rangoCID{{1, 0x20, 0x7e, 3}, {1, 0x58, 0x58, 500}}, true)}
 	for v, bien := range map[uint32]int{0x20: 3, 0x57: 0x3a, 0x58: 500, 0x59: 0x3c, 0x7e: 0x61} {
 		if g, ok := c.buscar(1, v); !ok || g != bien {
 			t.Errorf("código %x: %d, debe ser %d", v, g, bien)
@@ -20,7 +20,7 @@ func TestSinSolapes(t *testing.T) {
 			lo := uint32(az.Intn(60))
 			r = append(r, rangoCID{1 + az.Intn(2), lo, lo + uint32(az.Intn(30)) - uint32(az.Intn(2)), az.Intn(1000)})
 		}
-		c := &cmap{rangos: sinSolapes(r)}
+		c := &cmap{rangos: sinSolapes(r, true)}
 		for n := 1; n <= 2; n++ {
 			for v := range uint32(100) {
 				g, ok := 0, false
@@ -36,7 +36,7 @@ func TestSinSolapes(t *testing.T) {
 		}
 	}
 	// El tope del espacio de códigos no se desborda.
-	c = &cmap{rangos: sinSolapes([]rangoCID{{4, 0, 0xFFFFFFFF, 0}, {4, 0xFFFFFFFF, 0xFFFFFFFF, 7}})}
+	c = &cmap{rangos: sinSolapes([]rangoCID{{4, 0, 0xFFFFFFFF, 0}, {4, 0xFFFFFFFF, 0xFFFFFFFF, 7}}, true)}
 	if g, _ := c.buscar(4, 0xFFFFFFFF); g != 7 {
 		t.Errorf("último código: %d, debe ser 7", g)
 	}

@@ -51,9 +51,9 @@ var adobeCMaps = sync.OnceValue(func() map[string]func() *cmap {
 	names := make(map[string]func() *cmap)
 	for range num() {
 		name, collection, table := string(text()), string(text()), tables[num()]
-		form, wmode, spaces, _ := num(), num(), sets[num()], sets[num()]
+		form, wmode, spaces, notdef := num(), num(), sets[num()], sets[num()]
 		names[name] = sync.OnceValue(func() *cmap {
-			c := &cmap{padre: table(), forma: form, coleccion: collection, vertical: wmode == 1}
+			c := &cmap{padre: table(), notdef: notdef, forma: form, coleccion: collection, vertical: wmode == 1}
 			for _, r := range spaces {
 				c.espacios = append(c.espacios, espacioCod{r.n, r.lo, r.hi})
 			}

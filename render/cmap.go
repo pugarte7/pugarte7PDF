@@ -16,7 +16,8 @@ type cmap struct {
 	espacios  []espacioCod
 	porLargo  *indiceEspacios
 	rangos    []rangoCID // ordenados por (n, lo)
-	padre     *cmap      // de dónde salen los códigos que no están en rangos
+	notdef    []rangoCID // también, pero todos los códigos de cada uno van al mismo CID
+	padre     *cmap      // de dónde salen los códigos que no están en rangos ni en notdef
 	forma     int        // si no es 0, los códigos son caracteres (ver character) y van a padre en UTF-32
 	coleccion string     // de Adobe, la de sus CID, si se sabe
 	vertical  bool
@@ -66,7 +67,7 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	}
 	b, _ := pdf.DecodificarAcotado(s, d)
 	c.leer(b)
-	c.rangos = sinSolapes(c.rangos)
+	c.rangos, c.notdef = sinSolapes(c.rangos, true), sinSolapes(c.notdef, false)
 	if len(c.espacios) == 0 {
 		c.espacios, c.porLargo = dosBytes, indiceDosBytes()
 	} else {
@@ -75,8 +76,15 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	return c
 }
 
-// sinSolapes ordena los rangos por (n, lo) y corta los que se pisan: en cada código manda el último que se definió.
-func sinSolapes(r []rangoCID) []rangoCID {
+// sinSolapes ordena los rangos por (n, lo) y corta los que se pisan: en cada código manda el último que se definió. sube dice si
+// el CID aumenta con el código a lo largo de un rango.
+func sinSolapes(r []rangoCID, sube bool) []rangoCID {
+	cidEn := func(e *rangoCID, v uint64) int {
+		if sube {
+			return e.cid + int(v-uint64(e.lo))
+		}
+		return e.cid
+	}
 	type orden struct {
 		rangoCID
 		k int // puesto en que se definió
@@ -145,8 +153,8 @@ func sinSolapes(r []rangoCID) []rangoCID {
 			if hayMas {
 				fin = min(fin, uint64(v[i].lo)-1)
 			}
-			cid := e.cid + int(pos-uint64(e.lo))
-			if u := len(sal) - 1; u >= 0 && sal[u].n == n && uint64(sal[u].hi)+1 == pos && sal[u].cid+int(pos-uint64(sal[u].lo)) == cid {
+			cid := cidEn(&e.rangoCID, pos)
+			if u := len(sal) - 1; u >= 0 && sal[u].n == n && uint64(sal[u].hi)+1 == pos && cidEn(&sal[u], pos) == cid {
 				sal[u].hi = uint32(fin)
 			} else {
 				sal = append(sal, rangoCID{n, uint32(pos), uint32(fin), cid})
@@ -165,7 +173,7 @@ func numeroHex(s string) uint32 {
 	return v
 }
 
-// leer interpreta las secciones codespacerange, cidrange y cidchar, y /WMode.
+// leer interpreta las secciones codespacerange, cidrange, cidchar, notdefrange y notdefchar, y /WMode.
 func (c *cmap) leer(b []byte) {
 	const maxRangos = 1 << 20
 	seccion := ""
@@ -204,12 +212,16 @@ func (c *cmap) leer(b []byte) {
 				c.vertical = n == 1
 				nombre = ""
 			}
-			if len(c.rangos) < maxRangos && n >= 0 {
+			if len(c.rangos)+len(c.notdef) < maxRangos && n >= 0 {
+				l := &c.rangos
+				if seccion == "norango" || seccion == "nochar" {
+					l = &c.notdef
+				}
 				switch {
-				case seccion == "rango" && len(cad) == 2 && len(cad[0]) == len(cad[1]):
-					c.rangos = append(c.rangos, rangoCID{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[1]), n})
-				case seccion == "char" && len(cad) == 1:
-					c.rangos = append(c.rangos, rangoCID{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[0]), n})
+				case strings.HasSuffix(seccion, "rango") && len(cad) == 2 && len(cad[0]) == len(cad[1]):
+					*l = append(*l, rangoCID{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[1]), n})
+				case strings.HasSuffix(seccion, "char") && len(cad) == 1:
+					*l = append(*l, rangoCID{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[0]), n})
 				}
 			}
 			cad = cad[:0]
@@ -225,7 +237,11 @@ func (c *cmap) leer(b []byte) {
 				seccion = "rango"
 			case "begincidchar":
 				seccion = "char"
-			case "endcodespacerange", "endcidrange", "endcidchar":
+			case "beginnotdefrange":
+				seccion = "norango"
+			case "beginnotdefchar":
+				seccion = "nochar"
+			case "endcodespacerange", "endcidrange", "endcidchar", "endnotdefrange", "endnotdefchar":
 				seccion = ""
 			}
 			cad = cad[:0]
@@ -243,20 +259,61 @@ func (c *cmap) siguiente(s []byte) (cid, n int) {
 		return int(s[0])<<8 | int(s[1]), 2
 	}
 	n, vale := c.porLargo.largo(s)
-	if !vale {
-		return 0, min(n, len(s))
+	n = min(n, len(s))
+	v := codigoDe(s[:n])
+	if vale {
+		if g, ok := c.buscar(n, v); ok {
+			return g, n
+		}
 	}
-	v := uint32(0)
-	for _, b := range s[:n] {
-		v = v<<8 | uint32(b)
-	}
-	if g, ok := c.buscar(n, v); ok {
+	if g, ok := c.sinGlifo(n, v); ok {
 		return g, n
 	}
-	if r, ok := c.caracter(n, v); ok {
+	if r, ok := c.caracter(n, v); vale && ok {
 		return baseUni + int(r), n
 	}
 	return 0, n
+}
+
+func codigoDe(s []byte) (v uint32) {
+	for _, b := range s {
+		v = v<<8 | uint32(b)
+	}
+	return v
+}
+
+// codigo es siguiente para una fuente: si va incrustada y no tiene el glifo de ese CID, da el que dice el CMap para esos casos y, si
+// tampoco lo tiene, el CID 0 (9.7.6.3).
+func (f *Tipo) codigo(s []byte) (cid, n int) {
+	cid, n = f.cm.siguiente(s)
+	if g, ok := f.cm.sinGlifo(n, codigoDe(s[:n])); ok && !f.tieneCID(cid) {
+		if cid = g; !f.tieneCID(g) {
+			cid = 0
+		}
+	}
+	return cid, n
+}
+
+// tieneCID: la fuente tiene un glifo para ese CID. De una que no va incrustada no se sabe, y se da por hecho.
+func (f *Tipo) tieneCID(cid int) bool {
+	if f.susti || f.deAsia {
+		return true
+	}
+	if f.prog != nil && f.prog.esCID {
+		_, ok := f.prog.cidGid[cid]
+		return ok
+	}
+	gid := cid
+	if f.cidGid != nil && cid > 0 {
+		if cid >= len(f.cidGid) || f.cidGid[cid] == 0 {
+			return false
+		}
+		gid = int(f.cidGid[cid])
+	}
+	if f.prog != nil {
+		return gid < len(f.prog.cs)
+	}
+	return f.sf != nil && gid < f.sf.NumGlyphs()
 }
 
 // maxEspacios: los rangos de códigos que se leen de un CMap. Los de verdad tienen unos pocos.
@@ -371,6 +428,15 @@ func (ix *indiceEspacios) largo(s []byte) (n int, vale bool) {
 	return de(0, 1), false
 }
 
+// rangoCon da el rango en que cae el código v, de n bytes, o nil.
+func rangoCon(r []rangoCID, n int, v uint32) *rangoCID {
+	k := sort.Search(len(r), func(i int) bool { return r[i].n > n || r[i].n == n && r[i].lo > v })
+	if k == 0 || r[k-1].n != n || r[k-1].hi < v {
+		return nil
+	}
+	return &r[k-1]
+}
+
 // buscar da el CID del código v, de n bytes.
 func (c *cmap) buscar(n int, v uint32) (int, bool) {
 	for ; c != nil; c = c.padre {
@@ -381,13 +447,18 @@ func (c *cmap) buscar(n int, v uint32) (int, bool) {
 			}
 			n = 4
 		}
-		r := c.rangos
-		k := sort.Search(len(r), func(i int) bool { return r[i].n > n || r[i].n == n && r[i].lo > v })
-		if k == 0 {
-			continue
-		}
-		if e := &r[k-1]; e.n == n && v <= e.hi {
+		if e := rangoCon(c.rangos, n, v); e != nil {
 			return e.cid + int(v-e.lo), e.cid >= 0
+		}
+	}
+	return 0, false
+}
+
+// sinGlifo da el CID que se enseña si el código v, de n bytes, no tiene CID o la fuente no tiene su glifo.
+func (c *cmap) sinGlifo(n int, v uint32) (int, bool) {
+	for ; c != nil; c = c.padre {
+		if e := rangoCon(c.notdef, n, v); e != nil {
+			return e.cid, true
 		}
 	}
 	return 0, false

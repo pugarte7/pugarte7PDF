@@ -1089,7 +1089,7 @@ func (it *Interprete) mostrar(s []byte) {
 	if f.cm != nil {
 		vertical = f.cm.vertical
 		for i := 0; i < len(s); {
-			cid, n := f.cm.siguiente(s[i:])
+			cid, n := f.codigo(s[i:])
 			codes = append(codes, cid)
 			espacios = append(espacios, n == 1 && s[i] == 32)
 			i += max(n, 1)
