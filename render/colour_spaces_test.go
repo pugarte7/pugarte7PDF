@@ -82,3 +82,55 @@ func TestDefaultSpacesEverywhere(t *testing.T) {
 		t.Errorf("Indexed as the default of gray: %v instead of black", p)
 	}
 }
+
+// The colorant /None leaves no mark (8.6.6.4 and 5), whatever is painted with it and also as the base of Indexed or of a pattern.
+func TestNoneColorant(t *testing.T) {
+	const (
+		none  = "[/Separation /None /DeviceRGB 7 0 R]"
+		nones = "[/DeviceN [/None /None] /DeviceRGB 8 0 R]"
+		axial = "/ShadingType 2 /Coords [0 0 100 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 1] /C1 [1 1] >>"
+	)
+	var mesh bitWriter
+	for _, v := range [3][2]uint64{{0, 0}, {65535, 0}, {0, 65535}} {
+		mesh.put(v[0], 16)
+		mesh.put(v[1], 16)
+		mesh.put(255, 8)
+	}
+	objs := []string{
+		"<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1 >>",
+		stream("/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]", "{ pop pop 1 0 0 }"),
+		stream("/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources << >>", "0 0 9 9 re f"),       // 9
+		stream("/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 90 90] /XStep 90 /YStep 90 /Resources << >>", "0 0 90 90 re f"), // 10
+		stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources << >>", "0 1 1 rg 0 0 9 9 re f"),
+		stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace "+none, "\xff"), // 12
+		stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/Indexed "+none+" 1 <00FF>]", "\x01"),
+		stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace "+nones, "\xff\xff"),
+		stream(fmt.Sprintf("/ShadingType 5 /VerticesPerRow 2 /BitsPerCoordinate 16 /BitsPerComponent 8 /Decode [0 100 0 100 0 1] /ColorSpace %s", none), // 15
+			string(mesh.b)+string(mesh.b[len(mesh.b)-5:])),
+	}
+	resources := "/ColorSpace << /A " + none + " /I [/Indexed " + none + " 1 <00FF>] /P [/Pattern " + none + "] >> /Pattern << /T 9 0 R /G 10 0 R /C 11 0 R " +
+		"/S << /PatternType 2 /Shading << /Background [1 1] /ColorSpace " + nones + axial + " >> >> /M << /PatternType 2 /Shading 15 0 R >> >> " +
+		"/XObject << /I1 12 0 R /I2 13 0 R /I3 14 0 R >> /Shading << /S << /ColorSpace " + nones + axial + " >> /M 15 0 R >>"
+	for _, c := range []struct {
+		content string
+		want    [3]int
+	}{
+		{"/A cs 1 scn" + wholePage, [3]int{255, 255, 0}},
+		{"/I cs 1 sc" + wholePage, [3]int{255, 255, 0}},
+		{"/P cs 1 /T scn" + wholePage, [3]int{255, 255, 0}},
+		{"/P cs 1 /G scn" + wholePage, [3]int{255, 255, 0}},
+		{"/P cs 1 /C scn" + wholePage, [3]int{0, 255, 255}}, // the cells have their own colour
+		{"/Pattern cs /S scn" + wholePage, [3]int{255, 255, 0}},
+		{"/Pattern cs /M scn" + wholePage, [3]int{255, 255, 0}},
+		{"/S sh", [3]int{255, 255, 0}},
+		{"/M sh", [3]int{255, 255, 0}},
+		{"100 0 0 100 0 0 cm /I1 Do", [3]int{255, 255, 0}},
+		{"100 0 0 100 0 0 cm /I2 Do", [3]int{255, 255, 0}},
+		{"100 0 0 100 0 0 cm /I3 Do", [3]int{255, 255, 0}},
+		{"100 0 0 100 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /A /F /AHx ID FF> EI", [3]int{255, 255, 0}},
+	} {
+		if p := puntoDe(t, 40, 40, resources, "1 1 0 rg"+wholePage+" "+c.content, objs...); !pareceA(p, c.want) {
+			t.Errorf("%s: %v instead of %v", c.content, p, c.want)
+		}
+	}
+}

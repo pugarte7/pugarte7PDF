@@ -43,6 +43,9 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 	if s.Esp == nil || s.Esp.N() == 0 {
 		s.Esp = esRGB{}
 	}
+	if sinColor(s.Esp) {
+		return nil
+	}
 	if fo := dic["Function"]; fo != nil {
 		s.F = it.c.funcion(d, fo)
 		// Una función de tantas entradas como haga falta para el tipo; si no, el sombreado no vale.

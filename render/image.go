@@ -477,6 +477,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if cso != nil {
 			esp = it.c.espacio(d, abreviaturaEspacio(cso), recursos)
 		}
+		if sinColor(esp) {
+			return nil
+		}
 	}
 	dec := d.Nums(get("Decode", "D"))
 	filtro, _ := d.UltimoFiltro(s)

@@ -269,6 +269,8 @@ func sinColor(e EspacioColor) bool {
 	switch e := e.(type) {
 	case esPatron:
 		return true
+	case *esIndexado:
+		return sinColor(e.base)
 	case *esSeparacion:
 		return e.ninguno
 	}

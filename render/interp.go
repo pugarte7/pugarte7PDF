@@ -689,6 +689,11 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			col.Patron = it.patron(pdf.Name(ops[len(ops)-1].s))
 			ops = ops[:len(ops)-1]
 			if pe, ok := col.Esp.(esPatron); ok && pe.base != nil {
+				if p := col.Patron; p != nil && sinColor(pe.base) {
+					if pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"])); p.Tipo == 1 && pt == 2 {
+						col.Patron = nil // sus celdas no dejan nada
+					}
+				}
 				v := []float64{}
 				for _, o := range ops {
 					if o.t == tNum {
