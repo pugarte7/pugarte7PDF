@@ -291,6 +291,81 @@ func (f *funcCosida) Eval(in, out []float64) {
 	}
 }
 
+// maxQuiebres: los que se cuentan, como mucho, en un trozo de función.
+const maxQuiebres = 1 << 16
+
+// quiebres añade a xs los puntos entre a y b donde puede saltar o doblarse f, de una entrada. false si no se saben: en un programa
+// pueden estar en cualquier sitio.
+func quiebres(f Funcion, a, b float64, xs []float64) ([]float64, bool) {
+	switch f := f.(type) {
+	case *funcExp:
+		return xs, true
+	case *funcArray:
+		sabidos := true
+		for _, g := range f.fs {
+			if xs, sabidos = quiebres(g, a, b, xs); !sabidos {
+				break
+			}
+		}
+		return xs, sabidos
+	case *funcMuestreada:
+		if len(f.tam) != 1 {
+			return xs, false
+		}
+		// Las muestras, menos la primera y la última.
+		x0, e0 := f.dom[0], f.enc[0]
+		k := (f.enc[1] - e0) / (f.dom[1] - x0)
+		if k == 0 || k != k {
+			return xs, true
+		}
+		p, q := e0+(a-x0)*k, e0+(b-x0)*k
+		p, q = math.Ceil(max(min(p, q), 1)), math.Floor(min(max(p, q), float64(f.tam[0]-2)))
+		if q-p > float64(maxQuiebres-len(xs)) {
+			return xs, false
+		}
+		for ; p <= q; p++ {
+			xs = append(xs, x0+(p-e0)/k)
+		}
+		return xs, true
+	case *funcCosida:
+		ini, fin := 0.0, 1.0
+		if len(f.dom) >= 2 {
+			ini, fin = f.dom[0], f.dom[1]
+		}
+		desde, tope := ini, ini // de dónde a dónde valdría la función k, y desde dónde vale
+		for k, g := range f.fs {
+			hasta, corte := fin, fin
+			if k < len(f.limites) {
+				hasta, corte = f.limites[k], f.topes[k]
+				if corte >= a && corte <= b {
+					xs = append(xs, corte)
+				}
+			}
+			e0, e1 := 0.0, 1.0
+			if 2*k+1 < len(f.enc) {
+				e0, e1 = f.enc[2*k], f.enc[2*k+1]
+			}
+			p, q := max(a, tope), min(b, corte)
+			if m := (e1 - e0) / (hasta - desde); p < q && m != 0 && !math.IsInf(m, 0) && m == m {
+				p, q = e0+(p-desde)*m, e0+(q-desde)*m
+				n, sabidos := len(xs), false
+				if xs, sabidos = quiebres(g, min(p, q), max(p, q), xs); !sabidos {
+					return xs, false
+				}
+				for i := range xs[n:] {
+					xs[n+i] = desde + (xs[n+i]-e0)/m
+				}
+			}
+			if len(xs) > maxQuiebres {
+				return xs, false
+			}
+			desde, tope = hasta, corte
+		}
+		return xs, true
+	}
+	return xs, false
+}
+
 type funcMuestreada struct {
 	dom, rng, enc, dec []float64
 	tam                []int

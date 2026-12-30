@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"gopdf/pdf"
@@ -29,7 +30,9 @@ type Caches struct {
 	grupos     map[grupoClave]*Lienzo
 	gruposRem  map[grupoRemClave]*Lienzo
 	mallas     map[mallaClave]*Lienzo
-	degradados map[claveDegradado]*tablaDegradado
+	degradados map[gradientKey]*gradientTable
+	// Trozos hechos de las tablas de degradados.
+	trozosDegradado atomic.Int64
 
 	// Lo que se está haciendo ahora, por su clave; el canal se cierra al acabar (ver unaVez).
 	haciendo map[any]chan struct{}
@@ -244,7 +247,7 @@ func NuevasCaches() *Caches {
 		grupos:     map[grupoClave]*Lienzo{},
 		gruposRem:  map[grupoRemClave]*Lienzo{},
 		mallas:     map[mallaClave]*Lienzo{},
-		degradados: map[claveDegradado]*tablaDegradado{},
+		degradados: map[gradientKey]*gradientTable{},
 	}
 }
 

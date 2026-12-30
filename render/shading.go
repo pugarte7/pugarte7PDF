@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"reflect"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -189,7 +188,8 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 		if !ok {
 			return nil
 		}
-		f := &fuenteGradiente{inv: inv, tipo: sh.Tipo, t0: dom[0], t1: dom[1], ext: ext}
+		f := &fuenteGradiente{inv: inv, tipo: sh.Tipo, ext: ext}
+		var largo float64 // el del eje, en píxeles
 		if sh.Tipo == 2 {
 			if len(coords) < 4 {
 				return nil
@@ -198,6 +198,10 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 			if f.c[0] == f.c[2] && f.c[1] == f.c[3] {
 				return nil // sin eje no pinta nada (8.7.4.5.3)
 			}
+			dx, dy := f.c[2]-f.c[0], f.c[3]-f.c[1]
+			den := dx*dx + dy*dy
+			f.eje = [3]float64{(inv[0]*dx + inv[1]*dy) / den, (inv[2]*dx + inv[3]*dy) / den, ((inv[4]-f.c[0])*dx + (inv[5]-f.c[1])*dy) / den}
+			largo = 1 / math.Hypot(f.eje[0], f.eje[1])
 		} else {
 			if len(coords) < 6 {
 				return nil
@@ -206,8 +210,13 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 			if f.c[2] == f.c[5] && (f.c[2] == 0 || f.c[0] == f.c[3] && f.c[1] == f.c[4]) {
 				return nil // ni con los dos círculos iguales, o entre dos puntos (8.7.4.5.4)
 			}
+			// Donde los círculos están más separados.
+			largo = (math.Hypot(f.c[3]-f.c[0], f.c[4]-f.c[1]) + math.Abs(f.c[5]-f.c[2])) * ctm.EscalaMax()
 		}
-		f.lut = it.c.degradado(sh.F, sh.Esp, f.t0, f.t1)
+		f.tabla = it.c.gradient(sh.F, sh.Esp, dom[0], dom[1], largo)
+		for i := range f.eje {
+			f.eje[i] *= float64(f.tabla.steps)
+		}
 		return f
 	}
 	return nil
@@ -303,205 +312,85 @@ func (s *fuenteFuncion) Fila(y, x0, x1 int, out []float32) {
 }
 
 type fuenteGradiente struct {
-	inv    Matriz
-	tipo   int
-	c      [6]float64
-	t0, t1 float64
-	ext    [2]bool
-	lut    *tablaDegradado
-}
-
-// tablaDegradado: los colores de un degradado, de un extremo al otro.
-type tablaDegradado [3 * 1024]float32
-
-type claveDegradado struct {
-	f      Funcion
-	esp    EspacioColor
-	t0, t1 float64
-}
-
-// maxDegradados: cuántas tablas de degradado se guardan (12 KB cada una).
-const maxDegradados = 1024
-
-// degradado da la tabla de colores de f en esp entre t0 y t1. Se guarda: un dibujo puede usar el mismo degradado en miles
-// de sitios.
-func (c *Caches) degradado(f Funcion, esp EspacioColor, t0, t1 float64) *tablaDegradado {
-	k := claveDegradado{f, esp, t0, t1}
-	guardar := reflect.TypeOf(f).Comparable() && reflect.TypeOf(esp).Comparable() && t0 == t0 && t1 == t1
-	if guardar {
-		c.mu.Lock()
-		t := c.degradados[k]
-		c.mu.Unlock()
-		if t != nil {
-			return t
-		}
-	}
-	t := new(tablaDegradado)
-	var in [1]float64
-	n, pasos := esp.N(), len(t)/3
-	out := make([]float64, max(8, n, f.NumSalidas()))
-	previos := evalSeguidos(f, t0, t1, pasos)
-	for k := range pasos {
-		in[0] = t0 + (t1-t0)*float64(k)/float64(pasos-1)
-		if previos != nil {
-			clear(out)
-			copy(out, previos[k*f.NumSalidas():][:f.NumSalidas()])
-		} else {
-			f.Eval(in[:], out[:max(n, f.NumSalidas())])
-		}
-		t[3*k], t[3*k+1], t[3*k+2] = esp.RGB(out[:n])
-	}
-	if guardar {
-		c.mu.Lock()
-		if len(c.degradados) >= maxDegradados {
-			clear(c.degradados)
-		}
-		c.degradados[k] = t
-		c.mu.Unlock()
-	}
-	return t
-}
-
-// evalSeguidos evalúa f en pasos puntos de t0 a t1, por lotes y entre varios hilos, si es un programa PostScript de una
-// entrada (los hay de varios megas); si no, nil.
-func evalSeguidos(f Funcion, t0, t1 float64, pasos int) []float64 {
-	ps, ok := f.(*funcionPS)
-	if !ok || ps.nIn != 1 || ps.nOut == 0 {
-		return nil
-	}
-	res := make([]float64, pasos*ps.nOut)
-	eval := func(a, b int) {
-		in := make([]float64, b-a)
-		for i := range in {
-			in[i] = t0 + (t1-t0)*float64(a+i)/float64(pasos-1)
-		}
-		outs := make([][]float64, ps.nOut)
-		for k := range outs {
-			outs[k] = make([]float64, b-a)
-		}
-		ps.EvalLote([][]float64{in}, outs, b-a)
-		for k, o := range outs {
-			for i, v := range o {
-				res[(a+i)*ps.nOut+k] = v
-			}
-		}
-	}
-	const lote = 32
-	ini := time.Now()
-	eval(0, min(lote, pasos))
-	hilos := 1
-	if time.Since(ini) > 100*time.Microsecond {
-		hilos = runtime.GOMAXPROCS(0)
-	}
-	var sig atomic.Int64
-	var wg sync.WaitGroup
-	seguir := func() {
-		for k := int(sig.Add(lote)); k < pasos; k = int(sig.Add(lote)) {
-			eval(k, min(k+lote, pasos))
-		}
-	}
-	for range hilos - 1 {
-		wg.Go(seguir)
-	}
-	seguir()
-	wg.Wait()
-	return res
+	inv   Matriz
+	tipo  int
+	c     [6]float64
+	ext   [2]bool
+	tabla *gradientTable
+	eje   [3]float64 // axial: el paso de la tabla que toca en (x, y) es eje[0]*x + eje[1]*y + eje[2]
 }
 
 func (g *fuenteGradiente) Fila(y, x0, x1 int, out []float32) {
-	py := float64(y) + 0.5
-	n := len(g.lut)/3 - 1
-	for x := x0; x < x1; x++ {
-		u, v := g.inv.Aplicar(float64(x)+0.5, py)
-		o := out[4*(x-x0) : 4*(x-x0)+4]
-		s, ok := g.parametro(u, v)
-		if !ok {
-			o[3] = 0
-			continue
+	py, pasos := float64(y)+0.5, float64(g.tabla.steps)
+	var sitios [256]float64
+	for x0 < x1 {
+		s := sitios[:min(x1-x0, len(sitios))]
+		if g.tipo == 2 {
+			fila := g.eje[1]*py + g.eje[2]
+			for i := range s {
+				s[i] = g.eje[0]*(float64(x0+i)+0.5) + fila
+			}
+			if !g.ext[0] || !g.ext[1] {
+				for i, z := range s {
+					if z < 0 && !g.ext[0] || z > pasos && !g.ext[1] {
+						s[i] = math.NaN()
+					}
+				}
+			}
+		} else {
+			g.parametros(g.inv[2]*py+g.inv[4], g.inv[3]*py+g.inv[5], g.inv[0], g.inv[1], float64(x0)+0.5, pasos, s)
 		}
-		k := int(s*float64(n) + 0.5)
-		if k < 0 {
-			k = 0
-		}
-		if k > n {
-			k = n
-		}
-		o[0], o[1], o[2], o[3] = g.lut[3*k], g.lut[3*k+1], g.lut[3*k+2], 1
+		g.tabla.paint(s, out[:4*len(s)])
+		x0, out = x0+len(s), out[4*len(s):]
 	}
 }
 
-// parametro devuelve la posición normalizada [0,1] del punto en el gradiente.
-func (g *fuenteGradiente) parametro(u, v float64) (float64, bool) {
-	if g.tipo == 2 {
-		dx, dy := g.c[2]-g.c[0], g.c[3]-g.c[1]
-		den := dx*dx + dy*dy
-		var t float64
-		if den > 0 {
-			t = ((u-g.c[0])*dx + (v-g.c[1])*dy) / den
-		}
-		if t < 0 {
-			if !g.ext[0] {
-				return 0, false
-			}
-			t = 0
-		}
-		if t > 1 {
-			if !g.ext[1] {
-				return 0, false
-			}
-			t = 1
-		}
-		return t, true
-	}
-	// Radial: buscar el mayor s con |p - c(s)| = r(s), r(s) >= 0. Es a·s² - 2b·s + c = 0.
-	x0, y0, r0, x1, y1, r1 := g.c[0], g.c[1], g.c[2], g.c[3], g.c[4], g.c[5]
-	cdx, cdy, dr := x1-x0, y1-y0, r1-r0
-	pdx, pdy := u-x0, v-y0
-	cd2, dr2 := cdx*cdx+cdy*cdy, dr*dr
-	a := cd2 - dr2
-	b := pdx*cdx + pdy*cdy + r0*dr
-	c := pdx*pdx + pdy*pdy - r0*r0
-	if math.Abs(a) <= 1e-10*(cd2+dr2) {
+// parametros deja en s la posición, de 0 a largo, de los puntos (u + (x+i)·du, v + (x+i)·dv) en un gradiente radial; NaN donde no
+// pinta.
+func (g *fuenteGradiente) parametros(u, v, du, dv, x, largo float64, s []float64) {
+	// El mayor t con |p - c(t)| = r(t), r(t) >= 0. Es a·t² - 2b·t + c = 0.
+	r0, cdx, cdy, dr := g.c[2], g.c[3]-g.c[0], g.c[4]-g.c[1], g.c[5]-g.c[2]
+	a := cdx*cdx + cdy*cdy - dr*dr
+	if math.Abs(a) <= 1e-10*(cdx*cdx+cdy*cdy+dr*dr) {
 		a = 0 // los círculos se tocan por dentro: lo que queda es el redondeo de las coordenadas
 	}
-	disc := b*b - a*c
-	if disc < 0 {
-		return 0, false
-	}
-	// Sin restar números casi iguales. Con a = 0 solo hay una.
-	var cand [2]float64
-	nc := 0
-	q := b + math.Copysign(math.Sqrt(disc), b)
-	if a != 0 {
-		cand[0], nc = q/a, 1
-	}
-	if q != 0 {
-		cand[nc] = c / q
-		nc++
-	}
-	if nc == 2 && cand[0] < cand[1] {
-		cand[0], cand[1] = cand[1], cand[0]
-	}
-	for k := 0; k < nc; k++ {
-		s := cand[k]
-		if r0+s*dr < 0 {
+	u, v = u-g.c[0], v-g.c[1]
+	b0, db := u*cdx+v*cdy+r0*dr, du*cdx+dv*cdy
+	for i := range s {
+		k := x + float64(i)
+		px, py := u+k*du, v+k*dv
+		b, c := b0+k*db, px*px+py*py-r0*r0
+		disc := b*b - a*c
+		if disc < 0 {
+			s[i] = math.NaN()
 			continue
 		}
-		if s > 1 {
-			if !g.ext[1] {
-				continue
-			}
-			return 1, true
+		// Sin restar números casi iguales. Con a = 0 solo hay una.
+		q := math.Sqrt(disc)
+		if b < 0 {
+			q = -q
 		}
-		if s < 0 {
-			if !g.ext[0] {
-				continue
-			}
-			return 0, true
+		q += b
+		t, otra := q/a, c/q
+		if a == 0 || t < otra || t != t {
+			t, otra = otra, t
 		}
-		return s, true
+		if t >= 0 && t <= 1 && r0+t*dr >= 0 {
+			s[i] = t * largo
+			continue
+		}
+		if !g.vale(t, r0, dr) {
+			if t = otra; !g.vale(t, r0, dr) {
+				t = math.NaN()
+			}
+		}
+		s[i] = min(max(t, 0), 1) * largo
 	}
-	return 0, false
+}
+
+// vale dice si el círculo de la posición t pinta.
+func (g *fuenteGradiente) vale(t, r0, dr float64) bool {
+	return r0+t*dr >= 0 && (t >= 0 || g.ext[0]) && (t <= 1 || g.ext[1]) && !math.IsInf(t, 0)
 }
 
 // ---------------------------------------------------------------- mallas
