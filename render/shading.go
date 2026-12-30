@@ -57,8 +57,8 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 			return nil
 		}
 	}
-	s.Caja = d.Nums(dic["BBox"])
-	s.Fondo = d.Nums(dic["Background"])
+	s.Caja = numsHasta(d, dic["BBox"], 4)
+	s.Fondo = numsHasta(d, dic["Background"], s.Esp.N())
 	return s
 }
 
@@ -167,12 +167,13 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 		if sh.F == nil {
 			return nil
 		}
-		dom := d.Nums(sh.Dict["Domain"])
+		dom := numsHasta(d, sh.Dict["Domain"], 4)
 		if len(dom) < 4 {
 			dom = []float64{0, 1, 0, 1}
 		}
 		m := Identidad
-		if v := d.Nums(sh.Dict["Matrix"]); len(v) == 6 {
+		if a := d.Arr(sh.Dict["Matrix"]); len(a) == 6 {
+			v := d.Nums(a)
 			m = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 		}
 		inv, ok := m.Mul(ctm).Inversa()
@@ -192,8 +193,8 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 		if sh.F == nil {
 			return nil
 		}
-		coords := d.Nums(sh.Dict["Coords"])
-		dom := d.Nums(sh.Dict["Domain"])
+		coords := numsHasta(d, sh.Dict["Coords"], 6)
+		dom := numsHasta(d, sh.Dict["Domain"], 2)
 		if len(dom) < 2 {
 			dom = []float64{0, 1}
 		}
@@ -465,7 +466,7 @@ type lectorMalla struct {
 
 // nuevoLectorMalla: nil si al diccionario le falta algo. El espacio que da es el de los colores que se leen.
 func nuevoLectorMalla(d *pdf.Doc, sh *Sombreado, datos []byte, ctm Matriz) (*lectorMalla, EspacioColor) {
-	l := &lectorMalla{lectorBits: lectorBits{b: datos}, ctm: ctm, dec: d.Nums(sh.Dict["Decode"])}
+	l := &lectorMalla{lectorBits: lectorBits{b: datos}, ctm: ctm}
 	l.bpf, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerFlag"]))
 	l.bpc, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerCoordinate"]))
 	l.bpcomp, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerComponent"]))
@@ -474,6 +475,7 @@ func nuevoLectorMalla(d *pdf.Doc, sh *Sombreado, datos []byte, ctm Matriz) (*lec
 	if sh.F != nil {
 		l.nums = 1
 	}
+	l.dec = numsHasta(d, sh.Dict["Decode"], 4+2*l.nums)
 	l.ncomp = l.nums
 	if p, ok := esp.(*esIndexado); ok && sh.F == nil {
 		// Los índices pasan al espacio de base antes de interpolar nada (8.7.4.4).

@@ -303,7 +303,7 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	var bc [3]float32
 	if lum {
 		esp := it.c.espacio(d, d.Dic(g.Dict["Group"])["CS"], it.recursos)
-		if v := d.Nums(sm["BC"]); len(v) > 0 {
+		if v := numsHasta(d, sm["BC"], maxNumerosFuncion); len(v) > 0 {
 			if esp != nil && len(v) >= esp.N() && esp.N() > 0 {
 				bc[0], bc[1], bc[2] = esp.RGB(v)
 			}
