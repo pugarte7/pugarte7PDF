@@ -278,10 +278,11 @@ func (s *fuenteFuncion) Fila(y, x0, x1 int, out []float32) {
 	}
 	n := s.esp.N()
 	var in [2]float64
-	var res [16]float64
+	var mem [16]float64
 	nf := max(n, s.f.NumSalidas())
-	if nf > 16 {
-		nf = 16
+	res := mem[:]
+	if nf > len(res) {
+		res = make([]float64, nf)
 	}
 	py := float64(y) + 0.5
 	for x := x0; x < x1; x++ {
@@ -513,40 +514,123 @@ func (l *lectorBits) leer(n int) (uint64, bool) {
 	if (l.pos+n+7)/8 > len(l.b) {
 		return 0, false
 	}
-	if n == 8 && l.pos&7 == 0 {
-		v := uint64(l.b[l.pos>>3])
-		l.pos += 8
-		return v, true
-	}
-	if n == 16 && l.pos&7 == 0 {
-		i := l.pos >> 3
-		v := uint64(l.b[i])<<8 | uint64(l.b[i+1])
-		l.pos += 16
-		return v, true
-	}
-	if i := l.pos >> 3; n <= 56 && i+8 <= len(l.b) {
-		v := binary.BigEndian.Uint64(l.b[i:]) << (l.pos & 7) >> (64 - n)
-		l.pos += n
-		return v, true
+	v := l.en(l.pos, n)
+	l.pos += n
+	return v, true
+}
+
+// en da los n bits que hay desde pos, que tienen que estar.
+func (l *lectorBits) en(pos, n int) uint64 {
+	if i := pos >> 3; n > 0 && n <= 56 && i+8 <= len(l.b) {
+		return binary.BigEndian.Uint64(l.b[i:]) << (pos & 7) >> (64 - n)
 	}
 	var v uint64
-	for k := 0; k < n; k++ {
-		i := l.pos >> 3
-		bit := (l.b[i] >> (7 - uint(l.pos&7))) & 1
-		v = v<<1 | uint64(bit)
-		l.pos++
+	for k := pos; k < pos+n; k++ {
+		v = v<<1 | uint64(l.b[k>>3]>>(7-uint(k&7))&1)
 	}
-	return v, true
+	return v
 }
 
 func (l *lectorBits) alinear() { l.pos = (l.pos + 7) &^ 7 }
 
+// vertice: dónde cae y su color (o el parámetro de la función), en una memoria que no es de ningún otro.
 type vertice struct {
 	x, y float64
-	c    [8]float64
+	c    []float64
 }
 
-// mallaEnLienzo dibuja los triángulos de una malla en un lienzo del tamaño de lim (premultiplicado).
+// lectorMalla lee los puntos y los colores de una malla. Los da en píxeles y en el espacio en que se interpolan.
+type lectorMalla struct {
+	lectorBits
+	ctm              Matriz
+	bpf, bpc, bpcomp int
+	nums             int         // números de cada color en el flujo
+	paleta           *esIndexado // si son índices, de esta
+	ncomp            int         // componentes del color ya leído
+	dec              []float64
+	maxC, maxK       float64
+}
+
+// nuevoLectorMalla: nil si al diccionario le falta algo. El espacio que da es el de los colores que se leen.
+func nuevoLectorMalla(d *pdf.Doc, sh *Sombreado, datos []byte, ctm Matriz) (*lectorMalla, EspacioColor) {
+	l := &lectorMalla{lectorBits: lectorBits{b: datos}, ctm: ctm, dec: d.Nums(sh.Dict["Decode"])}
+	l.bpf, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerFlag"]))
+	l.bpc, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerCoordinate"]))
+	l.bpcomp, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerComponent"]))
+	esp := sh.Esp
+	l.nums = esp.N()
+	if sh.F != nil {
+		l.nums = 1
+	}
+	l.ncomp = l.nums
+	if p, ok := esp.(*esIndexado); ok && sh.F == nil {
+		// Los índices pasan al espacio de base antes de interpolar nada (8.7.4.4).
+		l.paleta, esp = p, p.base
+		l.ncomp = esp.N()
+	}
+	if len(l.dec) < 4+2*l.nums || l.bpf < 0 || l.bpf > 32 || l.bpc <= 0 || l.bpc > 32 || l.bpcomp <= 0 || l.bpcomp > 32 {
+		return nil, nil
+	}
+	l.maxC, l.maxK = math.Pow(2, float64(l.bpc))-1, math.Pow(2, float64(l.bpcomp))-1
+	return l, esp
+}
+
+// bitsPunto y bitsColor: lo que ocupan en el flujo.
+func (l *lectorMalla) bitsPunto() int { return 2 * l.bpc }
+func (l *lectorMalla) bitsColor() int { return l.nums * l.bpcomp }
+
+// punto da el que hay en pos.
+func (l *lectorMalla) punto(pos int) (float64, float64) {
+	x := l.dec[0] + float64(l.en(pos, l.bpc))*(l.dec[1]-l.dec[0])/l.maxC
+	y := l.dec[2] + float64(l.en(pos+l.bpc, l.bpc))*(l.dec[3]-l.dec[2])/l.maxC
+	return l.ctm.Aplicar(x, y)
+}
+
+// color deja en c el que hay en pos.
+func (l *lectorMalla) color(pos int, c []float64) {
+	if l.paleta != nil {
+		l.paleta.enBase(l.dec[4]+float64(l.en(pos, l.bpcomp))*(l.dec[5]-l.dec[4])/l.maxK, c)
+		return
+	}
+	for k := range c {
+		c[k] = l.dec[4+2*k] + float64(l.en(pos, l.bpcomp))*(l.dec[5+2*k]-l.dec[4+2*k])/l.maxK
+		pos += l.bpcomp
+	}
+}
+
+// vertice lee el que empieza en pos.
+func (l *lectorMalla) vertice(pos int, v *vertice) {
+	v.x, v.y = l.punto(pos)
+	l.color(pos+l.bitsPunto(), v.c)
+}
+
+// zona da la parte de lim en la que cae la malla, según n puntos: sitio dice dónde está cada uno. Con muchos se mira primero
+// uno de cada tantos: si ya cogen casi todo lim, no hace falta seguir.
+func (l *lectorMalla) zona(lim IRect, n int, sitio func(k int) int) IRect {
+	caja := Rect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+	for _, paso := range [2]int{max(1, n/256), 1} {
+		for k := 0; k < n; k += paso {
+			x, y := l.punto(sitio(k))
+			caja = Rect{min(caja.X0, x), min(caja.Y0, y), max(caja.X1, x), max(caja.Y1, y)}
+		}
+		if z := caja.dentroDe(lim); paso == 1 {
+			return z
+		} else if z.W()*z.H() >= lim.W()*lim.H()/2 {
+			break
+		}
+	}
+	return lim
+}
+
+// dentroDe da los píxeles de lim que toca r; todos si alguna coordenada no es un número.
+func (r Rect) dentroDe(lim IRect) IRect {
+	if !(r.X1 >= r.X0) || !(r.Y1 >= r.Y0) {
+		return lim
+	}
+	return Rect{max(r.X0, float64(lim.X0)-2), max(r.Y0, float64(lim.Y0)-2), min(r.X1, float64(lim.X1)+2), min(r.Y1, float64(lim.Y1)+2)}.Pixeles().Interseca(lim)
+}
+
+// mallaEnLienzo dibuja los triángulos de una malla en un lienzo (premultiplicado) con lo que cae de ella en lim.
 func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienzo {
 	if sh.St == nil {
 		return nil
@@ -588,141 +672,139 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 		fmt.Fprintln(os.Stderr, "malla: inflar", len(datos)>>20, "MB en", time.Since(t0))
 		defer func() { fmt.Fprintln(os.Stderr, "malla: total", time.Since(t0)) }()
 	}
-	dic := sh.Dict
-	bpc, _ := pdf.Int(d.Resolver(dic["BitsPerCoordinate"]))
-	bpcomp, _ := pdf.Int(d.Resolver(dic["BitsPerComponent"]))
-	bpf, _ := pdf.Int(d.Resolver(dic["BitsPerFlag"]))
-	dec := d.Nums(dic["Decode"])
-	ncomp := sh.Esp.N()
-	if sh.F != nil {
-		ncomp = 1
-	}
-	if len(dec) < 4+2*ncomp || bpc <= 0 || bpcomp <= 0 || ncomp > 8 {
+	lec, esp := nuevoLectorMalla(d, sh, datos, ctm)
+	if lec == nil {
 		return nil
 	}
-	maxC := math.Pow(2, float64(bpc)) - 1
-	maxK := math.Pow(2, float64(bpcomp)) - 1
-	lb := &lectorBits{b: datos}
-	leerV := func(v *vertice) bool {
-		xr, ok1 := lb.leer(bpc)
-		yr, ok2 := lb.leer(bpc)
-		if !ok1 || !ok2 {
-			return false
-		}
-		x := dec[0] + float64(xr)*(dec[1]-dec[0])/maxC
-		y := dec[2] + float64(yr)*(dec[3]-dec[2])/maxC
-		v.x, v.y = ctm.Aplicar(x, y)
-		for k := 0; k < ncomp; k++ {
-			cr, ok := lb.leer(bpcomp)
-			if !ok {
-				return false
-			}
-			v.c[k] = dec[4+2*k] + float64(cr)*(dec[5+2*k]-dec[4+2*k])/maxK
-		}
-		return true
-	}
-	l := NuevoLienzo(lim)
-	ras := &rasTri{l: l, sh: sh, ncomp: ncomp}
+	pintor := func(l *Lienzo) *rasTri { return nuevoRasTri(l, sh.F, esp, lec.ncomp) }
 	switch sh.Tipo {
 	case 4:
 		// Cada vértice ocupa octetos enteros (8.7.4.5.5).
-		leerV := func(v *vertice) bool {
-			ok := leerV(v)
-			lb.alinear()
-			return ok
-		}
-		var a, b, c vertice
-		var nuevo vertice
-		hay := 0
-		for {
-			f, ok := lb.leer(bpf)
-			if !ok {
-				break
-			}
-			if !leerV(&nuevo) {
-				break
-			}
-			switch {
-			case f == 0 || hay < 2:
-				if f == 0 {
-					a = nuevo
-					// Los dos siguientes son del mismo triángulo.
-					var v2, v3 vertice
-					if _, ok := lb.leer(bpf); !ok || !leerV(&v2) {
-						break
-					}
-					if _, ok := lb.leer(bpf); !ok || !leerV(&v3) {
-						break
-					}
-					b, c = v2, v3
-					hay = 3
-					ras.tri(&a, &b, &c)
-				}
-			case f == 1:
-				a, b, c = b, c, nuevo
-				ras.tri(&a, &b, &c)
-			case f == 2:
-				b, c = c, nuevo
-				ras.tri(&a, &b, &c)
-			}
-		}
-	case 5:
-		vpr, _ := pdf.Int(d.Resolver(dic["VerticesPerRow"]))
-		// Hacen falta dos filas enteras: con menos datos no hay ningún triángulo, y el número de vértices por fila es
-		// lo que diga el fichero.
-		if vpr < 2 || vpr > len(datos)*8/(2*max(1, 2*bpc+ncomp*bpcomp)) {
+		bits := (lec.bpf + lec.bitsPunto() + lec.bitsColor() + 7) &^ 7
+		n := len(datos) * 8 / bits
+		zona := lec.zona(lim, n, func(k int) int { return k*bits + lec.bpf })
+		if zona.Vacio() {
 			return nil
 		}
-		if vpr >= 64 && len(datos) > 1<<20 {
-			mallaReticulaParalela(l, sh, datos, vpr, bpc, bpcomp, ncomp, dec, ctm)
-			return l
+		ras := pintor(NuevoLienzo(zona))
+		mem := make([]float64, 4*lec.ncomp)
+		var v [4]vertice // los tres del último triángulo y el que se lee
+		for i := range v {
+			v[i].c = mem[i*lec.ncomp : (i+1)*lec.ncomp]
 		}
-		prev := make([]vertice, vpr)
-		cur := make([]vertice, vpr)
-		fila := 0
-		for {
-			ok := true
-			for k := 0; k < vpr; k++ {
-				if !leerV(&cur[k]) {
-					ok = false
-					break
+		a, b, c, nuevo := &v[0], &v[1], &v[2], &v[3]
+		hay := false
+		for k := 0; k < n; k++ {
+			// De la bandera solo cuentan los dos últimos bits (tabla 82).
+			f := lec.en(k*bits, lec.bpf) & 3
+			lec.vertice(k*bits+lec.bpf, nuevo)
+			switch {
+			case f == 0:
+				if k+2 >= n {
+					return ras.l
 				}
+				// Los dos siguientes son del mismo triángulo.
+				a, nuevo = nuevo, a
+				lec.vertice((k+1)*bits+lec.bpf, b)
+				lec.vertice((k+2)*bits+lec.bpf, c)
+				k, hay = k+2, true
+			case !hay || f == 3:
+				continue
+			case f == 1:
+				a, b, c, nuevo = b, c, nuevo, a
+			case f == 2:
+				b, c, nuevo = c, nuevo, b
 			}
-			if !ok {
-				break
+			ras.tri(a, b, c)
+		}
+		return ras.l
+	case 5:
+		vpr, _ := pdf.Int(d.Resolver(sh.Dict["VerticesPerRow"]))
+		// Hacen falta dos filas enteras: con menos datos no hay ningún triángulo, y el número de vértices por fila es
+		// lo que diga el fichero.
+		bits := lec.bitsPunto() + lec.bitsColor()
+		if vpr < 2 || vpr > len(datos)*8/(2*bits) {
+			return nil
+		}
+		if conRelleno(len(datos), bits, vpr) {
+			bits = (bits + 7) &^ 7
+		}
+		filas := len(datos) * 8 / bits / vpr
+		if filas < 2 {
+			return nil
+		}
+		zona := lec.zona(lim, filas*vpr, func(k int) int { return k * bits })
+		if zona.Vacio() {
+			return nil
+		}
+		ras := pintor(NuevoLienzo(zona))
+		if vpr >= 64 && len(datos) > 1<<20 {
+			mallaReticulaParalela(ras, lec, bits, vpr, filas)
+			return ras.l
+		}
+		mem := make([]float64, 2*vpr*lec.ncomp)
+		prev, cur := make([]vertice, vpr), make([]vertice, vpr)
+		for k := range prev {
+			prev[k].c = mem[2*k*lec.ncomp : (2*k+1)*lec.ncomp]
+			cur[k].c = mem[(2*k+1)*lec.ncomp : (2*k+2)*lec.ncomp]
+		}
+		for f := range filas {
+			for k := range cur {
+				lec.vertice((f*vpr+k)*bits, &cur[k])
 			}
-			if fila > 0 {
-				for k := 0; k+1 < vpr; k++ {
-					ras.tri(&prev[k], &prev[k+1], &cur[k])
-					ras.tri(&prev[k+1], &cur[k+1], &cur[k])
-				}
+			for k := 0; f > 0 && k+1 < vpr; k++ {
+				ras.tri(&prev[k], &prev[k+1], &cur[k])
+				ras.tri(&prev[k+1], &cur[k+1], &cur[k])
 			}
 			prev, cur = cur, prev
-			fila++
 		}
+		return ras.l
 	case 6, 7:
-		it.parches(sh, lb, bpf, ctm, ras)
+		return lec.parches(sh.Tipo, lim, pintor)
 	}
-	return l
+	return nil
+}
+
+// conRelleno dice si los datos (n octetos) de una malla en retícula llevan cada vértice, de esos bits, completado hasta el
+// octeto, como manda la norma (8.7.4.5.5 y 6). Si solo cuadran sin completar, los ha escrito quien no lo hace.
+func conRelleno(n, bits, vpr int) bool {
+	fila := (bits + 7) / 8 * vpr
+	filas := n * 8 / (bits * vpr)
+	return n%fila == 0 || (filas*bits*vpr+7)/8 != n
 }
 
 // rasTri pinta triángulos de Gouraud muestreando el centro de cada píxel. Los posteriores tapan a los
 // anteriores, como manda la especificación.
 type rasTri struct {
 	l        *Lienzo
-	sh       *Sombreado
-	ncomp    int
-	col, out [8]float64
+	f        Funcion // si no es nil, lo que se interpola es su parámetro
+	esp      EspacioColor
+	col, out []float64
 	y0, y1   int // franja de filas que se puede escribir (si y1 > 0)
 }
 
-func (r *rasTri) color(c []float64) (float32, float32, float32) {
-	if r.sh.F != nil {
-		n := r.sh.Esp.N()
-		r.sh.F.Eval(c[:1], r.out[:max(n, r.sh.F.NumSalidas())])
-		return r.sh.Esp.RGB(r.out[:n])
+func nuevoRasTri(l *Lienzo, f Funcion, esp EspacioColor, ncomp int) *rasTri {
+	r := &rasTri{l: l, f: f, esp: esp, col: make([]float64, ncomp)}
+	if f != nil {
+		r.out = make([]float64, max(esp.N(), f.NumSalidas()))
 	}
-	return r.sh.Esp.RGB(c[:r.ncomp])
+	return r
+}
+
+// otro da uno igual para otro hilo, que solo escribe las filas [y0, y1).
+func (r *rasTri) otro(y0, y1 int) *rasTri {
+	o := nuevoRasTri(r.l, r.f, r.esp, len(r.col))
+	o.y0, o.y1 = y0, y1
+	return o
+}
+
+// color da el de los valores que hay en col.
+func (r *rasTri) color() (float32, float32, float32) {
+	if r.f != nil {
+		r.f.Eval(r.col[:1], r.out)
+		return r.esp.RGB(r.out[:r.esp.N()])
+	}
+	return r.esp.RGB(r.col)
 }
 
 func (r *rasTri) tri(a, b, c *vertice) {
@@ -763,7 +845,8 @@ func (r *rasTri) tri(a, b, c *vertice) {
 		return
 	}
 	inv := 1 / den
-	col := &r.col
+	col := r.col
+	ca, cb, cc := a.c[:len(col)], b.c[:len(col)], c.c[:len(col)]
 	for y := y0; y <= y1; y++ {
 		py := float64(y) + 0.5
 		for x := x0; x <= x1; x++ {
@@ -775,141 +858,276 @@ func (r *rasTri) tri(a, b, c *vertice) {
 			if w0 < eps || w1 < eps || w2 < eps {
 				continue
 			}
-			for k := 0; k < r.ncomp; k++ {
-				col[k] = w0*a.c[k] + w1*b.c[k] + w2*c.c[k]
+			for k := range col {
+				col[k] = w0*ca[k] + w1*cb[k] + w2*cc[k]
 			}
-			rr, gg, bb := r.color(col[:])
+			rr, gg, bb := r.color()
 			p := r.l.P[4*((y-R.Y0)*R.W()+(x-R.X0)):]
 			p[0], p[1], p[2], p[3] = rr, gg, bb, 1
 		}
 	}
 }
 
-// parche: los puntos de control, ya en píxeles, y los colores de las esquinas.
+// parche: los puntos de control, ya en píxeles, y los colores de las esquinas, uno detrás de otro.
 type parche struct {
 	p      [16]vertice2
-	col    [4][8]float64
-	n      int     // trozos por lado
-	y0, y1 float64 // entre qué filas cae
+	col    []float64
+	n      int // trozos por lado; 0 si no pinta nada
+	x0, y0 float64
+	x1, y1 float64 // la caja en la que cae
 }
 
 type vertice2 struct{ x, y float64 }
 
-// loteParches: cuántos se leen antes de dibujarlos. Todos de una vez serían muchos megas en una malla enorme.
-const loteParches = 2048
+// sitioParche: dónde empiezan en el flujo los puntos de un parche y qué borde del anterior comparte (0, ninguno).
+type sitioParche struct {
+	pos   int
+	borde uint8
+}
 
-// parches convierte los parches de Coons (6) y tensoriales (7) en triángulos.
-func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz, ras *rasTri) {
+// puntosComunes y coloresComunes: con cada borde, cuáles del parche anterior son los primeros del nuevo (tabla 85).
+var (
+	puntosComunes  = [4][4]int{1: {3, 4, 5, 6}, 2: {6, 7, 8, 9}, 3: {9, 10, 11, 0}}
+	coloresComunes = [4][2]int{1: {1, 2}, 2: {2, 3}, 3: {3, 0}}
+)
+
+// maxLoteParches: cuántos se leen antes de dibujarlos. Todos de una vez serían muchos megas en una malla enorme.
+const maxLoteParches = 4096
+
+// parches pinta los de Coons (tipo 6) o tensoriales (7). Lo que ocupa cada uno depende solo de su bandera: se buscan en un
+// momento, y luego todos los hilos los leen y los dibujan.
+func (l *lectorMalla) parches(tipo int, lim IRect, pintor func(*Lienzo) *rasTri) *Lienzo {
 	npts := 12
-	if sh.Tipo == 7 {
+	if tipo == 7 {
 		npts = 16
 	}
-	l := nuevoLectorParches(it.doc, sh, lb, ctm, ras.ncomp)
-	if l == nil {
-		return
-	}
-	R := ras.l.R
-	lote := make([]parche, 0, 64)
-	dibujar := func() {
-		puntos := 0
-		for i := range lote {
-			puntos += (lote[i].n + 1) * (lote[i].n + 1)
+	// Lo que ocupa uno sin contar la bandera: entero o con un borde ya dado.
+	todo := npts*l.bitsPunto() + 4*l.bitsColor()
+	resto := (npts-4)*l.bitsPunto() + 2*l.bitsColor()
+	relleno := l.parchesConRelleno(todo, resto)
+	fin := len(l.b) * 8
+	siguiente := func(pos int, primero bool) (sitioParche, int, bool) {
+		if pos+l.bpf > fin {
+			return sitioParche{}, 0, false
 		}
-		// Cada hilo, unas filas: dentro de ellas van en su orden, que es el que dice cuál tapa a cuál.
-		alto := max(32, (R.H()+4*runtime.NumCPU()-1)/(4*runtime.NumCPU())) // cada parche se subdivide en todas las que toca
-		paralelo(0, (R.H()+alto-1)/alto, 64*puntos, func(fa, fb int) {
-			ya, yb := R.Y0+fa*alto, min(R.Y0+fb*alto, R.Y1)
-			r := &rasTri{l: ras.l, sh: sh, ncomp: ras.ncomp, y0: ya, y1: yb}
-			var g []vertice
-			for i := range lote {
-				if q := &lote[i]; q.y1 >= float64(ya) && q.y0 <= float64(yb) {
-					g = q.triangulos(r, g)
-				}
+		s, bits := sitioParche{pos: pos + l.bpf}, todo
+		if f := l.en(pos, l.bpf) & 3; f != 0 && !primero {
+			s.borde, bits = uint8(f), resto
+		}
+		if pos = s.pos + bits; relleno {
+			pos = (pos + 7) &^ 7
+		}
+		return s, pos, s.pos+bits <= fin
+	}
+	var sitios []sitioParche
+	pos := 0
+	leerSitios := func() {
+		sitios = sitios[:0]
+		for len(sitios) < maxLoteParches {
+			s, sig, ok := siguiente(pos, pos == 0)
+			if !ok {
+				pos = fin + 1
+				return
+			}
+			sitios, pos = append(sitios, s), sig
+		}
+	}
+	if leerSitios(); len(sitios) == 0 {
+		return nil
+	}
+	var ras *rasTri
+	var R IRect
+	nc := 4 * l.ncomp
+	lote, cols := make([]parche, len(sitios)), make([]float64, len(sitios)*nc)
+	var ult parche // el último del lote anterior
+	ult.col = make([]float64, nc)
+	for ; len(sitios) > 0; leerSitios() {
+		lote = lote[:len(sitios)]
+		paralelo(0, len(sitios), 64*len(sitios)*npts, func(a, b int) {
+			for k := a; k < b; k++ {
+				q := &lote[k]
+				q.col = cols[k*nc : (k+1)*nc]
+				l.parche(sitios, k, npts, &ult, q)
+				q.medir(lim)
 			}
 		})
-		lote = lote[:0]
+		trabajo, altos, n := 0, 0.0, 0
+		caja := Rect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+		for i := range lote {
+			if q := &lote[i]; q.n > 0 {
+				trabajo += (q.n + 1) * (q.n + 1)
+				altos += q.y1 - q.y0
+				n++
+				caja = Rect{min(caja.X0, q.x0), min(caja.Y0, q.y0), max(caja.X1, q.x1), max(caja.Y1, q.y1)}
+			}
+		}
+		if ras == nil {
+			R = lim
+			if pos > fin {
+				// No hay más parches: basta un lienzo con lo que cogen.
+				if n == 0 {
+					return nil
+				}
+				R = caja.dentroDe(lim)
+			}
+			ras = pintor(NuevoLienzo(R))
+		}
+		if n > 0 {
+			// Cada hilo, unas filas: dentro de ellas van en su orden, que es el que dice cuál tapa a cuál. Los que caen en dos
+			// se subdividen en las dos: que no sean mucho más bajas que ellos.
+			hilos := 4 * runtime.NumCPU()
+			alto := max(8, (R.H()+hilos-1)/hilos, int(min(32, altos/float64(n))))
+			paralelo(0, (R.H()+alto-1)/alto, 64*trabajo, func(fa, fb int) {
+				ya, yb := R.Y0+fa*alto, min(R.Y0+fb*alto, R.Y1)
+				r := ras.otro(ya, yb)
+				var g rejillaParche
+				for i := range lote {
+					if q := &lote[i]; q.n > 0 && q.y1 >= float64(ya) && q.y0 <= float64(yb) {
+						q.triangulos(r, &g)
+					}
+				}
+			})
+		}
+		col := ult.col
+		ult = lote[len(lote)-1]
+		ult.col = append(col[:0], ult.col...)
 	}
-	defer func() { dibujar() }()
-	var prev parche
-	hay := false
-	for {
-		f, ok := lb.leer(bpf)
-		if !ok {
-			return
+	return ras.l
+}
+
+// parchesConRelleno dice si cada parche va completado hasta el octeto. La norma remite a los vértices del tipo 4, que lo van,
+// pero casi nadie lo hace ni lo espera: solo si así los datos acaban justo donde acaba un parche.
+func (l *lectorMalla) parchesConRelleno(todo, resto int) bool {
+	if (l.bpf+todo)%8 == 0 && (l.bpf+resto)%8 == 0 {
+		return false
+	}
+	fin := len(l.b) * 8
+	for pos, primero := 0, true; ; primero = false {
+		if pos == fin {
+			return true
 		}
-		var q parche
-		ini, ncol := 0, 0
-		if f != 0 && hay {
-			// Comparte un borde con el parche anterior.
-			var idx [4]int
-			var cidx [2]int
-			switch f {
-			case 1:
-				idx = [4]int{3, 4, 5, 6}
-				cidx = [2]int{1, 2}
-			case 2:
-				idx = [4]int{6, 7, 8, 9}
-				cidx = [2]int{2, 3}
-			default:
-				idx = [4]int{9, 10, 11, 0}
-				cidx = [2]int{3, 0}
-			}
-			for k := 0; k < 4; k++ {
-				q.p[k] = prev.p[idx[k]]
-			}
-			q.col[0] = prev.col[cidx[0]]
-			q.col[1] = prev.col[cidx[1]]
-			ini, ncol = 4, 2
+		if pos+l.bpf > fin {
+			return false
 		}
-		// Las coordenadas van seguidas; los colores, al final.
-		for k := ini; k < npts; k++ {
-			if !l.punto(&q.p[k]) {
-				return
-			}
+		bits := todo
+		if l.en(pos, l.bpf)&3 != 0 && !primero {
+			bits = resto
 		}
-		for k := ncol; k < 4; k++ {
-			if !l.color(q.col[k][:]) {
-				return
-			}
-		}
-		prev, hay = q, true
-		if sh.Tipo == 6 {
-			interiores(&q.p)
-		}
-		if !q.medir(R) {
-			continue
-		}
-		if lote = append(lote, q); len(lote) == loteParches {
-			dibujar()
+		if pos = (pos + l.bpf + bits + 7) &^ 7; pos > fin {
+			return false
 		}
 	}
 }
 
-// medir calcula en cuántos trozos se parte y dónde cae; falso si queda fuera de R (no se sale de sus puntos de control).
-func (q *parche) medir(R IRect) bool {
+// parche lee el k de sitios en q, menos lo que calcula medir. ult es el que hay antes del primero.
+func (l *lectorMalla) parche(sitios []sitioParche, k, npts int, ult, q *parche) {
+	ini, ncol := 0, 0
+	if sitios[k].borde != 0 {
+		for i := range 4 {
+			q.p[i] = l.puntoParche(sitios, k, i, ult)
+		}
+		for i := range 2 {
+			l.colorParche(sitios, k, i, npts, ult, q.col[i*l.ncomp:(i+1)*l.ncomp])
+		}
+		ini, ncol = 4, 2
+	}
+	// Las coordenadas van seguidas; los colores, al final.
+	pos := sitios[k].pos
+	for i := ini; i < npts; i++ {
+		q.p[i].x, q.p[i].y = l.punto(pos)
+		pos += l.bitsPunto()
+	}
+	for i := ncol; i < 4; i++ {
+		l.color(pos, q.col[i*l.ncomp:(i+1)*l.ncomp])
+		pos += l.bitsColor()
+	}
+	if npts == 12 {
+		interiores(&q.p)
+	}
+}
+
+// puntoParche da el punto i del parche k. Los cuatro primeros pueden ser del anterior, y en él del de antes.
+func (l *lectorMalla) puntoParche(sitios []sitioParche, k, i int, ult *parche) vertice2 {
+	for ; k >= 0; k-- {
+		s := sitios[k]
+		if s.borde == 0 || i >= 4 {
+			if s.borde != 0 {
+				i -= 4
+			}
+			x, y := l.punto(s.pos + i*l.bitsPunto())
+			return vertice2{x, y}
+		}
+		i = puntosComunes[s.borde][i]
+	}
+	return ult.p[i]
+}
+
+// colorParche deja en c el color i del parche k, que puede ser de otro como los puntos.
+func (l *lectorMalla) colorParche(sitios []sitioParche, k, i, npts int, ult *parche, c []float64) {
+	for ; k >= 0; k-- {
+		s := sitios[k]
+		if s.borde == 0 || i >= 2 {
+			n := npts
+			if s.borde != 0 {
+				i, n = i-2, npts-4
+			}
+			l.color(s.pos+n*l.bitsPunto()+i*l.bitsColor(), c)
+			return
+		}
+		i = coloresComunes[s.borde][i]
+	}
+	copy(c, ult.col[i*l.ncomp:(i+1)*l.ncomp])
+}
+
+// sinCentro dice si de a hasta b no hay ningún centro de píxel.
+func sinCentro(a, b float64) bool { return math.Ceil(a-0.5) > math.Floor(b-0.5) }
+
+// medir calcula en cuántos trozos se parte y dónde cae. No se sale de sus puntos de control: ninguno si queda fuera de R o
+// entre centros de píxel.
+func (q *parche) medir(R IRect) {
 	x0, y0, x1, y1 := q.p[0].x, q.p[0].y, q.p[0].x, q.p[0].y
 	for _, v := range q.p[1:] {
 		x0, x1 = min(x0, v.x), max(x1, v.x)
 		y0, y1 = min(y0, v.y), max(y1, v.y)
 	}
-	if x1 < float64(R.X0) || x0 > float64(R.X1) || y1 < float64(R.Y0) || y0 > float64(R.Y1) {
-		return false
+	q.n = 0
+	if x1 < float64(R.X0) || x0 > float64(R.X1) || y1 < float64(R.Y0) || y0 > float64(R.Y1) || sinCentro(x0, x1) || sinCentro(y0, y1) {
+		return
 	}
-	q.y0, q.y1 = y0, y1
+	q.x0, q.y0, q.x1, q.y1 = x0, y0, x1, y1
 	q.n = trozosParche(&q.p)
-	return true
 }
 
-// triangulos subdivide el parche en una rejilla y la pinta. g es memoria para ella, que devuelve para el siguiente.
-func (q *parche) triangulos(ras *rasTri, g []vertice) []vertice {
-	N := q.n
-	if len(g) < (N+1)*(N+1) {
-		g = make([]vertice, (N+1)*(N+1))
+// rejillaParche: los vértices de un parche subdividido. Se reutiliza de uno a otro.
+type rejillaParche struct {
+	x, y []float64
+	v    []vertice
+	c    []float64
+	con  []bool // cuáles tienen ya color
+}
+
+// para la deja lista para m vértices de n componentes, sin colores.
+func (g *rejillaParche) para(m, n int) {
+	if len(g.v) < m {
+		g.x, g.y, g.con = make([]float64, m), make([]float64, m), make([]bool, m)
+		g.v, g.c = make([]vertice, m), make([]float64, m*n)
+		for k := range g.v {
+			g.v[k].c = g.c[k*n : (k+1)*n]
+		}
 	}
+	clear(g.con[:m])
+}
+
+// triangulos subdivide el parche en una rejilla y la pinta. En una malla fina casi ningún triángulo coge el centro de un
+// píxel, así que los colores se calculan solo para los que sí.
+func (q *parche) triangulos(ras *rasTri, g *rejillaParche) {
+	N := q.n
+	M := N + 1
+	g.para(M*M, len(ras.col))
 	pesos := pesosBernstein(N)
-	c00, c01, c11, c10 := &q.col[0], &q.col[1], &q.col[2], &q.col[3]
-	for i := 0; i <= N; i++ {
-		u, bu := float64(i)/float64(N), &pesos[i]
+	X, Y := g.x[:M*M], g.y[:M*M]
+	for i := range pesos {
+		bu := &pesos[i]
 		var a [4]vertice2 // la curva por v que queda en esa u
 		for j := range a {
 			for k := range bu {
@@ -918,26 +1136,45 @@ func (q *parche) triangulos(ras *rasTri, g []vertice) []vertice {
 				a[j].y += bu[k] * p.y
 			}
 		}
-		for j := 0; j <= N; j++ {
-			v, bv := float64(j)/float64(N), &pesos[j]
-			r := &g[i*(N+1)+j]
-			r.x = bv[0]*a[0].x + bv[1]*a[1].x + bv[2]*a[2].x + bv[3]*a[3].x
-			r.y = bv[0]*a[0].y + bv[1]*a[1].y + bv[2]*a[2].y + bv[3]*a[3].y
-			for k := 0; k < ras.ncomp; k++ {
+		fx, fy := X[i*M:][:len(pesos)], Y[i*M:][:len(pesos)]
+		for j := range pesos {
+			bv := &pesos[j]
+			fx[j] = bv[0]*a[0].x + bv[1]*a[1].x + bv[2]*a[2].x + bv[3]*a[3].x
+			fy[j] = bv[0]*a[0].y + bv[1]*a[1].y + bv[2]*a[2].y + bv[3]*a[3].y
+		}
+	}
+	n := len(ras.col)
+	c00, c01, c11, c10 := q.col[:n], q.col[n:2*n], q.col[2*n:3*n], q.col[3*n:4*n]
+	vert := func(i, j int) *vertice {
+		k := i*M + j
+		r := &g.v[k]
+		if !g.con[k] {
+			g.con[k] = true
+			r.x, r.y = X[k], Y[k]
+			u, v := float64(i)/float64(N), float64(j)/float64(N)
+			for k := range r.c {
 				// Esquinas: 0 (0,0), 1 (0,1), 2 (1,1), 3 (1,0) según el orden del parche.
 				r.c[k] = (1-u)*(1-v)*c00[k] + (1-u)*v*c01[k] + u*v*c11[k] + u*(1-v)*c10[k]
 			}
 		}
+		return r
+	}
+	ya, yb := math.Inf(-1), math.Inf(1)
+	if ras.y1 > 0 {
+		ya, yb = float64(ras.y0), float64(ras.y1)
 	}
 	// Donde el parche se pliega queda encima lo de mayor v y, a igual v, lo de mayor u (8.7.4.5.7).
-	for j := 0; j < N; j++ {
-		for i := 0; i < N; i++ {
-			a, b := g[i*(N+1)+j:], g[(i+1)*(N+1)+j:]
-			ras.tri(&a[0], &b[0], &a[1])
-			ras.tri(&b[0], &b[1], &a[1])
+	for j := range N {
+		for i := range N {
+			a, b := i*M+j, (i+1)*M+j
+			y0, y1 := min(Y[a], Y[a+1], Y[b], Y[b+1]), max(Y[a], Y[a+1], Y[b], Y[b+1])
+			if y1 < ya || y0 > yb || sinCentro(y0, y1) || sinCentro(min(X[a], X[a+1], X[b], X[b+1]), max(X[a], X[a+1], X[b], X[b+1])) {
+				continue
+			}
+			ras.tri(vert(i, j), vert(i+1, j), vert(i, j+1))
+			ras.tri(vert(i+1, j), vert(i+1, j+1), vert(i, j+1))
 		}
 	}
-	return g
 }
 
 // pesosBernstein: los de los cuatro puntos de una cúbica en cada i/n.
@@ -956,50 +1193,6 @@ func pesosBernstein(n int) [][4]float64 {
 }
 
 var bernsteinHechos [maxTrozosParche + 1]atomic.Pointer[[][4]float64]
-
-// lectorParches lee los puntos y los colores, que van por separado.
-type lectorParches struct {
-	lb          *lectorBits
-	ctm         Matriz
-	bpc, bpcomp int
-	ncomp       int
-	dec         []float64
-	maxC, maxK  float64
-}
-
-func nuevoLectorParches(d *pdf.Doc, sh *Sombreado, lb *lectorBits, ctm Matriz, ncomp int) *lectorParches {
-	l := &lectorParches{lb: lb, ctm: ctm, ncomp: ncomp, dec: d.Nums(sh.Dict["Decode"])}
-	l.bpc, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerCoordinate"]))
-	l.bpcomp, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerComponent"]))
-	l.maxC, l.maxK = math.Pow(2, float64(l.bpc))-1, math.Pow(2, float64(l.bpcomp))-1
-	if len(l.dec) < 4+2*ncomp {
-		return nil
-	}
-	return l
-}
-
-func (l *lectorParches) punto(v *vertice2) bool {
-	xr, ok1 := l.lb.leer(l.bpc)
-	yr, ok2 := l.lb.leer(l.bpc)
-	if !ok1 || !ok2 {
-		return false
-	}
-	x := l.dec[0] + float64(xr)*(l.dec[1]-l.dec[0])/l.maxC
-	y := l.dec[2] + float64(yr)*(l.dec[3]-l.dec[2])/l.maxC
-	v.x, v.y = l.ctm.Aplicar(x, y)
-	return true
-}
-
-func (l *lectorParches) color(c []float64) bool {
-	for k := 0; k < l.ncomp; k++ {
-		cr, ok := l.lb.leer(l.bpcomp)
-		if !ok {
-			return false
-		}
-		c[k] = l.dec[4+2*k] + float64(cr)*(l.dec[5+2*k]-l.dec[4+2*k])/l.maxK
-	}
-	return true
-}
 
 // interiores pone los cuatro puntos de control de dentro de un parche de Coons, que lo hacen tensorial (8.7.4.5.8).
 func interiores(p *[16]vertice2) {
@@ -1161,63 +1354,36 @@ func (s *fuenteFuncion) filaLote(fl FuncionLote, y, x0, x1 int, out []float32) {
 	}
 }
 
-// mallaReticulaParalela pinta una malla en retícula (tipo 5) grande. Los vértices se decodifican una vez, en
-// paralelo y por filas (cada fila ocupa un número fijo de bits); luego cada hilo pinta una franja horizontal
-// del lienzo recorriendo todos los triángulos en orden (así se respeta que los posteriores tapen a los
-// anteriores), saltándose las filas de la malla que no tocan su franja.
-func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpcomp, ncomp int, dec []float64, ctm Matriz) {
-	bitsV := 2*bpc + ncomp*bpcomp
-	bitsFila := bitsV * vpr
-	filas := len(datos) * 8 / bitsFila
-	if filas < 2 {
-		return
-	}
+// mallaReticulaParalela pinta una malla en retícula (tipo 5) grande, de filas de vpr vértices de esos bits. Los puntos se
+// decodifican una vez, en paralelo y por filas; luego se busca el triángulo que queda encima en cada píxel (los posteriores
+// tapan a los anteriores), y solo de esos se leen los colores.
+func mallaReticulaParalela(ras *rasTri, lec *lectorMalla, bits, vpr, filas int) {
 	t0 := time.Now()
-	maxC := math.Pow(2, float64(bpc)) - 1
-	maxK := math.Pow(2, float64(bpcomp)) - 1
-	ex, ey := (dec[1]-dec[0])/maxC, (dec[3]-dec[2])/maxC
-	var ek [8]float64
-	for c := 0; c < ncomp; c++ {
-		ek[c] = (dec[5+2*c] - dec[4+2*c]) / maxK
-	}
-	// Lo habitual: coordenadas de 16 bits y componentes de 8, todo alineado a byte. Entonces el color de
-	// cada vértice se lee de los datos cuando hace falta y solo se guardan las posiciones.
-	rapido := bpc == 16 && bpcomp == 8
-	bytesV := 4 + ncomp
+	datos, dec, ctm := lec.b, lec.dec, lec.ctm
+	ex, ey := (dec[1]-dec[0])/lec.maxC, (dec[3]-dec[2])/lec.maxC
+	// Lo habitual: coordenadas de 16 bits, alineadas a byte.
+	rapido := lec.bpc == 16 && bits%8 == 0
 	xy := make([]float64, 2*filas*vpr)
-	var cols [][8]float64
-	if !rapido {
-		cols = make([][8]float64, filas*vpr)
-	}
 	// Caja vertical de cada fila de vértices.
 	ymin := make([]float64, filas)
 	ymax := make([]float64, filas)
 	paralelo(0, filas, filas*vpr, func(fa, fb int) {
 		for f := fa; f < fb; f++ {
 			lo, hi := math.Inf(1), math.Inf(-1)
-			if rapido {
-				o := f * vpr * bytesV
-				for k := 0; k < vpr; k++ {
-					xr := int(datos[o])<<8 | int(datos[o+1])
-					yr := int(datos[o+2])<<8 | int(datos[o+3])
-					o += bytesV
-					x, y := ctm.Aplicar(dec[0]+float64(xr)*ex, dec[2]+float64(yr)*ey)
-					xy[2*(f*vpr+k)], xy[2*(f*vpr+k)+1] = x, y
-					lo, hi = min(lo, y), max(hi, y)
+			fila := xy[2*f*vpr : 2*(f+1)*vpr]
+			pos := f * vpr * bits
+			for k := 0; k < len(fila); k += 2 {
+				var xr, yr int
+				if rapido {
+					d := datos[pos>>3:][:4]
+					xr, yr = int(d[0])<<8|int(d[1]), int(d[2])<<8|int(d[3])
+				} else {
+					xr, yr = int(lec.en(pos, lec.bpc)), int(lec.en(pos+lec.bpc, lec.bpc))
 				}
-			} else {
-				lb := &lectorBits{b: datos, pos: f * bitsFila}
-				for k := 0; k < vpr; k++ {
-					xr, _ := lb.leer(bpc)
-					yr, _ := lb.leer(bpc)
-					x, y := ctm.Aplicar(dec[0]+float64(xr)*ex, dec[2]+float64(yr)*ey)
-					xy[2*(f*vpr+k)], xy[2*(f*vpr+k)+1] = x, y
-					for c := 0; c < ncomp; c++ {
-						cr, _ := lb.leer(bpcomp)
-						cols[f*vpr+k][c] = dec[4+2*c] + float64(cr)*ek[c]
-					}
-					lo, hi = min(lo, y), max(hi, y)
-				}
+				pos += bits
+				x, y := ctm.Aplicar(dec[0]+float64(xr)*ex, dec[2]+float64(yr)*ey)
+				fila[k], fila[k+1] = x, y
+				lo, hi = min(lo, y), max(hi, y)
 			}
 			ymin[f], ymax[f] = lo, hi
 		}
@@ -1226,6 +1392,7 @@ func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpc
 		fmt.Fprintln(os.Stderr, "malla: vértices", time.Since(t0))
 		defer func() { fmt.Fprintln(os.Stderr, "malla: pintar", time.Since(t0)) }()
 	}
+	l := ras.l
 	R := l.R
 	W, H := R.W(), R.H()
 	// Paso 1: para cada centro de píxel, el último triángulo que lo cubre (índice + 1; 0 es ninguno). Los
@@ -1249,20 +1416,13 @@ func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpc
 	})
 	// Paso 2: el color de cada píxel sale de su triángulo ganador, con las mismas cuentas que rasTri.
 	paralelo(0, H, W*H, func(ya, yb int) {
-		ras := &rasTri{l: l, sh: sh, ncomp: ncomp}
-		var cv [3][8]float64
-		color := func(v, slot int) *[8]float64 {
-			if !rapido {
-				return &cols[v]
-			}
-			o := v*bytesV + 4
-			for c := 0; c < ncomp; c++ {
-				cv[slot][c] = dec[4+2*c] + float64(datos[o+c])*ek[c]
-			}
-			return &cv[slot]
-		}
+		ras := ras.otro(0, 0)
+		n := len(ras.col)
+		mem := make([]float64, 3*n)
+		ca, cb, cc := mem[:n], mem[n:2*n], mem[2*n:]
 		for y := ya; y < yb; y++ {
 			py := float64(y+R.Y0) + 0.5
+			antes := uint32(0)
 			for x := 0; x < W; x++ {
 				g := gan[y*W+x]
 				if g == 0 {
@@ -1276,20 +1436,25 @@ func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpc
 				} else {
 					va, vb, vc = f*vpr+k+1, (f+1)*vpr+k+1, (f+1)*vpr+k
 				}
+				if g != antes {
+					antes = g
+					lec.color(va*bits+lec.bitsPunto(), ca)
+					lec.color(vb*bits+lec.bitsPunto(), cb)
+					lec.color(vc*bits+lec.bitsPunto(), cc)
+				}
 				ax, ay := xy[2*va], xy[2*va+1]
 				bx, by := xy[2*vb], xy[2*vb+1]
 				cx, cy := xy[2*vc], xy[2*vc+1]
-				ca, cb, cc := color(va, 0), color(vb, 1), color(vc, 2)
 				den := (by-cy)*(ax-cx) + (cx-bx)*(ay-cy)
 				inv := 1 / den
 				px := float64(x+R.X0) + 0.5
 				w0 := ((by-cy)*(px-cx) + (cx-bx)*(py-cy)) * inv
 				w1 := ((cy-ay)*(px-cx) + (ax-cx)*(py-cy)) * inv
 				w2 := 1 - w0 - w1
-				for q := 0; q < ncomp; q++ {
+				for q := range ras.col {
 					ras.col[q] = w0*ca[q] + w1*cb[q] + w2*cc[q]
 				}
-				rr, gg, bb := ras.color(ras.col[:])
+				rr, gg, bb := ras.color()
 				p := l.P[4*(y*W+x):]
 				p[0], p[1], p[2], p[3] = rr, gg, bb, 1
 			}

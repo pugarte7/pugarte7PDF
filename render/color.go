@@ -221,22 +221,31 @@ type esIndexado struct {
 
 func (esIndexado) N() int { return 1 }
 func (e *esIndexado) RGB(c []float64) (float32, float32, float32) {
-	i := int(c[0])
-	if i < 0 {
-		i = 0
+	var mem [maxTintas]float64
+	comp := mem[:]
+	if n := e.base.N(); n > len(comp) {
+		comp = make([]float64, n)
 	}
-	if i > e.hival {
-		i = e.hival
+	comp = comp[:e.base.N()]
+	e.enBase(c[0], comp)
+	return e.base.RGB(comp)
+}
+
+// maxTintas: las componentes de un color, como mucho (anexo C). Con más se reserva aparte.
+const maxTintas = 32
+
+// enBase deja en comp el color que dice ese índice, en el espacio de base.
+func (e *esIndexado) enBase(indice float64, comp []float64) {
+	// Con decimales se redondea; fuera de la tabla, el más cercano (8.6.6.3).
+	i := 0
+	if indice > 0 {
+		i = int(min(math.Floor(indice+0.5), float64(max(e.hival, 0))))
 	}
-	n := e.base.N()
-	var comp [8]float64
-	for k := 0; k < n && k < 8; k++ {
-		p := i*n + k
-		v := 0.0
-		if p < len(e.tabla) {
-			v = float64(e.tabla[p]) / 255
+	for k := range comp {
+		comp[k] = 0
+		if p := i*len(comp) + k; p < len(e.tabla) {
+			comp[k] = float64(e.tabla[p]) / 255
 		}
-		comp[k] = v
 	}
 	if l, ok := e.base.(esLab); ok {
 		// Lab indexado: los bytes se escalan al rango.
@@ -245,7 +254,6 @@ func (e *esIndexado) RGB(c []float64) (float32, float32, float32) {
 		comp[1] = r[0] + comp[1]*(r[1]-r[0])
 		comp[2] = r[2] + comp[2]*(r[3]-r[2])
 	}
-	return e.base.RGB(comp[:n])
 }
 func (esIndexado) Inicial() []float64 { return []float64{0} }
 

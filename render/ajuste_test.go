@@ -70,9 +70,10 @@ func TestInterioresParche(t *testing.T) {
 			t.Errorf("punto %d: sale (%v, %v) y debe ser (%v, %v)", k, q[k].x, q[k].y, p[k].x, p[k].y)
 		}
 	}
-	g := (&parche{p: p, n: 8}).triangulos(&rasTri{l: NuevoLienzo(IRect{0, 0, 1, 1}), sh: &Sombreado{Esp: esGray{}}, ncomp: 1}, nil)
-	if v := g[4*9+2]; math.Abs(v.x-1.5) > 1e-9 || math.Abs(v.y-0.75) > 1e-9 {
-		t.Errorf("sale (%v, %v)", v.x, v.y)
+	var g rejillaParche
+	(&parche{p: p, n: 8, col: make([]float64, 4)}).triangulos(nuevoRasTri(NuevoLienzo(IRect{0, 0, 1, 1}), nil, esGray{}, 1), &g)
+	if x, y := g.x[4*9+2], g.y[4*9+2]; math.Abs(x-1.5) > 1e-9 || math.Abs(y-0.75) > 1e-9 {
+		t.Errorf("sale (%v, %v)", x, y)
 	}
 	if n := trozosParche(&p); n != 8 {
 		t.Errorf("un parche recto va en 8 trozos, no en %d", n)
