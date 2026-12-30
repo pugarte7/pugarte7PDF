@@ -21,6 +21,8 @@ type Caches struct {
 	salida     []byte // la devuelta, si no se está usando
 	partida    bool   // las salidas son de memoriaPartida
 
+	inherited inheritedResources
+
 	fuentes    map[any]*Tipo
 	imagenes   map[imgClave]*imagenDec
 	teselas    map[teselaClave]*tesela

@@ -30,6 +30,7 @@ type EstadoTexto struct {
 	Tr                 int
 	Fuente             *Tipo
 	Tam                float64
+	SinTK              bool // /TK false: sus glifos se transparentan unos a otros (ver textknockout.go)
 }
 
 type textoActivo struct {
@@ -38,7 +39,7 @@ type textoActivo struct {
 	dentro  bool
 }
 
-// glifo es el contorno de un glifo en unidades de texto (1 = tamaño de la fuente) y su tinta media.
+// glifo es el contorno de un glifo en unidades de texto (1 = tamaño de la fuente), el área que cubre y su caja.
 type glifo struct {
 	tr    *Trazado
 	tinta float64
@@ -73,7 +74,6 @@ type Tipo struct {
 	de14      bool                       // es una de las 14 estándar: se dibuja con su forma aunque /Widths diga otra cosa
 	susti     bool                       // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
 	aUnic     map[int]rune               // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
-	simbolica bool                       // TrueType simbólica: los códigos van directos a la cmap
 	porNombre map[string]sfnt.GlyphIndex // ver glifoPorNombre
 	post      []byte                     // la tabla post, si se tiene
 	mismoGid  bool                       // sustituida por la del mismo nombre: sin /ToUnicode, los CID son sus glifos
@@ -83,13 +83,13 @@ type Tipo struct {
 	propia    bool                       // sustituta con su propia codificación (Symbol, ZapfDingbats)
 	falta     float64                    // ancho de los códigos que no están en /Widths (/MissingWidth)
 	// Type3
-	procs      map[int]*pdf.Stream
-	matriz     Matriz
-	recT3      pdf.Dict
-	mu         sync.Mutex
-	glifos     map[int]*glifo
-	tintaMedia float64
-	tabla      atomic.Pointer[[256][2]float64] // ver tablaSimple
+	procs  map[int]*pdf.Stream
+	matriz Matriz
+	recT3  pdf.Dict
+	cajaT3 Rect // su /FontBBox
+	mu     sync.Mutex
+	glifos map[int]*glifo
+	tabla  atomic.Pointer[[256]letraDiminuta] // ver tablaSimple
 }
 
 var (
@@ -257,6 +257,9 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			f.matriz = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 		}
 		f.recT3 = d.Dic(fd["Resources"])
+		if v := d.Nums(fd["FontBBox"]); len(v) == 4 {
+			f.cajaT3 = Rect{min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])}
+		}
 		f.procs = map[int]*pdf.Stream{}
 		procs := d.Dic(fd["CharProcs"])
 		nombres := codificacion(d, fd)
@@ -480,56 +483,52 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		leerAnchosSimples(d, fd, f.anchos)
 	}
 	nombres, dichos := codificacionDe(d, fd)
-	simbolica, marcada := false, false // marcada: lo dice /Flags, aunque haya /Encoding
+	simbolica := false
 	if fd != nil {
 		if desc := d.Dic(fd["FontDescriptor"]); desc != nil {
 			fl, _ := pdf.Int(d.Resolver(desc["Flags"]))
 			simbolica = fl&4 != 0
-			marcada = simbolica
 			f.falta, _ = d.Num(desc["MissingWidth"])
-		}
-		switch e := d.Resolver(fd["Encoding"]).(type) {
-		case pdf.Dict:
-			simbolica = false
-		case pdf.Name:
-			simbolica = simbolica && !codificacionConocida(string(e))
 		}
 	}
 	// Una TrueType con contornos CFF, o un CFF sin nombres (con CID), va por la cmap de su OpenType.
 	porCmap := f.prog != nil && f.cmaps != nil && (f.prog.esCID || d.Nombre(fd["Subtype"]) == "TrueType")
 	if f.prog != nil && !porCmap {
-		// Manda lo que diga /Encoding; lo que no diga, o no se encuentre, la codificación de la fuente.
+		// Manda lo que diga /Encoding, aunque la fuente no tenga ese nombre (9.6.6.2); lo que no diga, la codificación de la fuente.
 		hay := false
 		for _, g := range f.prog.codif {
 			hay = hay || g != 0
 		}
 		for code := 0; code < 256; code++ {
-			var g int
-			if dichos[code] {
-				g = f.prog.glifoNombre(nombres[code])
-				if g == 0 {
-					g = f.prog.glifoRuna(runaDeNombre(nombres[code]))
-				}
+			if hay && !dichos[code] {
+				f.gidProg[code] = f.prog.codif[code]
+				continue
+			}
+			g := f.prog.glifoNombre(nombres[code])
+			r := runaDeNombre(nombres[code])
+			if g == 0 {
+				g = f.prog.glifoRuna(r)
 			}
 			if g == 0 {
-				g = f.prog.codif[code]
-			}
-			if g == 0 && !hay {
-				g = f.prog.glifoNombre(nombres[code])
+				g = f.prog.glifoRuna(gemela(r))
 			}
 			f.gidProg[code] = g
 		}
 	}
-	f.simbolica = simbolica
 	var buf sfnt.Buffer
 	for code := 0; code < 256; code++ {
 		r := runaDeNombre(nombres[code])
-		if r == 0 && nombres[code] == "" {
-			r = rune(winAnsi[code])
+		if nombres[code] == "" {
+			switch {
+			case f.susti || f.cmaps == nil:
+				r = rune(winAnsi[code])
+			case !simbolica && f.cmaps.unicode != nil && code >= ' ':
+				r = rune(code) // va tal cual a la cmap, también a la Unicode
+			}
 		}
 		f.runas[code] = r
 		if porCmap {
-			f.gidProg[code] = f.gidPorCmap(code, nombres[code], r, dichos[code], simbolica, marcada)
+			f.gidProg[code] = f.gidPorCmap(code, nombres[code], r, dichos[code], simbolica)
 		}
 		if f.sf == nil {
 			continue
@@ -538,8 +537,8 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		if f.propia {
 			// Symbol y ZapfDingbats: por nombre si /Differences lo dice; si no, por el código.
 			if dichos[code] && nombres[code] != "" {
-				if g = f.glifoPorNombre(&buf, nombres[code]); g == 0 && r != 0 {
-					g, _ = f.sf.GlyphIndex(&buf, r)
+				if g = f.glifoPorNombre(&buf, nombres[code]); g == 0 {
+					g = f.glifoDeRuna(&buf, r)
 				}
 			}
 			if g == 0 {
@@ -548,22 +547,23 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			f.gid[code] = g
 			continue
 		}
-		if simbolica && f.cmaps != nil {
+		directo := simbolica && !dichos[code] // de lo que no hable /Encoding
+		if directo && f.cmaps != nil {
 			g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
 		}
-		if simbolica && g == 0 {
+		if directo && g == 0 {
 			g, _ = f.sf.GlyphIndex(&buf, rune(0xF000+code))
 			if g == 0 {
 				g, _ = f.sf.GlyphIndex(&buf, rune(code))
 			}
 		}
-		if g == 0 && r != 0 {
-			g, _ = f.sf.GlyphIndex(&buf, r)
+		if g == 0 {
+			g = f.glifoDeRuna(&buf, r)
 		}
 		if g == 0 && nombres[code] != "" {
 			// Nombre de glifo en la tabla post de la fuente.
 			g = f.glifoPorNombre(&buf, nombres[code])
-			if g == 0 && marcada && f.cmaps != nil {
+			if g == 0 && simbolica && f.cmaps != nil {
 				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
 			}
 			if g == 0 && !f.susti && dichos[code] {
@@ -571,8 +571,12 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			}
 		}
 		if g == 0 && f.cmaps != nil {
-			g = sfnt.GlyphIndex(f.cmaps.runa(r))
-			if g == 0 && (marcada || r == 0 || f.cmaps.unicode == nil) {
+			for _, x := range [...]rune{r, gemela(r)} {
+				if g == 0 && x != 0 {
+					g = sfnt.GlyphIndex(f.cmaps.runa(x))
+				}
+			}
+			if g == 0 && (simbolica || r == 0 || f.cmaps.unicode == nil) {
 				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
 			}
 			if g == 0 && f.cmaps.vacia() && code < f.sf.NumGlyphs() {
@@ -581,12 +585,13 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		}
 		f.gid[code] = g
 	}
-	// Anchos que no vienen: los del programa incrustado.
+	// Anchos que no vienen: los del programa incrustado, con el de .notdef donde no hay glifo.
 	if len(f.anchos) == 0 && f.prog != nil {
+		_, notdef := f.prog.contorno(0)
 		for code := 0; code < 256; code++ {
+			f.anchos[code] = notdef
 			if g := f.gidProg[code]; g != 0 {
-				_, w := f.prog.contorno(g)
-				f.anchos[code] = w
+				_, f.anchos[code] = f.prog.contorno(g)
 			}
 		}
 	}
@@ -610,7 +615,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		}
 		upem := float64(f.sf.UnitsPerEm())
 		for code := 0; code < 256; code++ {
-			if _, ok := f.anchos[code]; ok || f.gid[code] == 0 {
+			if _, ok := f.anchos[code]; ok || f.gid[code] == 0 && f.susti {
 				continue
 			}
 			adv, err := f.sf.GlyphAdvance(&buf, f.gid[code], fixed.Int26_6(f.sf.UnitsPerEm())<<6, font.HintingNone)
@@ -641,6 +646,17 @@ func nombresPost(post []byte, glifos int) []string {
 		r = append(r, string(b[1:1+int(b[0])]))
 	}
 	return r
+}
+
+// glifoDeRuna busca un carácter en la fuente, por cualquiera de sus códigos.
+func (f *Tipo) glifoDeRuna(buf *sfnt.Buffer, r rune) (g sfnt.GlyphIndex) {
+	if r != 0 {
+		g, _ = f.sf.GlyphIndex(buf, r)
+	}
+	if x := gemela(r); g == 0 && x != 0 {
+		g, _ = f.sf.GlyphIndex(buf, x)
+	}
+	return g
 }
 
 // glifoPorNombre busca un nombre de glifo en la tabla post de la fuente.
@@ -687,14 +703,13 @@ func codificacion(d *pdf.Doc, fd pdf.Dict) [256]string {
 	return n
 }
 
-// codificacionDe devuelve también qué códigos nombra el PDF (los demás los pone la fuente).
+// codificacionDe devuelve también de qué códigos habla el PDF, aunque sea para dejarlos sin nombre (los demás los pone la fuente).
 func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 	var n [256]string
 	var dichos [256]bool
-	base := "WinAnsiEncoding"
-	dicha := false
-	if fd != nil && (d.Nombre(fd["Subtype"]) != "TrueType" || d.Resolver(fd["Encoding"]) == nil) {
-		base = "StandardEncoding"
+	base, dicha := "StandardEncoding", false
+	if _, nombrada := d.Resolver(fd["Encoding"]).(pdf.Name); fd == nil || nombrada && d.Nombre(fd["Subtype"]) == "TrueType" {
+		base = "WinAnsiEncoding" // para un nombre desconocido
 	}
 	var dif pdf.Array
 	if fd != nil {
@@ -713,27 +728,21 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 		}
 	}
 	for c := 0; c < 256; c++ {
-		if base == "StandardEncoding" {
-			if s := nombreEstandar(c); s != "" && s != ".notdef" {
-				n[c], dichos[c] = s, dicha
-			}
-			continue
-		}
-		var r rune
 		switch base {
+		case "StandardEncoding":
+			n[c] = nombreEstandar(c)
+		case "MacExpertEncoding":
+			n[c] = nombresExpertos()[c]
 		case "MacRomanEncoding":
-			if r = rune(macRoman[c]); c == 0xDB {
-				r = '¤' // en la norma (anexo D) sigue siendo la moneda genérica; Apple puso después el euro
+			if n[c] = nombreDeRuna(rune(macRoman[c])); c == 0xDB {
+				n[c] = "currency" // Apple puso ahí el euro; en la norma (anexo D.2, nota 1) sigue la moneda genérica
 			}
-		case "":
-		default:
-			if r = rune(winAnsi[c]); r == 0 && c > 0o40 && dicha {
-				r = '•' // los códigos sin usar son viñetas (anexo D.2, nota 3)
+		case "WinAnsiEncoding":
+			if n[c] = nombreDeRuna(rune(winAnsi[c])); n[c] == "" && c > 0o40 && dicha {
+				n[c] = "bullet" // los códigos sin usar son viñetas (anexo D.2, nota 3)
 			}
 		}
-		if r != 0 {
-			n[c], dichos[c] = nombreDeRuna(r), dicha
-		}
+		dichos[c] = dicha
 	}
 	code := 0
 	for _, x := range dif {
@@ -806,7 +815,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 		case code >= 0 && code < 256:
 			gid = f.gidProg[code]
 		}
-		if gid != 0 || f.tipo == 1 && !f.deAsia { // en una Type0 incrustada, .notdef también se dibuja
+		if gid != 0 || !f.deAsia { // lo que no está en la fuente incrustada se dibuja con su .notdef (9.6.6.2)
 			var w float64
 			g.tr, w = f.prog.contorno(gid)
 			if f.deAsia && f.cm.vertical {
@@ -851,7 +860,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			}
 		}
 		propia := !f.susti && f.cmaps != nil && sf == f.sf
-		if (gid != 0 || !f.susti && f.gidCeroVale(code)) && !(propia && f.cmaps.tt.desmedido(int(gid))) {
+		if (gid != 0 || !f.susti) && !(propia && f.cmaps.tt.desmedido(int(gid))) {
 			var buf sfnt.Buffer
 			ppem := fixed.Int26_6(sf.UnitsPerEm()) << 6
 			segs, err := sf.LoadGlyph(&buf, gid, ppem, nil)
@@ -904,7 +913,6 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			}
 		}
 	}
-	// Tinta: área del contorno respecto a la caja ancho x 0,7 em.
 	area := 0.0
 	for _, p := range g.tr.Aplanar(Identidad, 0.01) {
 		n := len(p.P) / 2
@@ -913,27 +921,14 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			area += p.P[2*k]*p.P[2*j+1] - p.P[2*j]*p.P[2*k+1]
 		}
 	}
-	w := f.ancho(code) / 1000
-	if w <= 0 {
-		w = 0.5
-	}
-	g.tinta = min(1, math.Abs(area/2)/(w*0.7))
 	g.caja = g.tr.Caja(Identidad)
+	if math.Abs(area) > 0 {
+		g.tinta = min(math.Abs(area/2), (g.caja.X1-g.caja.X0)*(g.caja.Y1-g.caja.Y0))
+	}
 	f.mu.Lock()
 	f.glifos[code] = g
 	f.mu.Unlock()
 	return g
-}
-
-// gidCeroVale: si el código, que da el glifo 0 de una fuente incrustada, se dibuja con él (.notdef). En una fuente
-// simple, solo si el PDF cuenta con ese código (le da ancho) y es simbólica o su codificación no dice qué carácter es;
-// los blancos no.
-func (f *Tipo) gidCeroVale(code int) bool {
-	if f.tipo == 1 {
-		return true
-	}
-	blanco := code == '\t' || code == '\n' || code == '\r'
-	return f.anchos[code] > 0 && (f.simbolica || f.runas[code] == 0 && !blanco)
 }
 
 // ---------------------------------------------------------------- operadores
@@ -1102,16 +1097,8 @@ func (it *Interprete) mostrar(s []byte) {
 		ts.Fuente = f
 	}
 	tam := ts.Tam
-	if f.cm == nil && f.tipo != 3 && ts.Tr < 4 {
-		// Cadena diminuta de una fuente simple: solo hace falta el avance y la tinta media, sin glifos.
-		trm := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
-		if math.Sqrt(math.Abs(trm.Det())) < 1.5 {
-			if it.apunte != nil {
-				it.apunte.todo()
-			}
-			it.mostrarDiminuto(f, s)
-			return
-		}
+	if f.tipo != 3 && (ts.Tr == 0 || ts.Tr == 3) && it.mostrarDiminuto(f, s) {
+		return
 	}
 	// Códigos.
 	var codes []int
@@ -1131,20 +1118,8 @@ func (it *Interprete) mostrar(s []byte) {
 		}
 	}
 	modo := ts.Tr
+	it.heldState = nil
 	invisible := modo == 3
-	// Matriz de texto -> dispositivo para medir el tamaño.
-	trm := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
-	tamDisp := math.Sqrt(math.Abs(trm.Det()))
-	diminuto := tamDisp < 1.5 && f.tipo != 3 && modo < 4 && !vertical
-	var cajaIni Matriz
-	var avanceTotal float64
-	var tinta float64
-	if diminuto {
-		cajaIni = ta.tm
-		if it.apunte != nil {
-			it.apunte.todo()
-		}
-	}
 	for k, code := range codes {
 		w0 := f.ancho(code) / 1000
 		if f.tipo == 3 {
@@ -1155,10 +1130,7 @@ func (it *Interprete) mostrar(s []byte) {
 			w1, vx, vy = f.vertical(code)
 		}
 		if !invisible && (!it.soloEstado || (modo >= 4 && f.tipo != 3)) {
-			if diminuto {
-				g := f.glifoDe(code)
-				tinta += g.tinta * w0
-			} else if f.tipo == 3 {
+			if f.tipo == 3 {
 				it.glifoT3(f, code, tam)
 			} else {
 				g := f.glifoDe(code)
@@ -1182,95 +1154,135 @@ func (it *Interprete) mostrar(s []byte) {
 			ta.tm = Matriz{1, 0, 0, 1, 0, w1/1000*tam + esp}.Mul(ta.tm)
 			continue
 		}
-		tx := (w0*tam + esp) * ts.Tz
-		avanceTotal += tx
-		ta.tm = Matriz{1, 0, 0, 1, tx, 0}.Mul(ta.tm)
-	}
-	if diminuto && !invisible && avanceTotal != 0 && !it.soloEstado {
-		// Caja de la cadena con la tinta media de sus glifos.
-		alfa := tinta / max(1e-9, avanceTotal/(tam*ts.Tz))
-		if alfa > 1 {
-			alfa = 1
-		}
-		m := cajaIni.Mul(it.gs.CTM)
-		if it.diminutoPintable(&it.gs.Relleno) {
-			var q [8]float64
-			q[0], q[1] = m.Aplicar(0, ts.Ts)
-			q[2], q[3] = m.Aplicar(avanceTotal, ts.Ts)
-			q[4], q[5] = m.Aplicar(avanceTotal, ts.Ts+tam*0.7)
-			q[6], q[7] = m.Aplicar(0, ts.Ts+tam*0.7)
-			if it.pintarDiminuto(q[:], &it.gs.Relleno, it.gs.AlfaR*float32(alfa)) {
-				return
-			}
-		}
-		tr := &Trazado{}
-		tr.Rect(0, ts.Ts, avanceTotal, tam*0.7)
-		l := NuevasLineas()
-		LineasRelleno(tr.Aplanar(m, tolAplanado), l)
-		lim := it.limite()
-		cov := Rasterizar(l, lim, false)
-		if cov != nil {
-			cov = it.conRecorte(cov)
-			it.pintar(cov, &it.gs.Relleno, it.gs.AlfaR*float32(alfa))
-		}
+		ta.tm = Matriz{1, 0, 0, 1, (w0*tam + esp) * ts.Tz, 0}.Mul(ta.tm)
 	}
 }
 
-// mostrarDiminuto: mostrar para una cadena de una fuente simple cuyo tamaño en el dispositivo no llega a
-// 1,5 píxeles. Pinta una caja con la tinta media de sus glifos y avanza la matriz de texto.
-func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte) {
-	ts := &it.gs.Texto
-	ta := &it.txt
+// letraDiminuta: lo que hace falta de una letra para pintarla de una vez con sus vecinas, en ems.
+type letraDiminuta struct {
+	ancho, tinta float64
+	caja         Rect
+}
+
+// hileraDiminuta: letras seguidas, en ems desde el principio de la cadena. y0 e y1 son sumas: cada letra cuenta según su tinta.
+type hileraDiminuta struct {
+	tinta, x0, x1, y0, y1 float64
+}
+
+// mostrarDiminuto es mostrar para letra tan pequeña que no se le ven las formas: las que van seguidas se pintan como una sola caja
+// con su tinta media. Falso si no lo es (y entonces no ha hecho nada).
+func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte) bool {
+	ts, ta := &it.gs.Texto, &it.txt
 	tam := ts.Tam
-	tab := f.tablaSimple()
-	invisible := ts.Tr == 3
-	cajaIni := ta.tm
-	var avanceTotal, tinta float64
-	for _, c := range s {
-		e := &tab[c]
-		tinta += e[1] * e[0]
-		esp := ts.Tc
-		if c == 32 {
-			esp += ts.Tw
-		}
-		avanceTotal += (e[0]*tam + esp) * ts.Tz
+	m := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
+	esc := m.EscalaMax()
+	if !(esc < 1.5) || f.cm != nil && f.cm.vertical {
+		return false
 	}
-	ta.tm = Matriz{1, 0, 0, 1, avanceTotal, 0}.Mul(ta.tm)
-	if invisible || avanceTotal == 0 || it.soloEstado {
+	visible := ts.Tr != 3 && esc > 0
+	var tabla *[256]letraDiminuta
+	if f.cm == nil {
+		tabla = f.tablaSimple()
+	}
+	pixel := 1 / math.Hypot(m[0], m[1]) // en ems: un hueco menor no se ve
+	var memoria [4]hileraDiminuta
+	hs := memoria[:0]
+	x, avance := 0.0, 0.0
+	for i := 0; i < len(s); {
+		var l *letraDiminuta
+		esp := ts.Tc
+		if tabla != nil {
+			l = &tabla[s[i]]
+			if s[i] == 32 {
+				esp += ts.Tw
+			}
+			i++
+		} else {
+			cid, n := f.cm.siguiente(s[i:])
+			v := f.letraDiminuta(cid)
+			l = &v
+			if n == 1 && s[i] == 32 {
+				esp += ts.Tw
+			}
+			i += max(n, 1)
+		}
+		if visible && l.tinta > 0 {
+			if max(l.caja.X1-l.caja.X0, l.caja.Y1-l.caja.Y0)*esc > 2 {
+				return false // de cuerpo pequeño y dibujo grande
+			}
+			a, b := x+l.caja.X0, x+l.caja.X1
+			if k := len(hs) - 1; k < 0 || a > hs[k].x1+pixel || b < hs[k].x0-pixel {
+				hs = append(hs, hileraDiminuta{x0: a, x1: b})
+			}
+			h := &hs[len(hs)-1]
+			h.x0, h.x1 = min(h.x0, a), max(h.x1, b)
+			h.tinta += l.tinta
+			h.y0 += l.tinta * l.caja.Y0
+			h.y1 += l.tinta * l.caja.Y1
+		}
+		x += l.ancho + esp/tam
+		avance += (l.ancho*tam + esp) * ts.Tz
+	}
+	ta.tm = Matriz{1, 0, 0, 1, avance, 0}.Mul(ta.tm)
+	if !it.soloEstado {
+		it.heldState = nil
+		for i := range hs {
+			it.pintarHilera(&hs[i], &m)
+		}
+	}
+	return true
+}
+
+// pintarHilera pinta la caja de unas letras diminutas, que m lleva a píxeles.
+func (it *Interprete) pintarHilera(h *hileraDiminuta, m *Matriz) {
+	y0, y1 := h.y0/h.tinta, h.y1/h.tinta
+	q := quadOf(Rect{h.x0, y0, h.x1, y1}, m)
+	caja := quadBox(&q)
+	if it.apunte != nil {
+		it.apunte.nota(caja)
+	}
+	lim := it.limite()
+	if caja.Pixeles().Interseca(lim).Vacio() {
 		return
 	}
-	alfa := min(tinta/max(1e-9, avanceTotal/(tam*ts.Tz)), 1)
-	m := cajaIni.Mul(it.gs.CTM)
-	if it.diminutoPintable(&it.gs.Relleno) {
-		var q [8]float64
-		q[0], q[1] = m.Aplicar(0, ts.Ts)
-		q[2], q[3] = m.Aplicar(avanceTotal, ts.Ts)
-		q[4], q[5] = m.Aplicar(avanceTotal, ts.Ts+tam*0.7)
-		q[6], q[7] = m.Aplicar(0, ts.Ts+tam*0.7)
-		if it.pintarDiminuto(q[:], &it.gs.Relleno, it.gs.AlfaR*float32(alfa)) {
-			return
-		}
+	if it.holds(it.gs.AlfaR) {
+		h, m := *h, *m
+		it.hold(heldGlyph{quad: q, draw: func(p *Interprete) { p.pintarHilera(&h, &m) }})
+		return
 	}
-	tr := &Trazado{}
-	tr.Rect(0, ts.Ts, avanceTotal, tam*0.7)
-	l := NuevasLineas()
-	LineasRelleno(tr.Aplanar(m, tolAplanado), l)
-	if cov := Rasterizar(l, it.limite(), false); cov != nil {
-		cov = it.conRecorte(cov)
-		it.pintar(cov, &it.gs.Relleno, it.gs.AlfaR*float32(alfa))
+	alfa := it.gs.AlfaR * float32(min(h.tinta/((h.x1-h.x0)*(y1-y0)), 1))
+	if it.diminutoPintable(&it.gs.Relleno) && it.pintarDiminuto(q[:], &it.gs.Relleno, alfa) {
+		return
+	}
+	l := it.lineas.Reiniciar()
+	LineasRelleno([]Polilinea{{P: q[:]}}, l)
+	it.rellenarLineas(l, lim, alfa)
+}
+
+// rellenarLineas pinta con el color de relleno lo que encierran unas líneas. Como los rellenos: con pintura lisa van a la cola y no
+// obligan a pintar lo encolado.
+func (it *Interprete) rellenarLineas(l *Lineas, lim IRect, alfa float32) {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, alfa, rec) {
+		return
+	}
+	if cov := Rasterizar(l, lim, false); cov != nil {
+		it.pintar(it.conRecorte(cov), &it.gs.Relleno, alfa)
 	}
 }
 
-// tablaSimple: avance (en unidades de texto) y tinta de los 256 códigos de una fuente de un byte. Se
-// calcula una vez por fuente.
-func (f *Tipo) tablaSimple() *[256][2]float64 {
+func (f *Tipo) letraDiminuta(code int) letraDiminuta {
+	g := f.glifoDe(code)
+	return letraDiminuta{f.ancho(code) / 1000, g.tinta, g.caja}
+}
+
+// tablaSimple: las letras de los 256 códigos de una fuente de un byte. Se hace una vez por fuente.
+func (f *Tipo) tablaSimple() *[256]letraDiminuta {
 	if t := f.tabla.Load(); t != nil {
 		return t
 	}
-	t := new([256][2]float64)
-	for c := 0; c < 256; c++ {
-		t[c][0] = f.ancho(c) / 1000
-		t[c][1] = f.glifoDe(c).tinta
+	t := new([256]letraDiminuta)
+	for c := range t {
+		t[c] = f.letraDiminuta(c)
 	}
 	f.tabla.CompareAndSwap(nil, t)
 	return f.tabla.Load()
@@ -1314,17 +1326,19 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	}
 	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && !it.soloEstado
 	trazo := (modo == 1 || modo == 2 || modo == 5 || modo == 6) && !it.soloEstado
-	// El trazo, primero: con transparencia, el relleno no se ve debajo (ver rellenarYTrazar).
-	var covT *Cobertura
-	if trazo {
-		// El ancho de línea está en espacio de usuario: se traza el glifo pasado a usuario.
-		if inv, ok := it.gs.CTM.Inversa(); ok {
-			l := NuevasLineas()
-			Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l, lim)
-			covT = Rasterizar(l, lim, false)
+	if !trazo {
+		if relleno && it.holds(it.gs.AlfaR) {
+			it.hold(heldGlyph{quad: quadOf(tr.Caja(Identidad), &m), tr: tr, m: m})
+			relleno = false
 		}
+	} else if it.holds(it.gs.AlfaT) || relleno && it.holds(it.gs.AlfaR) {
+		it.hold(heldGlyph{quad: quadOf(caja, &Identidad), draw: func(h *Interprete) { h.pintarGlifo(tr, m, modo&3, &h.txt) }})
+		relleno, trazo = false, false
 	}
-	if relleno && covT == nil {
+	if trazo && relleno && it.trazoTransparente() && !it.dest.ko { // ahí ya lo quita el lienzo
+		it.trazandoGlifo(tr, m, func() { it.hueco = it.coberturaTrazo() })
+	}
+	if relleno && it.hueco == nil {
 		// Sin aplanarla aquí: lo hace cada núcleo al pintar.
 		r := caja.Pixeles()
 		r.X1++
@@ -1340,21 +1354,16 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		ps, it.tr.bufP = tr.aplanarOps(tr.Ops, tr.P, m, tolGlifo(m), it.tr.bufOut[:0], it.tr.bufP[:0])
 		it.tr.bufOut = ps
 		LineasRelleno(ps, l)
-		if covT != nil && it.trazoTransparente() {
-			if cov := Rasterizar(l, lim, false); cov != nil {
-				quitar(cov, covT)
-				it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
-			}
-			// Como los rellenos: con pintura lisa el glifo va a la cola y no obliga a pintar lo encolado.
-		} else if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, it.gs.AlfaR, rec) {
-			// encolado
+		if it.hueco == nil {
+			it.rellenarLineas(l, lim, it.gs.AlfaR)
 		} else if cov := Rasterizar(l, lim, false); cov != nil {
-			cov = it.conRecorte(cov)
-			it.pintar(cov, &it.gs.Relleno, it.gs.AlfaR)
+			quitar(cov, it.hueco)
+			it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
 		}
 	}
-	if covT != nil {
-		it.pintar(it.conRecorte(covT), &it.gs.Trazo, it.gs.AlfaT)
+	it.hueco = nil
+	if trazo {
+		it.trazandoGlifo(tr, m, it.trazar)
 	}
 	if modo >= 4 {
 		if ta.recorte == nil {
@@ -1365,6 +1374,18 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		ta.recorte.P = append(ta.recorte.P, t.P...)
 		ta.recorte.hay = true
 	}
+}
+
+// trazandoGlifo hace f con el glifo como trazado actual, en espacio de usuario, que es donde está el ancho de línea.
+func (it *Interprete) trazandoGlifo(tr *Trazado, m Matriz, f func()) {
+	inv, ok := it.gs.CTM.Inversa()
+	if !ok {
+		return
+	}
+	actual, prefijo := it.tr, it.prefijo
+	it.tr, it.prefijo = *transformarTrazado(tr, m.Mul(inv)), nil
+	f()
+	it.tr, it.prefijo = actual, prefijo
 }
 
 func transformarTrazado(t *Trazado, m Matriz) *Trazado {
@@ -1391,13 +1412,27 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 		}
 		return
 	}
+	if it.holds(min(it.gs.AlfaR, it.gs.AlfaT)) {
+		if caja := f.t3Box(b); !caja.Vacio() {
+			tm := it.txt.tm
+			it.hold(heldGlyph{quad: quadOf(caja, &m), objects: true, draw: func(h *Interprete) {
+				h.txt.tm = tm
+				h.glifoT3(f, code, tam)
+			}})
+			if it.apunte != nil {
+				it.apunte.todo()
+			}
+			return
+		}
+		it.releaseGlyphs()
+	}
 	gs := it.gs
 	gs.CTM = m
 	rec := f.recT3
 	if rec == nil {
-		rec = it.recursos
+		rec = it.inheritedResources()
 	}
-	// Sin recursos propios usa los de quien lo muestra, y puede no ser siempre lo mismo.
+	// Sin recursos propios puede usar los de quien lo muestra, y no ser siempre lo mismo.
 	medir := it.enBandas != nil && !sinSaltos && len(b) < umbralLexPar && m.Finita() && f.recT3 != nil
 	if !medir && it.apunte != nil {
 		it.apunte.todo()
@@ -1420,7 +1455,10 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	}
 	h := it.subinterprete(it.dest, gs, rec)
 	h.colorFijo = false // cada glifo dice con d0 o d1 si pone colores
-	h.enGlifo = true
+	h.enGlifo, h.soloForma, h.soloAlfa = true, it.soloForma, it.soloAlfa
+	if f.recT3 != nil {
+		h.baseFija = &m // sus patrones van en el espacio del glifo
+	}
 	if !medir {
 		h.Ejecutar(b)
 		return
@@ -1478,7 +1516,7 @@ var macRoman = func() [256]uint16 {
 	return t
 }()
 
-// Nombres de glifo frecuentes (lista de Adobe, parte latina).
+// Nombres de glifo frecuentes, para no buscarlos en la lista de Adobe, y tres que no están en ella.
 var nombresGlifo = map[string]rune{
 	"space": ' ', "exclam": '!', "quotedbl": '"', "numbersign": '#', "dollar": '$', "percent": '%',
 	"ampersand": '&', "quotesingle": '\'', "parenleft": '(', "parenright": ')', "asterisk": '*', "plus": '+',
@@ -1499,51 +1537,5 @@ var nombresGlifo = map[string]rune{
 	"Odieresis": 0xD6, "acircumflex": 0xE2, "ecircumflex": 0xEA, "ocircumflex": 0xF4, "edieresis": 0xEB,
 	"idieresis": 0xEF, "atilde": 0xE3, "otilde": 0xF5, "aring": 0xE5, "Aring": 0xC5, "ae": 0xE6, "AE": 0xC6,
 	"oslash": 0xF8, "Oslash": 0xD8, "cent": 0xA2, "sterling": 0xA3, "yen": 0xA5, "florin": 0x192,
-}
-
-var runaANombre = func() map[rune]string {
-	m := map[rune]string{}
-	for k, v := range nombresGlifo {
-		m[v] = k
-	}
-	for c := 'A'; c <= 'Z'; c++ {
-		m[c] = string(c)
-	}
-	for c := 'a'; c <= 'z'; c++ {
-		m[c] = string(c)
-	}
-	return m
-}()
-
-func nombreDeRuna(r rune) string {
-	if n, ok := runaANombre[r]; ok {
-		return n
-	}
-	return "uni" + strings.ToUpper(strconv.FormatInt(int64(r)+0x10000, 16)[1:])
-}
-
-func runaDeNombre(n string) rune {
-	if n == "" {
-		return 0
-	}
-	if len(n) == 1 {
-		return rune(n[0])
-	}
-	if r, ok := nombresGlifo[n]; ok {
-		return r
-	}
-	if i := strings.IndexByte(n, '.'); i > 0 { // a.sc, one.alt
-		return runaDeNombre(n[:i])
-	}
-	if strings.HasPrefix(n, "uni") && len(n) >= 7 {
-		if v, err := strconv.ParseUint(n[3:7], 16, 32); err == nil {
-			return rune(v)
-		}
-	}
-	if strings.HasPrefix(n, "u") && len(n) >= 5 && len(n) <= 7 {
-		if v, err := strconv.ParseUint(n[1:], 16, 32); err == nil {
-			return rune(v)
-		}
-	}
-	return 0
+	"allah": 0xFDF2, "riyal": 0xFDFC, "per": 0x214C,
 }

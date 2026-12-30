@@ -430,6 +430,7 @@ func (ip *interPar) repetir(tb *trabajoTrozo) {
 }
 
 func (tb *trabajoTrozo) guardarPend(h *Interprete) {
+	h.releaseGlyphs()
 	tb.pend, h.pend = h.pend, nil
 	tb.pendActual = tb.pend != nil && tb.pend.rc == h.gs.Rec
 	if tb.pend != nil {

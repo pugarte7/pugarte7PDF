@@ -1,0 +1,339 @@
+package render
+
+import (
+	"bytes"
+	"math"
+
+	"gopdf/pdf"
+)
+
+// Text knockout (ISO 32000-1, 9.3.8). Unless /TK is false, the glyphs of a text object are one object, and where two overlap only the
+// later one shows. Opaque ones give that by being painted in turn. Any others wait until the text object ends, and those whose boxes
+// overlap are then painted together.
+
+// heldGlyph is a glyph, or a run of tiny ones, waiting for the end of its text object.
+type heldGlyph struct {
+	gs   *Estado
+	quad [8]float64 // its box, in pixels
+	tr   *Trazado   // of a glyph that is only filled: its outline, which m takes to pixels
+	m    Matriz
+	draw func(h *Interprete) // of any other
+
+	objects bool // a Type 3 glyph made of objects of its own
+}
+
+// maxHeld bounds the memory: a longer text object is painted in parts, which do not knock each other out.
+const maxHeld = 1 << 16
+
+// knocksOut says whether glyphs of the current text object would show through each other, painted with opacity alfa.
+func (it *Interprete) knocksOut(alfa float32) bool {
+	gs := &it.gs
+	return it.txt.dentro && !gs.Texto.SinTK && !it.dest.ko && (alfa < 1 || gs.Modo != FNormal || gs.Mascara != nil)
+}
+
+// holds says whether something the current text object paints with opacity alfa has to wait. Once one does, so do the ones after it.
+func (it *Interprete) holds(alfa float32) bool {
+	if len(it.held) > 0 && it.gs.Texto.SinTK {
+		it.releaseGlyphs()
+	}
+	return len(it.held) > 0 || it.knocksOut(alfa)
+}
+
+func (it *Interprete) hold(g heldGlyph) {
+	if len(it.held) >= maxHeld {
+		it.releaseGlyphs()
+	}
+	if it.heldState == nil {
+		gs := it.gs
+		it.heldState = &gs
+	}
+	g.gs = it.heldState
+	it.held = append(it.held, g)
+}
+
+// quadOf gives the corners of r taken to pixels by m, in order.
+func quadOf(r Rect, m *Matriz) (q [8]float64) {
+	q[0], q[1] = m.Aplicar(r.X0, r.Y0)
+	q[2], q[3] = m.Aplicar(r.X1, r.Y0)
+	q[4], q[5] = m.Aplicar(r.X1, r.Y1)
+	q[6], q[7] = m.Aplicar(r.X0, r.Y1)
+	return q
+}
+
+func quadBox(q *[8]float64) Rect {
+	return Rect{min(q[0], q[2], q[4], q[6]), min(q[1], q[3], q[5], q[7]), max(q[0], q[2], q[4], q[6]), max(q[1], q[3], q[5], q[7])}
+}
+
+// t3Box is the box a Type 3 glyph of contents b says it has, the one of its d1 or else that of the font, in glyph space.
+func (f *Tipo) t3Box(b []byte) Rect {
+	var v [6]float64
+	for i, n := pdf.SaltarBlancos(b, 0), 0; i < len(b); i = pdf.SaltarBlancos(b, i) {
+		if c := b[i]; n < len(v) && (c == '-' || c == '+' || c == '.' || c >= '0' && c <= '9') {
+			v[n], i = leerNumeroRapido(b, i)
+			n++
+			continue
+		}
+		if r := (Rect{min(v[2], v[4]), min(v[3], v[5]), max(v[2], v[4]), max(v[3], v[5])}); n == len(v) && bytes.HasPrefix(b[i:], []byte("d1")) && !r.Vacio() {
+			return r
+		}
+		break
+	}
+	return f.cajaT3
+}
+
+// keepsHolding tells the operators that neither paint nor touch the clip: what is held can go on waiting.
+func keepsHolding(op []byte) bool {
+	switch string(op) {
+	case "Tj", "TJ", "'", "\"", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Td", "TD", "Tm", "T*",
+		"g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN",
+		"gs", "w", "J", "j", "M", "d", "i", "ri", "BMC", "BDC", "EMC", "MP", "DP", "BX", "EX":
+		return true
+	}
+	return false
+}
+
+// releaseGlyphs paints what was held: a glyph that overlaps no other as always, the others with those they overlap.
+func (it *Interprete) releaseGlyphs() {
+	if len(it.held) == 0 {
+		return
+	}
+	l := it.held
+	gs, txt, notes := it.gs, it.txt, it.apunte
+	it.held, it.txt.dentro, it.apunte = nil, false, nil // so nothing is held again; the rows are already noted
+	next, first := overlapping(l, it.dest.R)
+	for i := range l {
+		switch {
+		case !first[i]:
+		case next[i] == 0:
+			it.gs = *l[i].gs
+			l[i].paint(it)
+		default:
+			var group []heldGlyph
+			for j := i; ; j = int(next[j]) {
+				group = append(group, l[j])
+				if next[j] == 0 {
+					break
+				}
+			}
+			it.paintGroup(group)
+		}
+	}
+	it.gs, it.txt, it.apunte = gs, txt, notes
+	clear(l)
+	it.held, it.heldState = l[:0], nil
+}
+
+func (g *heldGlyph) paint(h *Interprete) {
+	if g.draw != nil {
+		g.draw(h)
+		return
+	}
+	h.pintarGlifo(g.tr, g.m, 0, &h.txt)
+}
+
+// samePaint says whether two states fill alike.
+func samePaint(a, b *Estado) bool {
+	p, q := &a.Relleno, &b.Relleno
+	return a == b || p.Patron == nil && q.Patron == nil && [3]float32{p.r, p.g, p.b} == [3]float32{q.r, q.g, q.b} && sinColor(p.Esp) == sinColor(q.Esp) &&
+		a.AlfaR == b.AlfaR && a.Modo == b.Modo && a.Mascara == b.Mascara && a.Rec == b.Rec
+}
+
+// reach gives the pixels a glyph may touch. What a Type 3 one says of its box may be wrong: it gets a margin.
+func (g *heldGlyph) reach() IRect {
+	b, x, y := quadBox(&g.quad), 1., 1.
+	if g.objects {
+		x, y = x+b.X1-b.X0, y+b.Y1-b.Y0
+	}
+	return Rect{b.X0 - x, b.Y0 - y, b.X1 + x, b.Y1 + y}.Pixeles()
+}
+
+// paintGroup paints glyphs that overlap. If all are fills of the same paint, as a single path; if not, as what they are, a non-isolated
+// knockout group.
+func (it *Interprete) paintGroup(l []heldGlyph) {
+	it.gs = *l[0].gs
+	alike := true
+	for i := range l {
+		alike = alike && l[i].draw == nil && samePaint(l[0].gs, l[i].gs)
+	}
+	if alike {
+		lines := it.lineas.Reiniciar()
+		for i := range l {
+			g := &l[i]
+			var ps []Polilinea
+			ps, it.tr.bufP = g.tr.aplanarOps(g.tr.Ops, g.tr.P, g.m, tolGlifo(g.m), it.tr.bufOut[:0], it.tr.bufP[:0])
+			it.tr.bufOut = ps
+			// All in the same direction: the outlines of one font may turn the other way than those of another.
+			area, areas := 0.0, make([]float64, len(ps))
+			for _, p := range ps {
+				area += areaDoble(p.P)
+			}
+			for k := range areas {
+				areas[k] = area
+			}
+			orientarPiezas(ps, areas)
+			LineasRelleno(ps, lines)
+		}
+		it.rellenarLineas(lines, it.limite(), it.gs.AlfaR)
+		return
+	}
+	var r IRect
+	for i := range l {
+		r = r.Une(l[i].reach())
+		l[i].gs.Mascara.entera().retener()
+	}
+	if r = r.Interseca(it.limite()); r.Vacio() {
+		return
+	}
+	h := it.subinterprete(nil, it.gs, it.recursos)
+	h.borde, h.soloAlfa = it.borde, it.soloAlfa
+	it.dest.directo(func(d *Lienzo) {
+		w := 4 * r.W()
+		row := func(y int) []float32 { return d.P[4*((y-d.R.Y0)*d.R.W()+r.X0-d.R.X0):][:w] }
+		g := &Lienzo{R: r, P: tomarPix(w*r.H(), false), ko: true, baseKO: tomarPix(w*r.H(), false)}
+		for y := r.Y0; y < r.Y1; y++ {
+			copy(g.P[(y-r.Y0)*w:], row(y))
+		}
+		copy(g.baseKO, g.P)
+		h.dest = g
+		for i := range l {
+			if h.gs = *l[i].gs; l[i].objects {
+				h.paintObjects(&l[i])
+			} else {
+				l[i].paint(h)
+			}
+		}
+		h.vaciarPend()
+		g.vaciarCola()
+		for y := r.Y0; y < r.Y1; y++ {
+			copy(row(y), g.P[(y-r.Y0)*w:])
+		}
+		poolPix.guardar(g.baseKO)
+		g.baseKO = nil
+		g.Liberar()
+	})
+}
+
+// paintObjects paints in a knockout group a glyph made of objects. They do not knock each other out: they go over the group's initial
+// backdrop, and together replace what was there as far as their shape goes, which is what they cover when painted opaque.
+func (it *Interprete) paintObjects(g *heldGlyph) {
+	d, r := it.dest, g.reach().Interseca(it.dest.R)
+	if r.Vacio() {
+		return
+	}
+	w := 4 * r.W()
+	row := func(p []float32, y int) []float32 { return p[4*((y-d.R.Y0)*d.R.W()+r.X0-d.R.X0):][:w] }
+	over, shape := &Lienzo{R: r, P: tomarPix(w*r.H(), false)}, NuevoLienzo(r)
+	for y := r.Y0; y < r.Y1; y++ {
+		copy(over.P[(y-r.Y0)*w:], row(d.baseKO, y))
+	}
+	for _, l := range []*Lienzo{over, shape} {
+		if it.dest = l; l == shape {
+			it.soloForma = true
+			it.gs.AlfaR, it.gs.AlfaT, it.gs.Modo, it.gs.Mascara = 1, 1, FNormal, nil
+		}
+		g.draw(it)
+		it.vaciarPend()
+		l.vaciarCola()
+	}
+	it.dest, it.soloForma = d, false
+	for y := r.Y0; y < r.Y1; y++ {
+		dst, base, i := row(d.P, y), row(d.baseKO, y), (y-r.Y0)*w
+		for x := range dst {
+			if f := min(shape.P[i+x|3], 1); f > 0 {
+				dst[x] = dst[x]*(1-f) + over.P[i+x] - base[x]*(1-f)
+			}
+		}
+	}
+	over.Liberar()
+	shape.Liberar()
+}
+
+// overlapping puts together the glyphs whose boxes overlap within view, directly or through others: for each one, the next of its
+// group (0 if none) and whether it is the first. If telling them apart takes too long, they are all one group.
+func overlapping(l []heldGlyph, view IRect) (next []int32, first []bool) {
+	n := len(l)
+	next, first = make([]int32, n), make([]bool, n)
+	boxes, parent := make([]Rect, n), make([]int32, n)
+	var all Rect
+	for i := range l {
+		if b := quadBox(&l[i].quad).Interseca(Rect{float64(view.X0), float64(view.Y0), float64(view.X1), float64(view.Y1)}); !b.Vacio() {
+			boxes[i] = b
+			all = all.Une(b)
+		}
+		parent[i] = int32(i)
+	}
+	root := func(i int32) int32 {
+		for parent[i] != i {
+			parent[i] = parent[parent[i]]
+			i = parent[i]
+		}
+		return i
+	}
+	// A grid with about as many cells as glyphs; each glyph is compared with those that touch its cells.
+	side := max(math.Sqrt((all.X1-all.X0)*(all.Y1-all.Y0)/float64(n)), (all.X1-all.X0)/float64(n), (all.Y1-all.Y0)/float64(n), 1)
+	nx, ny := int((all.X1-all.X0)/side)+1, int((all.Y1-all.Y0)/side)+1
+	type entry struct{ glyph, next int32 }
+	cells, entries := make([]int32, nx*ny), make([]entry, 1, 2*n+1)
+	work := 0
+	for i := range l {
+		b := boxes[i]
+		if b.Vacio() {
+			continue
+		}
+		for y := int((b.Y0 - all.Y0) / side); y <= int((b.Y1-all.Y0)/side); y++ {
+			for x := int((b.X0 - all.X0) / side); x <= int((b.X1-all.X0)/side); x++ {
+				c := &cells[y*nx+x]
+				for e := *c; e != 0; e = entries[e].next {
+					j := entries[e].glyph
+					o := boxes[j]
+					if b.X0 < o.X1 && o.X0 < b.X1 && b.Y0 < o.Y1 && o.Y0 < b.Y1 {
+						if p, q := root(int32(i)), root(j); p != q && quadsOverlap(&l[i].quad, &l[j].quad) {
+							parent[max(p, q)] = min(p, q)
+						}
+					}
+					work++
+				}
+				entries = append(entries, entry{int32(i), *c})
+				*c = int32(len(entries) - 1)
+				if work++; work > 64*n+4096 {
+					clear(parent)
+					return chain(parent, next, first)
+				}
+			}
+		}
+	}
+	for i := range parent {
+		parent[i] = root(int32(i))
+	}
+	return chain(parent, next, first)
+}
+
+// chain links the glyphs of each group; root[i] is the first one of that of i.
+func chain(root, next []int32, first []bool) ([]int32, []bool) {
+	last := make([]int32, len(root))
+	for i, r := range root {
+		if first[i] = int(r) == i; !first[i] {
+			next[last[r]] = int32(i)
+		}
+		last[r] = int32(i)
+	}
+	return next, first
+}
+
+// quadsOverlap says whether two parallelograms share more than their edge: whether none of their sides separates them.
+func quadsOverlap(a, b *[8]float64) bool {
+	for _, q := range [2]*[8]float64{a, b} {
+		for k := 0; k < 4; k += 2 {
+			nx, ny := q[k+3]-q[k+1], q[k]-q[k+2]
+			a0, a1, b0, b1 := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
+			for p := 0; p < 8; p += 2 {
+				u, v := a[p]*nx+a[p+1]*ny, b[p]*nx+b[p+1]*ny
+				a0, a1, b0, b1 = min(a0, u), max(a1, u), min(b0, v), max(b1, v)
+			}
+			if a1 <= b0 || b1 <= a0 {
+				return false
+			}
+		}
+	}
+	return true
+}

@@ -639,8 +639,9 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 		}
 		m = it.ejecutarFichas(t, b, &ops, m)
 		if ip != nil {
-			if it.recorteCortado {
-				// Desde este trozo, en secuencia (ver cortar).
+			if it.recorteCortado || it.knocksOut(min(it.gs.AlfaR, it.gs.AlfaT)) {
+				// Desde este trozo, en secuencia (ver cortar). También si acaba dentro de un objeto de texto cuyos glifos se
+				// quitan unos a otros.
 				ops, m = ip.cortar()
 				ip = nil
 				m = it.ejecutarFichas(t, b, &ops, m)
@@ -651,6 +652,7 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 		pos = t.fin
 		suelta()
 	}
+	it.releaseGlyphs()
 	it.vaciarPend()
 	it.vaciarColaPropia()
 	if tiempos {
@@ -787,9 +789,11 @@ func (it *Interprete) operadorNums(op uint8, v []float64) {
 			}
 		}
 	case numF:
+		it.releaseGlyphs()
 		it.rellenar(false)
 		it.finTrazado()
 	case numBT:
+		it.releaseGlyphs()
 		ta := &it.txt
 		ta.tm, ta.tlm = Identidad, Identidad
 		ta.dentro = true

@@ -411,10 +411,10 @@ func abrirOpenTypeCFF(b []byte) (*programaFuente, *cmapsTT) {
 }
 
 // gidPorCmap da el glifo de un código como en una TrueType (9.6.6.4): por la cmap y, lo que no esté en ella, por los nombres
-// del CFF, que hacen de tabla post. r es el carácter de nombre; dicho, si lo da /Encoding; marcada, si la fuente es simbólica
-// según /Flags, y simbolica, si además no trae /Encoding.
-func (f *Tipo) gidPorCmap(code int, nombre string, r rune, dicho, simbolica, marcada bool) (g int) {
-	if simbolica {
+// del CFF, que hacen de tabla post. r es el carácter de nombre; dicho, si /Encoding habla de ese código; simbolica, si lo es la
+// fuente según /Flags.
+func (f *Tipo) gidPorCmap(code int, nombre string, r rune, dicho, simbolica bool) (g int) {
+	if simbolica && !dicho {
 		g = f.cmaps.simbolo(code)
 	}
 	if g == 0 && r != 0 {
@@ -423,7 +423,7 @@ func (f *Tipo) gidPorCmap(code int, nombre string, r rune, dicho, simbolica, mar
 	if g == 0 {
 		g = f.prog.glifoNombre(nombre)
 	}
-	if g == 0 && (marcada || r == 0 || f.cmaps.unicode == nil) {
+	if g == 0 && (simbolica || r == 0 || f.cmaps.unicode == nil) {
 		g = f.cmaps.simbolo(code)
 	}
 	if g == 0 && dicho {

@@ -116,6 +116,7 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	if recursos == nil {
 		recursos = pdf.Dict{}
 	}
+	c.startPage(recursos)
 	if n := tamContenido(d, p); n >= 0 && n <= maxContenidoBandas {
 		// Con un contenido grande, no: la memoria de las fuentes se adelantaría a la de su búfer (ver flujo).
 		c.adelantarFuentes(d, recursos)
