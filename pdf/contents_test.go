@@ -37,3 +37,11 @@ func TestRepeatedContents(t *testing.T) {
 		t.Errorf("%d MB for %d MB of contents", used>>20, len(c)>>20)
 	}
 }
+
+// The parts of /Contents are one stream: a comment goes on from one to the next, and a token does not.
+func TestContentParts(t *testing.T) {
+	f := newFile().page(200, "/Contents [4 0 R 5 0 R 4 0 R]").obj(4, streamOf("", "q % a comment")).obj(5, streamOf("", "1 0 0 rg\nQ"))
+	if got, want := contentOf(t, f.end(f.table("", 1, 2, 3, 4, 5))), "q % a comment 1 0 0 rg\nQ q % a comment"; strings.TrimSpace(got) != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}

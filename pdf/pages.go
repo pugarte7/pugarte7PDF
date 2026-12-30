@@ -280,7 +280,7 @@ func (d *Doc) Contenido(p *Pagina) ([]byte, error) {
 		out := make([]byte, 0, total)
 		for _, b := range partes {
 			out = append(out, b...)
-			out = append(out, '\n')
+			out = append(out, ' ') // y no un fin de línea, que acabaría un comentario
 		}
 		return out, nil
 	}

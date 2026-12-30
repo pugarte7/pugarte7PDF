@@ -226,7 +226,7 @@ func (f *Flujo) producir(d *Doc, partes []*Stream, varias bool) {
 		if ok {
 			base += n
 			if varias {
-				f.poner(base, []byte{'\n'})
+				f.poner(base, []byte{' '})
 				base++
 			}
 		}
