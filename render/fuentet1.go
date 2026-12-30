@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"strconv"
+	"strings"
 )
 
 // Lector de fuentes Type 1 (Adobe Type 1 Font Format): el programa de FontFile, en claro hasta "eexec" y
@@ -98,6 +99,32 @@ func (l *lexT1) ficha() string {
 		l.i++
 	}
 	return string(l.b[ini:l.i])
+}
+
+// enteroT1 lee un entero, que puede ir en otra base: 8#101.
+func enteroT1(f string) (int, error) {
+	if base, n, ok := strings.Cut(f, "#"); ok {
+		if b, err := strconv.Atoi(base); err == nil && b >= 2 && b <= 36 {
+			v, err := strconv.ParseInt(n, b, 32)
+			return int(v), err
+		}
+	}
+	return strconv.Atoi(f)
+}
+
+// codificacionLatin1 da los nombres de ISOLatin1Encoding: los de los caracteres de ISO 8859-1, salvo unos pocos.
+func codificacionLatin1() (c [256]string) {
+	for k := range c {
+		if k >= 32 && k < 127 || k > 160 {
+			c[k] = nombreDeRuna(rune(k))
+		}
+	}
+	for k, n := range map[int]string{39: "quoteright", 45: "minus", 96: "quoteleft", 144: "dotlessi", 145: "grave", 146: "acute", 147: "circumflex",
+		148: "tilde", 149: "macron", 150: "breve", 151: "dotaccent", 152: "dieresis", 154: "ring", 155: "cedilla", 157: "hungarumlaut", 158: "ogonek",
+		159: "caron", 160: "space", 173: "hyphen", 175: "macron"} {
+		c[k] = n
+	}
+	return c
 }
 
 // binario lee n bytes tras el RD y su espacio.
@@ -205,18 +232,28 @@ func leerType1(b []byte) (*programaFuente, error) {
 			}
 		case "/Encoding":
 			g := l.ficha()
-			if g == "StandardEncoding" {
-				for c := 0; c < 256; c++ {
+			switch g {
+			case "StandardEncoding":
+				for c := range p.codif {
 					p.codif[c] = nombreEstandar(c)
+				}
+				continue
+			case "ISOLatin1Encoding":
+				p.codif = codificacionLatin1()
+				continue
+			case "[": // los nombres de todos los códigos
+				for c := 0; g != "" && g != "]"; c++ {
+					if g = l.ficha(); c < 256 && len(g) > 1 && g[0] == '/' {
+						p.codif[c] = g[1:]
+					}
 				}
 				continue
 			}
 			// dup código /nombre put ... hasta def
 			for g != "" && g != "def" {
 				if g == "dup" {
-					cs := l.ficha()
-					n := l.ficha()
-					if c, err := strconv.Atoi(cs); err == nil && c >= 0 && c < 256 && len(n) > 1 && n[0] == '/' {
+					c, err := enteroT1(l.ficha())
+					if n := l.ficha(); err == nil && c >= 0 && c < 256 && len(n) > 1 && n[0] == '/' {
 						p.codif[c] = n[1:]
 					}
 				}
@@ -240,11 +277,11 @@ func leerType1(b []byte) (*programaFuente, error) {
 	for f := l.ficha(); f != ""; f = l.ficha() {
 		switch f {
 		case "/lenIV":
-			if v, err := strconv.Atoi(l.ficha()); err == nil && v >= -1 && v < 256 {
+			if v, err := enteroT1(l.ficha()); err == nil && v >= -1 && v < 256 {
 				p.lenIV = v
 			}
 		case "/Subrs":
-			n, err := strconv.Atoi(l.ficha())
+			n, err := enteroT1(l.ficha())
 			if err != nil || n < 0 {
 				continue
 			}
@@ -264,8 +301,8 @@ func leerType1(b []byte) (*programaFuente, error) {
 					l.i = ant
 					break
 				}
-				i, e1 := strconv.Atoi(l.ficha())
-				m, e2 := strconv.Atoi(l.ficha())
+				i, e1 := enteroT1(l.ficha())
+				m, e2 := enteroT1(l.ficha())
 				l.ficha() // RD o -|
 				d := l.binario(m)
 				if !repetida && e1 == nil && e2 == nil && i >= 0 && i < len(p.subrs) {
@@ -282,7 +319,7 @@ func leerType1(b []byte) (*programaFuente, error) {
 				if len(g) < 2 || g[0] != '/' {
 					continue
 				}
-				m, err := strconv.Atoi(l.ficha())
+				m, err := enteroT1(l.ficha())
 				if err != nil {
 					continue
 				}
