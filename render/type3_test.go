@@ -62,3 +62,50 @@ func TestType3PatternSpace(t *testing.T) {
 		}
 	}
 }
+
+// A form or a Type 3 font without /Resources finds its names in the page, not in the form that uses it (7.8.3); what the page does not
+// have, there.
+func TestMissingResourcesAreThoseOfThePage(t *testing.T) {
+	form := func(resources string) string {
+		return "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] " + resources
+	}
+	paint := func(colour string) [2]string {
+		return [2]string{form("/Resources << >>"), colour + " rg 0 0 1000 1000 re f"}
+	}
+	text, nested := "BT /F1 1000 Tf (A) Tj ET", "/Nested Do"
+	inside := func(extra string) string {
+		return form("/Resources << /Font << /F1 5 0 R >> /XObject << /Nested 9 0 R " + extra + " >> >>")
+	}
+	at := type3Page(t, "/XObject << /Drawing 7 0 R /X0 10 0 R /X1 11 0 R /X2 12 0 R /X3 13 0 R /X4 14 0 R >>", "", "1000 0 d0 /Drawing Do",
+		"q .1 0 0 .1 0 0 cm /X0 Do Q q .1 0 0 .1 100 0 cm /X1 Do Q q .1 0 0 .1 200 0 cm /X2 Do Q q .1 0 0 .1 300 0 cm /X3 Do Q q .1 0 0 .1 400 0 cm /X4 Do Q",
+		paint("0 1 0"), paint("1 0 0"),
+		[2]string{form(""), "/Drawing Do"},
+		[2]string{inside(""), text}, [2]string{inside("/Drawing 8 0 R"), text},
+		[2]string{inside(""), nested}, [2]string{inside("/Drawing 8 0 R"), nested},
+		[2]string{form("/Resources << /XObject << /Nested 15 0 R /Only 16 0 R >> >>"), nested},
+		[2]string{form(""), "/Only Do"}, paint("0 0 1"))
+	green := [3]int{0, 255, 0}
+	for i, want := range [][3]int{green, green, green, green, {0, 0, 255}} {
+		if got := at(50+100*i, 50); got != want {
+			t.Errorf("form %d: %v, want %v", i, got, want)
+		}
+	}
+}
+
+// A pattern cell kept for other pages is not used in one whose resources give other things to the forms in it.
+func TestMissingResourcesInACopy(t *testing.T) {
+	d, p := docOf(t, "/Pattern << /P 5 0 R >> /XObject << /Drawing 7 0 R /Other 8 0 R >>",
+		[2]string{"", "/Pattern cs /P scn 0 0 1000 1000 re f"},
+		[2]string{"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources << /XObject << /Nested 6 0 R >> >>", "/Nested Do"},
+		[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "/Drawing Do"},
+		[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >>", "0 1 0 rg 0 0 100 100 re f"},
+		[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >>", "1 0 0 rg 0 0 100 100 re f"})
+	c := NuevasCaches()
+	x := d.Dic(p.Recursos["XObject"])
+	for _, want := range [][3]byte{{0, 255, 0}, {255, 0, 0}} {
+		if got := [3]byte(DibujarPagina(d, p, 100, 100, c)); got != want {
+			t.Errorf("%v, want %v", got, want)
+		}
+		x["Drawing"] = x["Other"]
+	}
+}

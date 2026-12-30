@@ -142,7 +142,7 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	}
 	recursos := d.Dic(s.Dict["Resources"])
 	if recursos == nil {
-		recursos = it.recursos
+		recursos = it.inheritedResources()
 	}
 	grupo := d.Dic(s.Dict["Group"])
 	esGrupo := grupo != nil && d.Nombre(grupo["S"]) == "Transparency"
