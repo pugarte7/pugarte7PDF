@@ -491,6 +491,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			simbolica = simbolica && !codificacionConocida(string(e))
 		}
 	}
+	directa := f.directa(d, fd)
 	if f.prog != nil {
 		// Manda lo que diga /Encoding; lo que no diga, o no se encuentre, la codificación de la fuente.
 		hay := false
@@ -538,7 +539,10 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			f.gid[code] = g
 			continue
 		}
-		if simbolica {
+		if directa != nil {
+			g = directa(code)
+		}
+		if g == 0 && simbolica {
 			if f.cmaps != nil {
 				g = f.cmaps.simbolo(code)
 			} else if g = f.sf.cmaps.runa(rune(0xF000 + code)); g == 0 {
@@ -602,6 +606,31 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			f.anchos[code] = f.sf.avance(f.gid[code]) / float64(f.sf.upem) * 1000
 		}
 	}
+}
+
+// directa dice cómo se busca el glifo de cada código en una TrueType incrustada que no pasa por el nombre del carácter, o nil.
+// ISO 32000-1, 9.6.6.4: si es simbólica, o no tiene /Encoding, el código va tal cual a la subtabla (3, 0) o a la (1, 0). Menos
+// si le han puesto el nombre de una codificación y trae con qué usarla, una tabla Unicode sin (3, 0): se usa.
+func (f *Tipo) directa(d *pdf.Doc, fd pdf.Dict) func(code int) int {
+	if f.cmaps == nil || f.propia || d.Nombre(fd["Subtype"]) != "TrueType" {
+		return nil
+	}
+	fl, _ := pdf.Int(d.Resolver(d.Dic(fd["FontDescriptor"])["Flags"]))
+	dicha, conNombre := false, false
+	switch e := d.Resolver(fd["Encoding"]).(type) {
+	case pdf.Dict:
+		dicha, conNombre = true, len(d.Arr(e["Differences"])) == 0 && codificacionConocida(string(d.Nombre(e["BaseEncoding"])))
+	case pdf.Name:
+		dicha = codificacionConocida(string(e))
+		conNombre = dicha
+	}
+	switch {
+	case !dicha && fl&32 == 0:
+		return f.cmaps.simbolo
+	case !dicha, fl&36 == 4 && !(conNombre && f.cmaps.simbolos == nil && f.cmaps.unicode != nil):
+		return f.cmaps.codigo
+	}
+	return nil
 }
 
 // glifoNumerado: los nombres que solo son un número de glifo (g123, glyph123, cid123, index123).

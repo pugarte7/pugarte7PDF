@@ -369,15 +369,23 @@ func leerCmapsTT(b []byte) *cmapsTT {
 // vacia dice si la fuente no trae ninguna subtabla que sirva.
 func (c *cmapsTT) vacia() bool { return c.simbolos == nil && c.mac == nil && c.unicode == nil }
 
-// simbolo da el glifo de un código de una fuente simbólica: directamente en (3, 0), donde los códigos van
-// sumados a 0xF000 (o 0xF100, 0xF200), o en (1, 0).
-func (c *cmapsTT) simbolo(code int) int {
+// codigo da el glifo de un código tal cual: en (3, 0), donde los códigos van sumados a 0xF000 (o 0xF100, 0xF200), o en
+// (1, 0), donde alguna fuente los suma también.
+func (c *cmapsTT) codigo(code int) int {
 	for _, alto := range [...]int{0xF000, 0, 0xF100, 0xF200} {
 		if g := buscarCmap(c.simbolos, uint32(alto+code)); g != 0 {
 			return g
 		}
 	}
 	if g := buscarCmap(c.mac, uint32(code)); g != 0 {
+		return g
+	}
+	return buscarCmap(c.mac, uint32(0xF000+code))
+}
+
+// simbolo es codigo para las fuentes simbólicas, que a veces solo traen tabla Unicode.
+func (c *cmapsTT) simbolo(code int) int {
+	if g := c.codigo(code); g != 0 {
 		return g
 	}
 	if g := buscarCmap(c.unicode, uint32(0xF000+code)); g != 0 {

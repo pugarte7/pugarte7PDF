@@ -311,3 +311,38 @@ func TestTrueTypeReader(t *testing.T) {
 		}
 	}
 }
+
+// ISO 32000-1, 9.6.6.4: the code itself goes to the cmap when the font is symbolic or has no Encoding.
+func TestGlyphsByCode(t *testing.T) {
+	mac := subtable{1, 0, format0(map[int]int{'A': 1, 'B': 2, 'C': 3, '\'': 9, 0x8E: 7, 0xE9: 5})}
+	unicode := subtable{3, 1, format4(map[int]int{'A': 1, 'B': 2, 'C': 3, '\'': 9, 0x8E: 2, 0xE9: 8, 0x17D: 6, 0x2019: 4})}
+	symbols := subtable{3, 0, format4(map[int]int{0xF041: 4, 0xF042: 5, 0xF08E: 6, 0xF0E9: 7})}
+	const winAnsi, differences = "/Encoding /WinAnsiEncoding", "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /B /C /A] >>"
+	for _, c := range []struct {
+		name  string
+		cmaps []subtable
+		flags int
+		extra string
+		text  []string
+		want  string
+	}{
+		{"no Encoding, nonsymbolic", []subtable{mac, unicode}, 32, "", []string{"A", "\x8E", "\xE9", "'"}, "1 7 5 9"},
+		{"no Encoding, no flags", []subtable{mac, unicode}, 0, "", []string{"A", "\x8E", "\xE9", "'"}, "1 7 5 9"},
+		{"no Encoding, symbolic", []subtable{mac, unicode}, 4, "", []string{"A", "\x8E", "\xE9", "'"}, "1 7 5 9"},
+		{"no Encoding, (3,0)", []subtable{mac, symbols}, 32, "", []string{"A", "\x8E", "\xE9"}, "4 6 7"},
+		{"no Encoding, only (3,1)", []subtable{unicode}, 0, "", []string{"A", "\x8E", "\xE9", "'"}, "1 2 8 9"},
+		{"no Encoding, (1,0) with F000 added", []subtable{{1, 0, format4(map[int]int{0xF041: 4, 0xF08E: 6})}}, 4, "", []string{"A", "\x8E"}, "4 6"},
+		{"symbolic with Differences, (1,0)", []subtable{mac}, 4, differences, []string{"A", "B", "C"}, "1 2 3"},
+		{"symbolic with Differences, (1,0) and (3,1)", []subtable{mac, unicode}, 4, differences, []string{"A", "B", "C"}, "1 2 3"},
+		{"symbolic with Differences, (1,0) and (3,0)", []subtable{mac, symbols}, 4, differences, []string{"A", "B"}, "4 5"},
+		{"symbolic with WinAnsi, (1,0)", []subtable{mac}, 4, winAnsi, []string{"A", "\xE9"}, "1 5"},
+		// The two entries say different things; mature readers take the encoding when there is a Unicode subtable to use it with.
+		{"symbolic with WinAnsi, (1,0) and (3,1)", []subtable{mac, unicode}, 4, winAnsi, []string{"\x8E", "\xE9"}, "6 8"},
+		{"both flags, Differences", []subtable{{3, 0, format4(map[int]int{'A': 1, 0xC7: 2})}}, 36, "/Encoding << /Differences [65 /Ccedilla] >>", []string{"A"}, "2"},
+		{"nonsymbolic with Differences", []subtable{mac, unicode}, 32, differences, []string{"A", "B", "C"}, "2 3 1"},
+	} {
+		if got := drawn(t, bars(10).with("cmap", cmapOf(c.cmaps...)), c.flags, c.extra, c.text...); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
