@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"runtime"
 	"slices"
@@ -81,5 +82,232 @@ func TestFontsLetGo(t *testing.T) {
 	}
 	if !bytes.Equal(want, got) {
 		t.Error("the page changes when fonts are let go")
+	}
+}
+
+// be16 are those numbers as big-endian words.
+func be16(v ...int) (b []byte) {
+	for _, x := range v {
+		b = binary.BigEndian.AppendUint16(b, uint16(x))
+	}
+	return b
+}
+
+// bar is the glyph of an upright bar, 700 high, from k*100 to k*100+100; extra are points more on its last corner.
+func bar(k, extra int) []byte {
+	x, h, n := 100*k, 700, 3+extra
+	return slices.Concat(be16(1, x, 0, x+100, h, n, 0), bytes.Repeat([]byte{1}, n+1), be16(x, 0, 100), make([]byte, 2*extra+2), be16(0, h, 0, -h), make([]byte, 2*extra))
+}
+
+// part is one piece of a composite glyph: its flags, its glyph and what follows.
+func part(flags, glyph int, rest ...int) []byte { return be16(append([]int{flags, glyph}, rest...)...) }
+
+func composite(parts ...[]byte) []byte {
+	g := be16(-1, 0, 0, 0, 0)
+	for i, p := range parts {
+		p = slices.Clone(p)
+		if i+1 < len(parts) {
+			p[1] |= 0x20
+		}
+		g = append(g, p...)
+	}
+	return g
+}
+
+// fontOf joins glyphs in a font of 1000 units per em, with every advance of 500 and no cmap.
+func fontOf(glyphs ...[]byte) tablasTT {
+	head, hhea, maxp := make([]byte, 54), make([]byte, 36), make([]byte, 32)
+	copy(head[18:], be16(1000))
+	head[51] = 1
+	copy(hhea[34:], be16(len(glyphs)))
+	copy(maxp, be16(1, 0, len(glyphs)))
+	t := tablasTT{"head": head, "hhea": hhea, "maxp": maxp, "loca": be16(0, 0)}
+	for _, g := range glyphs {
+		margin := 0
+		if len(g) > 4 {
+			margin = int(binary.BigEndian.Uint16(g[2:]))
+		}
+		t["hmtx"] = append(t["hmtx"], be16(500, margin)...)
+		t["glyf"] = append(t["glyf"], g...)
+		t["loca"] = append(t["loca"], be16(len(t["glyf"])>>16, len(t["glyf"]))...)
+	}
+	return t
+}
+
+// bars is a font whose glyph k is the bar k.
+func bars(n int) tablasTT {
+	var g [][]byte
+	for k := range n {
+		g = append(g, bar(k, 0))
+	}
+	return fontOf(g...)
+}
+
+func (t tablasTT) with(name string, table []byte) tablasTT {
+	r := tablasTT{}
+	for k, v := range t {
+		r[k] = v
+	}
+	if r[name] = table; table == nil {
+		delete(r, name)
+	}
+	return r
+}
+
+type subtable struct {
+	platform, encoding int
+	b                  []byte
+}
+
+func cmapOf(subs ...subtable) []byte {
+	b, at := be16(0, len(subs)), 4+8*len(subs)
+	for _, s := range subs {
+		b = append(b, be16(s.platform, s.encoding, 0, at)...)
+		at += len(s.b)
+	}
+	for _, s := range subs {
+		b = append(b, s.b...)
+	}
+	return b
+}
+
+// format0 and format4 are subtables that give those glyphs to consecutive codes, or to the codes of the map.
+func format0(m map[int]int) []byte {
+	b := append(be16(0, 262, 0), make([]byte, 256)...)
+	for c, g := range m {
+		b[6+c] = byte(g)
+	}
+	return b
+}
+
+func format4(m map[int]int) []byte {
+	var codes []int
+	for c := range m {
+		codes = append(codes, c)
+	}
+	slices.Sort(codes)
+	var deltas []int
+	for _, c := range codes {
+		deltas = append(deltas, m[c]-c)
+	}
+	n := len(codes) + 1
+	return slices.Concat(be16(4, 16+8*n, 0, 2*n, 0, 0, 0), be16(codes...), be16(0xFFFF, 0), be16(codes...), be16(0xFFFF), be16(deltas...), be16(1), make([]byte, 2*n))
+}
+
+// post2 is a post table of version 2: names are the ones of the first glyphs, numbers of the Macintosh list or strings.
+func post2(names ...any) []byte {
+	b, own := append(be16(2, 0), make([]byte, 28)...), []byte{}
+	b = append(b, be16(len(names))...)
+	k := 258
+	for _, n := range names {
+		if s, ok := n.(string); ok {
+			own = append(append(own, byte(len(s))), s...)
+			b = append(b, be16(k)...)
+			k++
+		} else {
+			b = append(b, be16(n.(int))...)
+		}
+	}
+	return append(b, own...)
+}
+
+// drawn tells what the font shows for each of the texts: the numbers of the bars there are, or -.
+func drawn(t *testing.T, program tablasTT, flags int, extra string, texts ...string) string {
+	t.Helper()
+	var c strings.Builder
+	for i, s := range texts {
+		fmt.Fprintf(&c, "BT /F 100 Tf 0 %d Td <%x> Tj ET\n", 900-80*i, s)
+	}
+	objs := append([][2]string{{"", c.String()}}, fontObjects(5, flags, extra, montarTT(program, 0))...)
+	d, p := docOf(t, "/Font << /F 5 0 R >>", objs...)
+	b := DibujarPagina(d, p, 1000, 1000, NuevasCaches())
+	var out []string
+	for i := range texts {
+		var there []string
+		for k := range 100 {
+			if b[3*((999-(925-80*i))*1000+10*k+3)] < 128 {
+				there = append(there, fmt.Sprint(k))
+			}
+		}
+		out = append(out, strings.Join(append(there, "-")[:max(1, len(there))], "+"))
+	}
+	return strings.Join(out, " ")
+}
+
+// Fonts that golang.org/x/image/font/sfnt refuses, or reads in another way.
+func TestTrueTypeReader(t *testing.T) {
+	const winAnsi, xy = "/Encoding /WinAnsiEncoding", 3 // ARGS_ARE_WORDS and ARGS_ARE_XY_VALUES
+	abc := cmapOf(subtable{3, 1, format4(map[int]int{'A': 1, 'B': 2, 'C': 3})})
+	plain := bars(5).with("cmap", abc)
+	names := plain.with("post", post2(0, 36, 37, 38)) // .notdef A B C
+	big := bars(5).with("cmap", abc)
+	copy(big["head"][18:], be16(16000))
+	big["glyf"], big["hmtx"] = nil, nil
+	for k := range 5 {
+		x := 1600 * k
+		big["glyf"] = append(big["glyf"], slices.Concat(be16(1, x, 0, x+1600, 11200, 3, 0), []byte{1, 1, 1, 1}, be16(x, 0, 1600, 0, 0, 11200, 0, -11200))...)
+		big["hmtx"] = append(big["hmtx"], be16(8000, x)...)
+	}
+	var many [][]byte
+	for range 100 {
+		many = append(many, part(xy, 1, 200, 0))
+	}
+	nested := [][]byte{bar(0, 0), bar(1, 0)}
+	for k := range 9 {
+		nested = append(nested, composite(part(xy, k+1, 0, 0)))
+	}
+	minusTwo := composite(part(xy, 1, 0, 0), part(xy, 2, 100, 0))
+	minusTwo[1] = 0xFE
+	var lots [][]byte
+	lotsNames := []any{0}
+	for k := range 5000 {
+		lots = append(lots, bar(k%4500/4499, 0))
+		lotsNames = append(lotsNames, fmt.Sprint("n", k+1))
+	}
+	n := len(bar(0, 0))
+	short := func(t tablasTT, offsets ...int) tablasTT {
+		head := slices.Clone(t["head"])
+		head[51] = 0
+		for i := range offsets {
+			offsets[i] /= 2
+		}
+		return t.with("head", head).with("loca", be16(offsets...))
+	}
+	swapped := slices.Concat(bar(0, 0), bar(3, 0), bar(2, 0), bar(1, 0))
+	broken := format4(map[int]int{'A': 1, 'B': 2, 'C': 3})
+	broken[6] = 0x80 // segCountX2
+	for _, c := range []struct {
+		name  string
+		font  tablasTT
+		extra string
+		text  []string
+		want  string
+	}{
+		{"plain", plain, winAnsi, []string{"A", "B", "C", "AB"}, "1 2 3 1+7"},
+		{"16000 units per em", big, winAnsi, []string{"A", "B", "C", "AB"}, "1 2 3 1+7"},
+		{"idDelta with idRangeOffset", plain.with("cmap", cmapOf(subtable{3, 1, be16(4, 38, 0, 4, 0, 0, 0, 'C', 0xFFFF, 0, 'A', 0xFFFF, 1, 1, 4, 0, 2, 1, 3)})), winAnsi, []string{"A", "B", "C"}, "3 2 4"},
+		{"only (1,0), format 6", plain.with("cmap", cmapOf(subtable{1, 0, append(be16(6, 10+2*0x80, 0, 0x80, 0x80), append(make([]byte, 2*0xE), append(be16(2), append(make([]byte, 2*(0x69-0xF)), append(be16(3), make([]byte, 2*0x16)...)...)...)...)...)})), winAnsi, []string{"\xE9"}, "2"},
+		{"no subtables, names in post", names.with("cmap", be16(0, 0)), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
+		{"only (3,2), names in post", names.with("cmap", cmapOf(subtable{3, 2, format4(map[int]int{0x8260: 1})})), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
+		{"broken (3,1), names in post", names.with("cmap", cmapOf(subtable{3, 1, broken})), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
+		{"part placed by points", fontOf(bar(0, 0), composite(part(xy, 2, 0, 0), part(1, 4, 3, 0)), bar(1, 0), bar(3, 0), bar(4, 0)).with("cmap", abc), winAnsi, []string{"A"}, "1+2"},
+		{"scaled offset", fontOf(bar(0, 0), composite(part(xy|8|0x800, 2, 200, 0, 1<<13)), bar(4, 0)).with("cmap", abc), winAnsi, []string{"A"}, "3"},
+		{"100 parts", fontOf(bar(0, 0), bar(1, 0), composite(many...)).with("cmap", abc), winAnsi, []string{"B"}, "3"},
+		{"9 levels", fontOf(nested...).with("cmap", cmapOf(subtable{3, 1, format4(map[int]int{'A': 10})})), winAnsi, []string{"A"}, "1"},
+		{"glyph of 70 KB", fontOf(bar(0, 0), bar(1, 14000), bar(2, 0)).with("cmap", abc), winAnsi, []string{"A", "B"}, "1 2"},
+		{"-2 contours", fontOf(bar(0, 0), bar(1, 0), bar(2, 0), minusTwo).with("cmap", abc), winAnsi, []string{"C"}, "1+3"},
+		{"(3,0) before (3,1)", plain.with("cmap", cmapOf(subtable{3, 0, format4(map[int]int{'A': 4})}, subtable{3, 1, format4(map[int]int{'A': 1})})), winAnsi, []string{"A"}, "1"},
+		{"(0,3) before (3,1)", plain.with("cmap", cmapOf(subtable{0, 3, format4(map[int]int{'A': 4})}, subtable{3, 1, format4(map[int]int{'A': 1})})), winAnsi, []string{"A"}, "1"},
+		{"name of glyph 4500", fontOf(lots...).with("post", post2(lotsNames...)).with("cmap", cmapOf(subtable{1, 0, format0(map[int]int{'B': 1})})), "/Encoding << /Differences [65 /n4499] >>", []string{"A", "B"}, "1 0"},
+		{"post with fewer glyphs", bars(8).with("post", post2(0, "foo", "bar", "baz")).with("cmap", cmapOf(subtable{3, 1, format4(map[int]int{0x410: 1})})), "/Encoding << /Differences [65 /foo /bar /baz] >>", []string{"A", "B", "C"}, "1 2 3"},
+		{"post with fewer glyphs, no cmap", bars(8).with("post", post2(0, 36, 37, 38)), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
+		{"short loca too long", short(bars(4).with("cmap", abc), 0, n, 2*n, 3*n, 4*n, 4*n, 4*n, 4*n, 4*n, 4*n, 4*n), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
+		{"short loca, bad entry", short(bars(4).with("cmap", abc), 99998, n, 2*n, 3*n, 4*n), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
+		{"short loca, out of order", short(bars(4).with("cmap", abc).with("glyf", swapped), 0, 3*n, 2*n, n, 4*n), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
+		{"long loca, out of order", bars(4).with("cmap", abc).with("glyf", swapped).with("loca", be16(0, 0, 0, 3*n, 0, 2*n, 0, n, 0, 4*n)), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
+	} {
+		if got := drawn(t, c.font, 32, c.extra, c.text...); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
 	}
 }

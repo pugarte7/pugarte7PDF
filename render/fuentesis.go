@@ -9,8 +9,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-
-	"golang.org/x/image/font/sfnt"
 )
 
 // Fuentes que el PDF no trae incrustadas. Se usan las del sistema con las mismas métricas que las 14 estándar
@@ -19,7 +17,7 @@ import (
 
 // fuenteSis es una fuente del sistema.
 type fuenteSis struct {
-	sf    *sfnt.Font
+	sf    *truetype
 	cmaps *cmapsTT
 }
 

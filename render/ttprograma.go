@@ -25,6 +25,8 @@ const (
 	maxPasosFuente = 1 << 27 // entre todos los glifos de una
 	maxPasosDoc    = 1 << 29 // entre todas las fuentes de un documento
 	maxPilaTT      = 1 << 14
+	maxPuntosTT    = 1<<16 - 1 // de un glifo con sus piezas: se numeran con 16 bits
+	maxHondoTT     = 64        // piezas dentro de piezas
 	maxGlyf        = 1 << 28
 	minMontadora   = 16 << 10 // octetos de fpgm
 )
@@ -73,7 +75,7 @@ type estadoTT struct {
 var estadoTTInicial = estadoTT{pv: vecTT{1, 0}, fv: vecTT{1, 0}, dv: vecTT{1, 0}, zp: [3]int{1, 1, 1}, vuelta: 1, minimo: 64,
 	corte: 68, voltea: true, base: 9, paso: 3, per: 64, umbal: 32}
 
-// maquinaTT ejecuta los programas de una fuente.
+// maquinaTT junta las piezas de los glifos de una fuente y ejecuta sus programas. Con fun nil, solo lo primero.
 type maquinaTT struct {
 	t       tablasTT
 	ppem    int
@@ -140,15 +142,16 @@ func (m *maquinaTT) copia() *maquinaTT {
 
 // ---------------------------------------------------------------- glifos
 
-// datosGlifo son los octetos del glifo g en glyf; nil si está vacío.
+// datosGlifo son los octetos del glifo g en glyf; nil si está vacío. Van de su posición en loca a la siguiente; si los glifos
+// no están en orden, la siguiente no dice dónde acaba, y se deja que lo digan sus propios datos.
 func (t tablasTT) datosGlifo(g int) []byte {
 	be := binary.BigEndian
-	glyf, loca := t["glyf"], t["loca"]
-	if g < 0 || len(t["head"]) < 52 {
+	glyf, loca, head := t["glyf"], t["loca"], t["head"]
+	if g < 0 || len(head) < 52 {
 		return nil
 	}
 	var a, b int
-	if be.Uint16(t["head"][50:]) != 0 {
+	if be.Uint16(head[50:]) != 0 {
 		if 4*g+8 > len(loca) {
 			return nil
 		}
@@ -159,7 +162,10 @@ func (t tablasTT) datosGlifo(g int) []byte {
 		}
 		a, b = 2*int(be.Uint16(loca[2*g:])), 2*int(be.Uint16(loca[2*g+2:]))
 	}
-	if a+10 > b || b > len(glyf) {
+	if b < a || b > len(glyf) {
+		b = len(glyf)
+	}
+	if a+10 > b {
 		return nil
 	}
 	return glyf[a:b]
@@ -168,29 +174,22 @@ func (t tablasTT) datosGlifo(g int) []byte {
 // fantasmas son los cuatro puntos de más de un glifo: origen y avance, en horizontal y en vertical.
 func (m *maquinaTT) fantasmas(g int, d []byte) [4]vecTT {
 	be := binary.BigEndian
-	hhea, hmtx := m.t["hhea"], m.t["hmtx"]
-	av, lsb, xmin := 0, 0, int(int16(be.Uint16(d[2:])))
-	if len(hhea) >= 36 {
-		if n := int(be.Uint16(hhea[34:])); n > 0 && 4*n <= len(hmtx) {
-			k := min(g, n-1)
-			av, lsb = int(be.Uint16(hmtx[4*k:])), int(int16(be.Uint16(hmtx[4*k+2:])))
-			if o := 4*n + 2*(g-n); g >= n && o+2 <= len(hmtx) {
-				lsb = int(int16(be.Uint16(hmtx[o:])))
-			}
-		}
+	av, lsb, hay := m.t.medidas(g)
+	x := 0.0
+	if hay {
+		x = float64(64 * (int(int16(be.Uint16(d[2:]))) - lsb))
 	}
-	x := float64(64 * (xmin - lsb))
 	return [4]vecTT{{x, 0}, {x + float64(64*av), 0}, {}, {}}
 }
 
-// glifo ejecuta el glifo g, con sus piezas, y deja sus puntos y sus fantasmas.
+// glifo junta el glifo g, con sus piezas, lo ejecuta y deja sus puntos y sus fantasmas.
 func (m *maquinaTT) glifo(g, hondo int) (z zonaTT, fan [4]vecTT, err error) {
 	be := binary.BigEndian
 	d := m.t.datosGlifo(g)
 	if d == nil {
 		return z, fan, nil
 	}
-	if m.pasos -= 16; hondo > 6 || m.pasos < 0 {
+	if m.pasos -= 16; hondo > maxHondoTT || m.pasos < 0 {
 		return z, fan, errTT
 	}
 	fan = m.fantasmas(g, d)
@@ -255,7 +254,7 @@ func (m *maquinaTT) glifo(g, hondo int) (z zonaTT, fan [4]vecTT, err error) {
 			if err != nil {
 				return z, fan, err
 			}
-			if len(z.act)+len(p.act) > 1<<15 {
+			if len(z.act)+len(p.act) > maxPuntosTT {
 				return z, fan, errTT
 			}
 			if fl&0x200 != 0 {
@@ -296,7 +295,7 @@ func (m *maquinaTT) glifo(g, hondo int) (z zonaTT, fan [4]vecTT, err error) {
 			prog = d[i+2 : i+2+n]
 		}
 	}
-	if len(prog) == 0 {
+	if len(prog) == 0 || m.fun == nil {
 		return z, fan, nil
 	}
 	n := len(z.act)
@@ -327,7 +326,7 @@ func puntosTT(d []byte, nc int) (z zonaTT, prog []byte, err error) {
 	ant := -1
 	for k := range nc {
 		f := int(be.Uint16(d[10+2*k:]))
-		if f < ant {
+		if f <= ant {
 			return z, nil, errTT
 		}
 		z.fin = append(z.fin, f)
@@ -336,7 +335,7 @@ func puntosTT(d []byte, nc int) (z zonaTT, prog []byte, err error) {
 	n := ant + 1
 	li := int(be.Uint16(d[i:]))
 	i += 2
-	if i+li > len(d) || n > 1<<15 {
+	if i+li > len(d) || n > maxPuntosTT {
 		return z, nil, errTT
 	}
 	prog = d[i : i+li]

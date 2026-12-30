@@ -2,7 +2,6 @@ package render
 
 import (
 	"bytes"
-	"encoding/binary"
 	"math"
 	"runtime"
 	"strconv"
@@ -11,15 +10,12 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/gofont/gobolditalic"
 	"golang.org/x/image/font/gofont/goitalic"
 	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/gofont/gomonobold"
 	"golang.org/x/image/font/gofont/goregular"
-	"golang.org/x/image/font/sfnt"
-	"golang.org/x/image/math/fixed"
 
 	"gopdf/pdf"
 )
@@ -56,14 +52,14 @@ type Tipo struct {
 	usada
 	rapidos  [256]atomic.Pointer[glifoRapido] // los últimos, por código (ver glifoDe)
 	tipo     int                              // 0 simple, 1 Type0, 3 Type3
-	sf       *sfnt.Font
-	prog     *programaFuente // CFF o Type 1 incrustado (si sfnt no lo lee)
+	sf       *truetype
+	prog     *programaFuente // CFF o Type 1 incrustado
 	cmaps    *cmapsTT        // las cmap de una TrueType incrustada
 	gidProg  [256]int
 	upem     float64
 	anchos   map[int]float64 // en milésimas
 	anchoDef float64
-	gid      [256]sfnt.GlyphIndex
+	gid      [256]int
 	runas    [256]rune
 	cidGid   []uint16
 	identGid bool
@@ -71,18 +67,16 @@ type Tipo struct {
 	// Escritura vertical: vector y avance por defecto, y los de cada CID (w1, vx, vy), en milésimas.
 	dw2       [2]float64
 	vert      map[int][3]float64
-	de14      bool                       // es una de las 14 estándar: se dibuja con su forma aunque /Widths diga otra cosa
-	susti     bool                       // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
-	aUnic     map[int]rune               // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
-	simbolica bool                       // TrueType simbólica: los códigos van directos a la cmap
-	porNombre map[string]sfnt.GlyphIndex // ver glifoPorNombre
-	post      []byte                     // la tabla post, si se tiene
-	mismoGid  bool                       // sustituida por la del mismo nombre: sin /ToUnicode, los CID son sus glifos
-	asia      *fuenteAsia                // para pasar de carácter a CID (ver fuenteasia.go)
-	deAsia    bool                       // sin incrustar: prog es el de asia
-	media     int                        // ver cidMedia
-	propia    bool                       // sustituta con su propia codificación (Symbol, ZapfDingbats)
-	falta     float64                    // ancho de los códigos que no están en /Widths (/MissingWidth)
+	de14      bool         // es una de las 14 estándar: se dibuja con su forma aunque /Widths diga otra cosa
+	susti     bool         // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
+	aUnic     map[int]rune // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
+	simbolica bool         // TrueType simbólica: los códigos van directos a la cmap
+	mismoGid  bool         // sustituida por la del mismo nombre: sin /ToUnicode, los CID son sus glifos
+	asia      *fuenteAsia  // para pasar de carácter a CID (ver fuenteasia.go)
+	deAsia    bool         // sin incrustar: prog es el de asia
+	media     int          // ver cidMedia
+	propia    bool         // sustituta con su propia codificación (Symbol, ZapfDingbats)
+	falta     float64      // ancho de los códigos que no están en /Widths (/MissingWidth)
 	// Type3
 	procs      map[int]*pdf.Stream
 	matriz     Matriz
@@ -94,7 +88,7 @@ type Tipo struct {
 }
 
 var (
-	fuentesGo     = map[string]*sfnt.Font{}
+	fuentesGo     = map[string]*truetype{}
 	fuentesGoOnce sync.Once
 )
 
@@ -104,16 +98,13 @@ func cargarFuentesGo() {
 			"regular": goregular.TTF, "bold": gobold.TTF, "italic": goitalic.TTF, "bolditalic": gobolditalic.TTF,
 			"mono": gomono.TTF, "monobold": gomonobold.TTF,
 		} {
-			f, err := sfnt.Parse(datos)
-			if err == nil {
-				fuentesGo[nombre] = f
-			}
+			fuentesGo[nombre], _ = abrirTrueType(datos, nil)
 		}
 	})
 }
 
 // fuenteGoPara elige una fuente Go parecida a la base pedida.
-func fuenteGoPara(base string) *sfnt.Font {
+func fuenteGoPara(base string) *truetype {
 	cargarFuentesGo()
 	b := strings.ToLower(base)
 	negrita := strings.Contains(b, "bold") || strings.Contains(b, "black") || strings.Contains(b, "heavy")
@@ -150,8 +141,8 @@ func (f *Tipo) octetos() int {
 	switch {
 	case f.prog != nil:
 		return f.prog.ocupa
-	case f.cmaps != nil:
-		return f.cmaps.ocupa
+	case f.sf != nil && !f.susti:
+		return f.sf.ocupa
 	}
 	return 0
 }
@@ -208,7 +199,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 	f := &Tipo{anchos: map[int]float64{}, glifos: map[int]*glifo{}, matriz: Matriz{0.001, 0, 0, 0.001, 0, 0}}
 	if fd == nil {
 		f.sustituir(d, nil, "Helvetica")
-		f.upem = float64(f.sf.UnitsPerEm())
+		f.upem = float64(f.sf.upem)
 		f.prepararSimple(d, nil, "Helvetica")
 		return f
 	}
@@ -285,9 +276,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		}
 	default:
 		fdesc := d.Dic(fd["FontDescriptor"])
-		if f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc); f.cmaps != nil {
-			f.post = f.cmaps.tt["post"]
-		}
+		f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
 		if f.sf == nil && f.prog == nil {
 			f.sustituir(d, fd, base)
 			f.de14 = sub == "Type1" && (anchosEstandar[base] != [256]uint16{} || strings.HasPrefix(base, "Courier"))
@@ -295,7 +284,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		f.prepararSimple(d, fd, base)
 	}
 	if f.sf != nil {
-		f.upem = float64(f.sf.UnitsPerEm())
+		f.upem = float64(f.sf.upem)
 	}
 	return f
 }
@@ -318,9 +307,6 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	e := estiloDe(base, flags)
 	if s := fuenteSustituta(base, e); s != nil {
 		f.sf = s.sf
-		if s.cmaps != nil {
-			f.post = s.cmaps.tt["post"]
-		}
 		if e.familia == "symbol" || e.familia == "dingbats" {
 			f.cmaps, f.propia = s.cmaps, true
 		}
@@ -329,9 +315,9 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	f.sf = fuenteGoPara(base)
 }
 
-// fuenteIncrustada lee el programa de fuente del descriptor: TrueType u OpenType con sfnt, y si no, CFF
-// (FontFile3) o Type 1 (FontFile) con los lectores propios.
-func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, *cmapsTT) {
+// fuenteIncrustada lee el programa de fuente del descriptor: TrueType u OpenType, y si no, CFF (FontFile3) o Type 1
+// (FontFile).
+func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*truetype, *programaFuente, *cmapsTT) {
 	if fdesc == nil {
 		return nil, nil, nil
 	}
@@ -350,7 +336,7 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 			p, err = leerType1(b)
 		} else {
 			if f, cm := abrirTrueType(b, &d.PasosFuentes); f != nil {
-				cm.ocupa = len(b)
+				f.ocupa = len(b)
 				return f, nil, cm
 			}
 			if cff := leerTablasTT(b)["CFF "]; cff != nil { // OpenType que sfnt no entiende: su CFF
@@ -529,7 +515,6 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		}
 	}
 	f.simbolica = simbolica
-	var buf sfnt.Buffer
 	for code := 0; code < 256; code++ {
 		r := runaDeNombre(nombres[code])
 		if r == 0 && nombres[code] == "" {
@@ -539,49 +524,46 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		if f.sf == nil {
 			continue
 		}
-		var g sfnt.GlyphIndex
+		g := 0
 		if f.propia {
 			// Symbol y ZapfDingbats: por nombre si /Differences lo dice; si no, por el código.
 			if dichos[code] && nombres[code] != "" {
-				if g = f.glifoPorNombre(&buf, nombres[code]); g == 0 && r != 0 {
-					g, _ = f.sf.GlyphIndex(&buf, r)
+				if g = f.sf.nombres()[nombres[code]]; g == 0 && r != 0 {
+					g = f.cmaps.runa(r)
 				}
 			}
 			if g == 0 {
-				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
+				g = f.cmaps.simbolo(code)
 			}
 			f.gid[code] = g
 			continue
 		}
-		if simbolica && f.cmaps != nil {
-			g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
-		}
-		if simbolica && g == 0 {
-			g, _ = f.sf.GlyphIndex(&buf, rune(0xF000+code))
-			if g == 0 {
-				g, _ = f.sf.GlyphIndex(&buf, rune(code))
+		if simbolica {
+			if f.cmaps != nil {
+				g = f.cmaps.simbolo(code)
+			} else if g = f.sf.cmaps.runa(rune(0xF000 + code)); g == 0 {
+				g = f.sf.cmaps.runa(rune(code))
 			}
 		}
 		if g == 0 && r != 0 {
-			g, _ = f.sf.GlyphIndex(&buf, r)
+			g = f.sf.cmaps.runa(r)
 		}
 		if g == 0 && nombres[code] != "" {
-			// Nombre de glifo en la tabla post de la fuente.
-			g = f.glifoPorNombre(&buf, nombres[code])
+			g = f.sf.nombres()[nombres[code]]
 			if g == 0 && marcada && f.cmaps != nil {
-				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
+				g = f.cmaps.simbolo(code)
 			}
 			if g == 0 && !f.susti && dichos[code] {
-				g = sfnt.GlyphIndex(glifoNumerado(nombres[code], f.sf.NumGlyphs()))
+				g = glifoNumerado(nombres[code], f.sf.ng)
 			}
 		}
 		if g == 0 && f.cmaps != nil {
-			g = sfnt.GlyphIndex(f.cmaps.runa(r))
+			g = f.cmaps.otra(r)
 			if g == 0 && (marcada || r == 0 || f.cmaps.unicode == nil) {
-				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
+				g = f.cmaps.simbolo(code)
 			}
-			if g == 0 && f.cmaps.vacia() && code < f.sf.NumGlyphs() {
-				g = sfnt.GlyphIndex(code) // sin cmap ni nombres: los códigos son los glifos
+			if g == 0 && f.cmaps.vacia() && code < f.sf.ng {
+				g = code // sin cmap ni nombres: los códigos son los glifos
 			}
 		}
 		f.gid[code] = g
@@ -613,61 +595,13 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 				}
 			}
 		}
-		upem := float64(f.sf.UnitsPerEm())
 		for code := 0; code < 256; code++ {
 			if _, ok := f.anchos[code]; ok || f.gid[code] == 0 {
 				continue
 			}
-			adv, err := f.sf.GlyphAdvance(&buf, f.gid[code], fixed.Int26_6(f.sf.UnitsPerEm())<<6, font.HintingNone)
-			if err == nil {
-				f.anchos[code] = float64(adv) / 64 / upem * 1000
-			}
+			f.anchos[code] = f.sf.avance(f.gid[code]) / float64(f.sf.upem) * 1000
 		}
 	}
-}
-
-// indicePost: el nombre que tiene un glifo en una tabla post de la versión 2. De 258 en adelante son los de la propia
-// tabla.
-func indicePost(post []byte, gi int) int {
-	if len(post) < 36+2*gi {
-		return -1
-	}
-	return int(binary.BigEndian.Uint16(post[34+2*gi:]))
-}
-
-// nombresPost: los nombres propios de una tabla post de la versión 2; nil si es otra. sfnt recorre la lista desde el
-// principio por cada uno que se le pide.
-func nombresPost(post []byte, glifos int) []string {
-	if len(post) < 34+2*glifos || binary.BigEndian.Uint32(post) != 0x20000 {
-		return nil
-	}
-	r := []string{}
-	for b := post[34+2*glifos:]; len(b) > 0 && len(b) > int(b[0]) && len(r) < 1<<15-258; b = b[1+int(b[0]):] {
-		r = append(r, string(b[1:1+int(b[0])]))
-	}
-	return r
-}
-
-// glifoPorNombre busca un nombre de glifo en la tabla post de la fuente.
-func (f *Tipo) glifoPorNombre(buf *sfnt.Buffer, nombre string) sfnt.GlyphIndex {
-	if f.porNombre == nil {
-		f.porNombre = map[string]sfnt.GlyphIndex{}
-		n := min(f.sf.NumGlyphs(), 4096)
-		propios := nombresPost(f.post, f.sf.NumGlyphs())
-		for gi := range n {
-			var nm string
-			var err error
-			if k := indicePost(f.post, gi); propios != nil && k >= 258 && k-258 < len(propios) {
-				nm = propios[k-258]
-			} else if nm, err = f.sf.GlyphName(buf, sfnt.GlyphIndex(gi)); err != nil {
-				break
-			}
-			if _, ya := f.porNombre[nm]; !ya {
-				f.porNombre[nm] = sfnt.GlyphIndex(gi)
-			}
-		}
-	}
-	return f.porNombre[nombre]
 }
 
 // glifoNumerado: los nombres que solo son un número de glifo (g123, glyph123, cid123, index123).
@@ -823,30 +757,29 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			}
 		}
 	} else if f.sf != nil {
-		var gid sfnt.GlyphIndex
+		gid := 0
 		sf, upem := f.sf, f.upem
 		switch {
 		case f.tipo == 1 && f.identGid:
-			gid = sfnt.GlyphIndex(code)
+			gid = code
 		case f.tipo == 1 && f.cidGid != nil:
 			if code < len(f.cidGid) {
-				gid = sfnt.GlyphIndex(f.cidGid[code])
+				gid = int(f.cidGid[code])
 			}
 		case f.tipo == 1 && f.mismoGid && f.aUnic[code] == 0:
-			gid = sfnt.GlyphIndex(code)
+			gid = code
 		case f.tipo == 1:
-			var buf sfnt.Buffer
 			r := rune(code)
 			if code >= baseUni {
 				r -= baseUni
 			} else if f.aUnic != nil {
 				r = f.aUnic[code]
 			}
-			if gid, _ = f.sf.GlyphIndex(&buf, r); gid == 0 && r > 0x7F {
+			if gid = f.sf.cmaps.runa(r); gid == 0 && r > 0x7F {
 				// Lo que no tiene la sustituta (chino, coreano...), de una que lo tiene casi todo.
 				if u := abrirSis("arialunicode"); u != nil {
-					if g, _ := u.sf.GlyphIndex(&buf, r); g != 0 {
-						gid, sf, upem = g, u.sf, float64(u.sf.UnitsPerEm())
+					if g := u.sf.cmaps.runa(r); g != 0 {
+						gid, sf, upem = g, u.sf, float64(u.sf.upem)
 					}
 				}
 			}
@@ -855,58 +788,18 @@ func (f *Tipo) glifoDe(code int) *glifo {
 				gid = f.gid[code]
 			}
 		}
-		propia := !f.susti && f.cmaps != nil && sf == f.sf
-		if (gid != 0 || !f.susti && f.gidCeroVale(code)) && !(propia && f.cmaps.tt.desmedido(int(gid))) {
-			var buf sfnt.Buffer
-			ppem := fixed.Int26_6(sf.UnitsPerEm()) << 6
-			segs, err := sf.LoadGlyph(&buf, gid, ppem, nil)
-			if err == nil {
-				s := 1 / (64 * upem)
-				t := g.tr
-				ex := s // escala horizontal
-				if f.susti && !f.de14 {
-					adv, err := sf.GlyphAdvance(&buf, gid, ppem, font.HintingNone)
-					w, dicho := f.anchos[f.cidDe(code)]
-					if f.tipo == 1 && !dicho {
-						w = f.anchoDef
-					}
-					if w /= 1000; err == nil && adv > 0 && w > 0 {
-						ex *= recortar(w/(float64(adv)*s), 0.5, 2)
-					}
+		if gid != 0 || !f.susti && f.gidCeroVale(code) {
+			ex := 1 / upem // escala horizontal
+			if f.susti && !f.de14 {
+				w, dicho := f.anchos[f.cidDe(code)]
+				if f.tipo == 1 && !dicho {
+					w = f.anchoDef
 				}
-				if !f.susti {
-					if k := f.cmaps.sangria(int(gid), 0); k != 0 {
-						for i := range segs {
-							for j := range segs[i].Args {
-								segs[i].Args[j].X += fixed.Int26_6(k * 64)
-							}
-						}
-					}
+				if av := sf.avance(gid); av > 0 && w > 0 {
+					ex *= recortar(w/1000/(av/upem), 0.5, 2)
 				}
-				var cx, cy float64
-				for _, sg := range segs {
-					a := sg.Args
-					switch sg.Op {
-					case sfnt.SegmentOpMoveTo:
-						t.Cerrar()
-						cx, cy = float64(a[0].X)*ex, -float64(a[0].Y)*s
-						t.Mover(cx, cy)
-					case sfnt.SegmentOpLineTo:
-						cx, cy = float64(a[0].X)*ex, -float64(a[0].Y)*s
-						t.Linea(cx, cy)
-					case sfnt.SegmentOpQuadTo:
-						qx, qy := float64(a[0].X)*ex, -float64(a[0].Y)*s
-						x, y := float64(a[1].X)*ex, -float64(a[1].Y)*s
-						t.Curva(cx+2.0/3*(qx-cx), cy+2.0/3*(qy-cy), x+2.0/3*(qx-x), y+2.0/3*(qy-y), x, y)
-						cx, cy = x, y
-					case sfnt.SegmentOpCubeTo:
-						x, y := float64(a[2].X)*ex, -float64(a[2].Y)*s
-						t.Curva(float64(a[0].X)*ex, -float64(a[0].Y)*s, float64(a[1].X)*ex, -float64(a[1].Y)*s, x, y)
-						cx, cy = x, y
-					}
-				}
-				t.Cerrar()
 			}
+			g.tr = sf.contorno(gid, ex, 1/upem)
 		}
 	}
 	// Tinta: área del contorno respecto a la caja ancho x 0,7 em.
