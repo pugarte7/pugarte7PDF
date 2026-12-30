@@ -302,7 +302,7 @@ func (it *Interprete) operadorApuntado(op []byte, ops []operando, fin int) {
 	}
 	if abre {
 		k := int32(-1)
-		if it.tr.Vacio() && it.recPend == 0 && len(it.pila) < 4000 {
+		if it.tr.Vacio() && it.recPend == 0 && len(it.pila) < maxPila {
 			k = int32(len(a.s.l))
 			a.s.l = append(a.s.l, salto{ini: previo, texto: -1})
 		}

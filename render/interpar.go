@@ -67,12 +67,13 @@ type cmdGrab struct {
 
 // instantanea: el estado del intérprete al empezar un trozo.
 type instantanea struct {
-	gs      Estado
-	pila    []Estado
-	marcas  []bool
-	oculto  int
-	recPend int
-	txt     textoActivo
+	gs         Estado
+	pila       []Estado
+	sinGuardar int
+	marcas     []bool
+	oculto     int
+	recPend    int
+	txt        textoActivo
 	// Trazado abierto al empezar: su cola y las partes de los trozos anteriores.
 	abierto        bool
 	ult            uint8
@@ -200,7 +201,7 @@ func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, 
 	}
 	s := &instantanea{gs: it.gs, oculto: it.oculto, recPend: it.recPend, txt: it.txt, abierto: abierto,
 		ult: it.tr.ultima(), hay: it.tr.hay, cx: it.tr.cx, cy: it.tr.cy, sx: it.tr.sx, sy: it.tr.sy, m: m}
-	s.pila = append([]Estado(nil), it.pila...)
+	s.pila, s.sinGuardar = append([]Estado(nil), it.pila...), it.sinGuardar
 	s.marcas = append([]bool(nil), it.marcas...)
 	if r := it.txt.recorte; r != nil {
 		s.txt.recorte = &Trazado{Ops: append([]uint8(nil), r.Ops...), P: append([]float64(nil), r.P...), hay: r.hay}
@@ -257,7 +258,7 @@ func (ip *interPar) desdeInstantanea(s *instantanea, dest *Lienzo) *Interprete {
 	h := &Interprete{doc: it.doc, dest: dest, recursos: it.recursos, c: it.c, prof: it.prof, activos: it.activos, trabajo: it.trabajo, pisados: it.pisados, pagina: it.pagina, borde: it.borde,
 		baseFija: it.baseFija, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, colorFijo: it.colorFijo, puntos: it.puntos}
 	h.gs = s.gs
-	h.pila = append([]Estado(nil), s.pila...)
+	h.pila, h.sinGuardar = append([]Estado(nil), s.pila...), s.sinGuardar
 	h.marcas = append([]bool(nil), s.marcas...)
 	h.oculto, h.recPend, h.txt = s.oculto, s.recPend, s.txt
 	if r := s.txt.recorte; r != nil {
@@ -498,7 +499,7 @@ func (ip *interPar) cortar() ([64]operando, int) {
 	it := ip.it
 	it.soloEstado = false
 	it.gs = s.gs
-	it.pila = append([]Estado(nil), s.pila...)
+	it.pila, it.sinGuardar = append([]Estado(nil), s.pila...), s.sinGuardar
 	it.marcas = append([]bool(nil), s.marcas...)
 	it.recorteCortado = false
 	it.recuperarRecortes()

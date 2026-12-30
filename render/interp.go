@@ -128,6 +128,7 @@ type Interprete struct {
 	dest        *Lienzo
 	gs          Estado
 	pila        []Estado
+	sinGuardar  int // los q que no cupieron en pila (ver maxPila)
 	recursos    pdf.Dict
 	// Contenido marcado abierto (true si es una sección /OC oculta) y cuántas ocultas hay abiertas.
 	marcas  []bool
@@ -201,6 +202,10 @@ func (it *Interprete) base() Matriz {
 // Profundidad máxima de formularios y patrones anidados. La norma no pone tope; lo que cuestan lo mide gastar.
 const profMax = 1024
 
+// maxPila: estados que se guardan con q. La norma no pone tope, pero un contenido de millones de q no puede llenar la
+// memoria: de los que no caben se lleva la cuenta, para que sus Q no saquen los de otros.
+const maxPila = 1 << 15
+
 // profHonda: a partir de aquí, lo que se rellena cuenta como trabajo (ver gastar). Con unos pocos niveles que se llaman diez veces
 // cada uno, el contenido no llega al tope y los rellenos tardan minutos.
 const profHonda = 5
@@ -209,8 +214,6 @@ func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recur
 	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(trabajoPagina), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
-	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).
-	it.pila = append(it.pila, it.gs)
 	return it
 }
 
@@ -346,6 +349,10 @@ func (it *Interprete) ejecutarSeguido(b []byte) {
 
 var sinLexPar = os.Getenv("GOPDF_SINLEXPAR") != ""
 
+// hacerSitio tira los operandos más antiguos de una lista llena y dice cuántos quedan: los de un operador son los que van
+// justo delante (7.8.2), y ninguno necesita tantos.
+func hacerSitio(ops *[64]operando) int { return copy(ops[:], ops[16:]) }
+
 // ejecutarDesde interpreta b desde i, con n operandos ya pendientes en ops.
 func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) {
 	ops := opsP
@@ -374,51 +381,57 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 		case c == '/':
 			nm, j := pdf.LeerNombre(b, i)
 			i = j
-			if n < len(ops) {
-				ops[n] = operando{t: tNombre, s: []byte(nm)}
-				n++
+			if n == len(ops) {
+				n = hacerSitio(ops)
 			}
+			ops[n] = operando{t: tNombre, s: []byte(nm)}
+			n++
 			continue
 		case c == '(':
 			s, j := pdf.LeerLiteral(b, i)
 			i = j
-			if n < len(ops) {
-				ops[n] = operando{t: tCadena, s: []byte(s)}
-				n++
+			if n == len(ops) {
+				n = hacerSitio(ops)
 			}
+			ops[n] = operando{t: tCadena, s: []byte(s)}
+			n++
 			continue
 		case c == '<':
 			if i+1 < len(b) && b[i+1] == '<' {
 				o, j := leerObjetoContenido(b, i)
 				i = j
-				if n < len(ops) {
-					ops[n] = operando{t: tObj, o: o}
-					n++
+				if n == len(ops) {
+					n = hacerSitio(ops)
 				}
+				ops[n] = operando{t: tObj, o: o}
+				n++
 				continue
 			}
 			s, j := pdf.LeerHex(b, i)
 			i = j
-			if n < len(ops) {
-				ops[n] = operando{t: tCadena, s: []byte(s)}
-				n++
+			if n == len(ops) {
+				n = hacerSitio(ops)
 			}
+			ops[n] = operando{t: tCadena, s: []byte(s)}
+			n++
 			continue
 		case c == '[':
 			if j := listaCruda(b, i); j > 0 {
-				if n < len(ops) {
-					ops[n] = operando{t: tLista, s: b[i:j:j]}
-					n++
+				if n == len(ops) {
+					n = hacerSitio(ops)
 				}
+				ops[n] = operando{t: tLista, s: b[i:j:j]}
+				n++
 				i = j
 				continue
 			}
 			o, j := leerObjetoContenido(b, i)
 			i = j
-			if n < len(ops) {
-				ops[n] = operando{t: tObj, o: o}
-				n++
+			if n == len(ops) {
+				n = hacerSitio(ops)
 			}
+			ops[n] = operando{t: tObj, o: o}
+			n++
 			continue
 		case c == ']' || c == '>' || c == ')' || c == '{' || c == '}':
 			i++
@@ -426,10 +439,11 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 		case c == '+' || c == '-' || c == '.' || (c >= '0' && c <= '9'):
 			v, j := leerNumeroRapido(b, i)
 			i = j
-			if n < len(ops) {
-				ops[n] = operando{t: tNum, n: v}
-				n++
+			if n == len(ops) {
+				n = hacerSitio(ops)
 			}
+			ops[n] = operando{t: tNum, n: v}
+			n++
 			continue
 		}
 		// Operador.
@@ -457,10 +471,11 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 		}
 		switch string(op) {
 		case "true", "false", "null":
-			if n < len(ops) {
-				ops[n] = operando{t: tOtro, n: b2f(string(op) == "true")}
-				n++
+			if n == len(ops) {
+				n = hacerSitio(ops)
 			}
+			ops[n] = operando{t: tOtro, n: b2f(string(op) == "true")}
+			n++
 			continue
 		}
 		if it.apunte != nil {
@@ -809,18 +824,22 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		it.recPend = 2
 	// ------------------------------------------------ estado
 	case "q":
+		if len(it.pila) >= maxPila {
+			it.sinGuardar++
+			break
+		}
 		marcado := gs.Rec != nil && !gs.Rec.compartido
 		if marcado {
 			gs.Rec.compartido = true
 		}
-		if len(it.pila) < 4096 {
-			it.pila = append(it.pila, *gs)
-			it.pila[len(it.pila)-1].recPropio = marcado || gs.recCortado
-			gs.recCortado = false
-			// (Los guiones se comparten: nadie cambia una lista ya puesta, d y gs ponen otra.)
-		}
-	case "Q":
-		if len(it.pila) > 0 {
+		it.pila = append(it.pila, *gs)
+		it.pila[len(it.pila)-1].recPropio = marcado || gs.recCortado
+		gs.recCortado = false
+		// (Los guiones se comparten: nadie cambia una lista ya puesta, d y gs ponen otra.)
+	case "Q": // una de más no hace nada
+		if it.sinGuardar > 0 {
+			it.sinGuardar--
+		} else if len(it.pila) > 0 {
 			it.gs = it.pila[len(it.pila)-1]
 			it.pila = it.pila[:len(it.pila)-1]
 			// El recorte solo era de dos por este q: vuelve a ser de uno.

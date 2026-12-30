@@ -113,6 +113,7 @@ func (a *adelanto) mirar(b []byte, recursos pdf.Dict, ctm Matriz, prof int) {
 	base := ctm
 	var patron pdf.Name // el del relleno, si aún no se ha mirado
 	var pila []Matriz
+	sinGuardar := 0
 	var fichas [8]int // dónde empiezan los últimos operandos
 	n := 0
 	for i := 0; i < len(b); {
@@ -147,11 +148,15 @@ func (a *adelanto) mirar(b []byte, recursos pdf.Dict, ctm Matriz, prof int) {
 			i = j
 			switch string(op) {
 			case "q":
-				if len(pila) < 4096 {
+				if len(pila) < maxPila {
 					pila = append(pila, ctm)
+				} else {
+					sinGuardar++
 				}
 			case "Q":
-				if k := len(pila) - 1; k >= 0 {
+				if sinGuardar > 0 {
+					sinGuardar--
+				} else if k := len(pila) - 1; k >= 0 {
 					ctm, pila = pila[k], pila[:k]
 				}
 			case "cm":

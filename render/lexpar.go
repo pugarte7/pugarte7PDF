@@ -887,13 +887,13 @@ func (it *Interprete) trazadoCod(cod uint8, v []float64) {
 // fichasOperandos pasa a ops, en su orden, los números t.nums[ni:ne] y los otros operandos t.otros[xi:xe],
 // que son los operandos de op (nil: no hay operador, el trozo se acaba). Con op, si es un operador de
 // trazado que puede leer sus números sin copiarlos, lo ejecuta y devuelve rapido. Los números seguidos sin
-// otros operandos delante se quedan sin copiar (pn) hasta que hace falta: así, con más de 64 operandos,
-// quedan los mismos que leyendo en secuencia.
+// otros operandos delante se quedan sin copiar (pn) hasta que hace falta. Con más de los que caben quedan, como
+// leyendo en secuencia, los últimos.
 func (it *Interprete) fichasOperandos(t *fichas, b []byte, ne, xe, ni, xi int, ops *[64]operando, m int, op []byte) (int, int, int, bool) {
 	nums := t.nums
 	pn := 0
 	volcar := func() {
-		for _, x := range nums[ni-pn : ni-pn+min(pn, len(ops)-m)] {
+		for _, x := range nums[ni-min(pn, len(ops)) : ni] {
 			ops[m] = operando{t: tNum, n: x}
 			m++
 		}
@@ -907,7 +907,10 @@ func (it *Interprete) fichasOperandos(t *fichas, b []byte, ne, xe, ni, xi int, o
 		if m == 0 {
 			pn += hasta - ni
 		} else {
-			for _, x := range nums[ni:min(hasta, ni+len(ops)-m)] {
+			for _, x := range nums[max(ni, hasta-len(ops)):hasta] {
+				if m == len(ops) {
+					m = hacerSitio(ops)
+				}
 				ops[m] = operando{t: tNum, n: x}
 				m++
 			}
@@ -919,10 +922,11 @@ func (it *Interprete) fichasOperandos(t *fichas, b []byte, ne, xe, ni, xi int, o
 		if pn > 0 {
 			volcar()
 		}
-		if m < len(ops) {
-			ops[m] = t.operandoOtro(b, xi)
-			m++
+		if m == len(ops) {
+			m = hacerSitio(ops)
 		}
+		ops[m] = t.operandoOtro(b, xi)
+		m++
 	}
 	numeros(ne)
 	if op != nil && m == 0 && pn <= len(ops) && !tiempos && !sinTrazadoRapido && it.trazadoRapido(op, nums[ni-pn:ni]) {
