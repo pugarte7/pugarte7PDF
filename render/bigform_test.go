@@ -164,3 +164,41 @@ func TestHugeNestedForm(t *testing.T) {
 		t.Errorf("the form is not drawn: %v", out[:3])
 	}
 }
+
+// Pieces are recorded faster than they are painted, and a few MB of text may give hundreds of geometry: what waits to be painted has a
+// limit, however small, and the drawing is the same.
+func TestRecordedPiecesHaveALimit(t *testing.T) {
+	oldU, oldMin, oldMax, oldLimit := umbralLexPar, trozoMin, trozoMax, maxGrabado
+	umbralLexPar, trozoMin, trozoMax = 1<<18, 16<<10, 16<<10
+	defer func() { umbralLexPar, trozoMin, trozoMax, maxGrabado = oldU, oldMin, oldMax, oldLimit }()
+	var b bytes.Buffer
+	b.WriteString("3 w 1 j 1 J 0 0 1 RG /Half gs\n")
+	for i := range 24000 {
+		fmt.Fprintf(&b, "%d %d m", i%1000, i*7%1000)
+		for j := range 20 {
+			fmt.Fprintf(&b, " %d %d l", (i*31+j*97)%1000, (i*17+j*53)%1000)
+		}
+		b.WriteString(" S\n")
+	}
+	var want []byte
+	for _, limit := range []int{1 << 40, 2 << 20, 0} {
+		d, p := docOf(t, "/ExtGState << /Half << /CA .5 >> >>", [2]string{"", b.String()})
+		maxGrabado, picoGrabado = limit, 0
+		before := cuentaInterPar.Load()
+		out := DibujarPagina(d, p, 300, 300, NuevasCaches())
+		if cuentaInterPar.Load() == before {
+			t.Fatal("not interpreted in pieces")
+		}
+		t.Logf("limit %d MB: up to %.1f MB recorded", limit>>20, float64(picoGrabado)/(1<<20))
+		if want == nil {
+			want = out
+			if picoGrabado < 24<<20 {
+				t.Errorf("only %d bytes were waiting: nothing is tested", picoGrabado)
+			}
+		} else if !bytes.Equal(want, out) {
+			t.Errorf("limit %d: another drawing", limit)
+		} else if picoGrabado > limit+12<<20 {
+			t.Errorf("limit %d: %d bytes recorded", limit, picoGrabado)
+		}
+	}
+}

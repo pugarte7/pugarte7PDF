@@ -212,6 +212,9 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	if c.grab != nil {
 		cov.retener()
 		p.Mascara.retener()
+		if cov != nil {
+			c.grab.peso += 4 * len(cov.A)
+		}
 		c.directo(func(d *Lienzo) { d.Componer(cov, lim, p) })
 		return
 	}
@@ -595,6 +598,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 		g.vaciarCola()
 		g.retenido = true
 		mascara.retener()
+		c.grab.peso += 4 * len(g.P)
 		c.directo(func(d *Lienzo) { d.ComponerLienzo(g, alfa, modo, mascara, lim) })
 		return
 	}

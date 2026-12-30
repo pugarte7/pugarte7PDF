@@ -716,6 +716,7 @@ func (c *Lienzo) sellar() {
 	if q := c.q; q != nil && len(q.elems) > 0 {
 		apuntarTipico(&tipicoSegs, len(q.segs))
 		apuntarTipico(&tipicoElems, len(q.elems))
+		c.grab.peso += 8*len(q.segs) + 4*len(q.cel) + int(unsafe.Sizeof(elemCola{}))*len(q.elems)
 		if p := q.compacta(); p != nil {
 			c.grab.cmds = append(c.grab.cmds, cmdGrab{cola: p})
 			q.segs, q.cel, q.elems, q.menudas = q.segs[:0], q.cel[:0], q.elems[:0], false

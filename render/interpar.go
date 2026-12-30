@@ -56,6 +56,7 @@ type parteTrazado struct {
 
 type grabacion struct {
 	cmds []cmdGrab
+	peso int // octetos, más o menos
 }
 
 // cmdGrab: una cola de pintura o una operación directa sobre el lienzo.
@@ -96,6 +97,7 @@ type trabajoTrozo struct {
 	// entonces está cortado, no se ensambla nunca (ver cortar).
 	aprobado chan struct{}
 	cortado  bool
+	peso     int // el de grab
 	// La pintura aplazada con la que acabó el trozo. Se pinta al ensamblarlo, salvo con dejarPend: entonces la
 	// sigue la pasada de estado (ver cortar).
 	pend       *pinturaPend
@@ -120,16 +122,49 @@ type interPar struct {
 	cerrado   bool
 	ultimo    *trabajoTrozo // el último repartido, aún sin aprobar
 	previo    *trabajoTrozo // el de antes, si tampoco lo está
+
+	mu        sync.Mutex
+	sitio     sync.Cond
+	grabado   int // octetos grabados y aún sin ensamblar
+	siguiente int // el trozo que toca ensamblar
 }
 
-// cuentaInterPar: contenidos que se han interpretado por trozos (para las pruebas).
-var cuentaInterPar atomic.Int64
+// maxGrabado: lo que puede haber grabado sin ensamblar. Con más, solo sigue el trozo que toca: de unos MB de contenido
+// pueden salir cientos de geometría, y se graba más deprisa de lo que se pinta.
+var maxGrabado = 512 << 20
+
+// esperarSitio espera a que se pueda grabar el trozo k. El que toca ensamblar no espera nunca.
+func (ip *interPar) esperarSitio(k int) {
+	ip.mu.Lock()
+	for ip.grabado > maxGrabado && k > ip.siguiente {
+		ip.sitio.Wait()
+	}
+	ip.mu.Unlock()
+}
+
+// ensamblado: tb ya está pintado.
+func (ip *interPar) ensamblado(tb *trabajoTrozo) {
+	tb.grab = nil
+	ip.mu.Lock()
+	ip.grabado -= tb.peso
+	ip.siguiente = tb.k + 1
+	ip.mu.Unlock()
+	ip.sitio.Broadcast()
+}
+
+// cuentaInterPar: contenidos que se han interpretado por trozos, y picoGrabado, lo más que ha habido grabado sin ensamblar
+// (para las pruebas).
+var (
+	cuentaInterPar atomic.Int64
+	picoGrabado    int
+)
 
 // nuevoInterPar prepara la interpretación por trozos de como mucho n trozos.
 func (it *Interprete) nuevoInterPar(n int) *interPar {
 	cuentaInterPar.Add(1)
 	ip := &interPar{it: it, real: it.dest, partes: make([]*parteTrazado, n),
 		trabajos: make(chan *trabajoTrozo, n), orden: make(chan *trabajoTrozo, n), fin: make(chan struct{})}
+	ip.sitio.L = &ip.mu
 	for k := range ip.partes {
 		ip.partes[k] = &parteTrazado{listo: make(chan struct{})}
 	}
@@ -244,6 +279,7 @@ type memoriaTrozo struct {
 
 // interpretar interpreta un trozo en un lienzo que graba y publica su parte del trazado.
 func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
+	ip.esperarSitio(tb.k)
 	marcaIP(tb.k, "trabajo")
 	defer marcaIP(tb.k, "fintrabajo")
 	defer close(tb.listo)
@@ -272,7 +308,11 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 			grab.q = nil
 			devolverCola(q)
 		}
-		tb.grab = grab.grab
+		tb.grab, tb.peso = grab.grab, grab.grab.peso
+		ip.mu.Lock()
+		ip.grabado += tb.peso
+		picoGrabado = max(picoGrabado, ip.grabado)
+		ip.mu.Unlock()
 		tb.suelta() // el ensamblador ya no necesita las fichas
 	} else {
 		// No se pudo grabar: lo hará el ensamblador. La parte del trazado hace falta ya (otros trozos
@@ -343,6 +383,7 @@ func (ip *interPar) ensamblar() {
 			if tb.fallo {
 				tb.suelta()
 			}
+			ip.ensamblado(tb)
 			continue
 		}
 		if panico == nil {
@@ -358,6 +399,7 @@ func (ip *interPar) ensamblar() {
 		if tb.fallo {
 			tb.suelta()
 		}
+		ip.ensamblado(tb)
 	}
 	if panico != nil {
 		ip.real.panicVuelo = panico // se relanza en el hilo del intérprete (ver esperarVuelo)
