@@ -76,3 +76,41 @@ func TestLengthTooLong(t *testing.T) {
 		}
 	}
 }
+
+// The offsets and numbers in the header of an object stream can be anything: what is outside its data is not an object.
+func TestObjStmHeader(t *testing.T) {
+	bodies := make([]string, 9) // with fewer they are not loaded ahead
+	for i := range bodies {
+		bodies[i] = fmt.Sprintf("%d 0 << /N %d >>", 10+i, i)
+	}
+	for _, header := range []string{"-300", "-5", "300", "2147483647", "3000000000", "4294967296", "9223372036854775807", "99999999999999999999"} {
+		bodies[3] = "13 " + header + " << /N 3 >>"
+		for _, ahead := range []bool{false, true} {
+			d, err := AbrirDatos(stmFile(bodies...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ahead {
+				d.PrecargarObjStms()
+			}
+			if o, ok := d.Obj(13).(Dict); ok {
+				t.Errorf("offset %s, ahead %v: there is an object %v", header, ahead, o)
+			}
+			if _, _, ok := d.bytesObj(13); ok {
+				t.Errorf("offset %s, ahead %v: there are bytes of an object", header, ahead)
+			}
+			if o, _ := d.Obj(14).(Dict); o["N"] != 4 {
+				t.Errorf("offset %s, ahead %v: the next object is %v", header, ahead, o)
+			}
+		}
+	}
+	// A number that is that of another object only in 32 bits.
+	bodies[3] = "4294967307 0 << /N 3 >>"
+	d, err := AbrirDatos(stmFile(bodies...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := d.objStream(113); st.nums[0] != 0 {
+		t.Errorf("object %d", st.nums[0])
+	}
+}

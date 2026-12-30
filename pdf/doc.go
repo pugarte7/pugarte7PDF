@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"slices"
@@ -827,6 +828,11 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 	if first > len(st.datos) {
 		st.err = errors.New("object stream inválido")
 	}
+	for k, off := range st.offs {
+		if off < 0 || int(off) >= len(st.datos) || st.nums[k] < 0 || st.nums[k] > maxObject {
+			st.nums[k], st.offs[k] = 0, 0 // no es ninguno, pero cuenta para los de detrás
+		}
+	}
 }
 
 // leerIndice lee de datos, lo que hay descomprimido, qué objetos lleva y dónde. Dice si están todos.
@@ -858,8 +864,11 @@ func (st *objStm) leerIndice(datos []byte, first, cuantos int, hayN bool) bool {
 			j2 = j3
 		}
 		i = j2
-		st.nums = append(st.nums, int32(na))
-		st.offs = append(st.offs, int32(first+nb))
+		st.nums = append(st.nums, int32(max(-1, min(maxObject+1, na))))
+		if nb < 0 {
+			nb = -1 - first
+		}
+		st.offs = append(st.offs, int32(min(math.MaxInt32, first+nb)))
 	}
 	return true
 }
@@ -926,7 +935,7 @@ func (d *Doc) precargar() {
 			defer wg.Done()
 			for n := a; n < b; n++ {
 				e := d.xref[n]
-				ok := e.tipo == 2 && int(e.off) < len(dir)
+				ok := e.tipo == 2 && e.off > 0 && int(e.off) < len(dir)
 				var st *objStm
 				k := int(e.idx)
 				if ok {
