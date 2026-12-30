@@ -234,8 +234,8 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			default:
 				f.identGid = true
 			}
-			// Una CIDFontType2 da números de glifo, también con los contornos CFF de una OpenType.
-			if f.prog != nil && d.Nombre(cid["Subtype"]) == "CIDFontType2" && f.cmaps != nil {
+			// Una CIDFontType2 da números de glifo, también con contornos CFF. Los de un CFF suelto, si trae /CIDToGIDMap.
+			if f.prog != nil && d.Nombre(cid["Subtype"]) == "CIDFontType2" && (f.cmaps != nil || f.cidGid != nil) {
 				f.prog.cids = nil
 			}
 		}

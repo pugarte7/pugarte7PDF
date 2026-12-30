@@ -448,6 +448,7 @@ func TestCFFCIDs(t *testing.T) {
 		{"bare, charset", "CIDFontType0", "", cids, false, 1200, 300},
 		{"bare, map of a type 2", "CIDFontType0", "/CIDToGIDMap 8 0 R", cids, false, 1200, 300},
 		{"bare, type 2", "CIDFontType2", "", cids, false, 1200, 300},
+		{"bare, type 2, map", "CIDFontType2", "/CIDToGIDMap 8 0 R", cids, false, 701, 100},
 	} {
 		b := c.font.bytes()
 		if c.wrapped {
