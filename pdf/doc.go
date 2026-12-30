@@ -145,7 +145,7 @@ func (d *Doc) EnSegundoPlano(f func()) {
 }
 
 func (d *Doc) ponerEntrada(num int, e entrada) {
-	if num < 0 || num > 1<<28 {
+	if num < 0 || num > maxObject {
 		return
 	}
 	if num >= len(d.xref) {
@@ -527,17 +527,13 @@ func (d *Doc) recuperarComprimidos(tr Dict, suyas []entrada) Dict {
 		}
 		for k, m := range st.nums {
 			m := int(m)
-			if m <= 0 || m > 1<<28 || esStm[m] {
+			if m <= 0 || esStm[m] {
 				continue // un object stream no puede ir dentro de otro
 			}
 			if m < len(suyas) && suyas[m].tipo != 0 {
 				continue
 			}
-			if m >= len(d.xref) {
-				nx := make([]entrada, m*2+16)
-				copy(nx, d.xref)
-				d.xref = nx
-			}
+			d.xref = growTable(d.xref, m)
 			if e := d.xref[m]; e.tipo != 1 || e.off < off {
 				d.xref[m] = entrada{off: int64(n), idx: int32(k), tipo: 2}
 			}

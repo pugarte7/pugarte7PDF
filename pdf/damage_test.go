@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"fmt"
+	"runtime"
 	"testing"
 )
 
@@ -193,6 +194,29 @@ func TestPredictorRowSize(t *testing.T) {
 			if b, err := Decodificar(s, d); err != nil || len(b) > len(data) {
 				t.Errorf("predictor %d of %v: %d bytes, %v", predictor, p, len(b), err)
 			}
+		}
+	}
+}
+
+// One object with a huge number does not take a table as long as it.
+func TestHighObjectNumbers(t *testing.T) {
+	const high = 1 << 24
+	inStm := newFile().page(150, "").obj(4, streamOf("/Type /ObjStm /N 1 /First 11", fmt.Sprintf("%d 0  << /N 1 >>", high)))
+	inStm.WriteString("trailer << /Root 1 0 R >>\n")
+	loose := newFile().page(150, "").obj(high, "<< /N 1 >>")
+	loose.WriteString("trailer << /Root 1 0 R >>\n")
+	table := newFile().page(150, "").obj(high, "<< /N 1 >>")
+	for name, data := range map[string][]byte{
+		"in an object stream": inStm.Bytes(),
+		"without a table":     loose.Bytes(),
+		"in a table":          table.end(table.table("", 1, 2, 3, high)),
+	} {
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		w := widthOf(t, data)
+		runtime.ReadMemStats(&b)
+		if used := (b.TotalAlloc - a.TotalAlloc) >> 20; w != 150 || used > 8 {
+			t.Errorf("%s: a page %v wide, %d MB", name, w, used)
 		}
 	}
 }
