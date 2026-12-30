@@ -2,9 +2,11 @@ package render
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"gopdf/pdf"
@@ -282,6 +284,133 @@ func TestSmallMeshCanvas(t *testing.T) {
 		}
 		if p := l.P[4*((20-l.R.Y0)*l.R.W()+25-l.R.X0):]; p[3] != 1 || p[0] != 1 {
 			t.Errorf("in %v nothing is painted at (25, 20)", lim)
+		}
+	}
+}
+
+// countedGray counts how many colours it is asked for.
+type countedGray struct {
+	esGray
+	n *atomic.Int64
+}
+
+func (e countedGray) RGB(c []float64) (float32, float32, float32) {
+	e.n.Add(1)
+	return e.esGray.RGB(c)
+}
+
+// Of the pieces of a mesh that lie one over another the last one is seen, and the colours of what is under it are not worked out.
+func TestHiddenTriangles(t *testing.T) {
+	const side, row = 100, 80
+	type corner struct{ x, y, c float64 }
+	r := rand.New(rand.NewSource(3))
+	for _, c := range []struct {
+		name    string
+		kind, n int
+		size    int // of the pieces, out of 65535
+		batches int // that the pieces are painted in
+	}{
+		{"triangles", 4, 300, 65535, 1},
+		{"small triangles", 4, 40000, 5000, 3},
+		{"lattice", 5, 10, 65535, 1},
+		{"patches", 6, 60, 65535, 1},
+	} {
+		var w bitWriter
+		cx, cy := 32768, 32768
+		point := func() (v corner) {
+			x := min(65535, max(0, cx+r.Intn(c.size+1)-c.size/2))
+			y := min(65535, max(0, cy+r.Intn(c.size+1)-c.size/2))
+			w.put(uint64(x), 16)
+			w.put(uint64(y), 16)
+			return corner{x: float64(x) / 65535 * side, y: float64(y) / 65535 * side}
+		}
+		colour := func() float64 {
+			v := 1 + r.Intn(255)
+			w.put(uint64(v), 8)
+			return float64(v) / 255
+		}
+		vertex := func(flag int) corner {
+			if c.kind == 4 {
+				w.put(uint64(flag), 8)
+			}
+			v := point()
+			v.c = colour()
+			return v
+		}
+		var tris [][3]corner
+		switch c.kind {
+		case 4:
+			var p, q, s corner
+			for k := range c.n {
+				f := r.Intn(4)
+				if k == 0 {
+					f = 0
+				}
+				switch f {
+				case 0:
+					cx, cy = r.Intn(65536), r.Intn(65536)
+					p, q, s = vertex(0), vertex(r.Intn(4)), vertex(r.Intn(4))
+				case 1:
+					p, q, s = q, s, vertex(1)
+				case 2:
+					q, s = s, vertex(2)
+				case 3: // there is no such flag
+					vertex(3)
+					continue
+				}
+				tris = append(tris, [3]corner{p, q, s})
+			}
+		case 5:
+			var above []corner
+			for range c.n {
+				var here []corner
+				for range row {
+					here = append(here, vertex(0))
+				}
+				for i := 0; i+1 < len(above); i++ {
+					tris = append(tris, [3]corner{above[i], above[i+1], here[i]}, [3]corner{above[i+1], here[i+1], here[i]})
+				}
+				above = here
+			}
+		case 6:
+			for range c.n {
+				w.put(0, 8)
+				for range 12 {
+					point()
+				}
+				for range 4 {
+					colour()
+				}
+			}
+		}
+		var want [side * side]float64
+		for _, v := range tris {
+			p, q, s := v[0], v[1], v[2]
+			den := (q.y-s.y)*(p.x-s.x) + (s.x-q.x)*(p.y-s.y)
+			for y := int(min(p.y, q.y, s.y)); y < side && y <= int(max(p.y, q.y, s.y)); y++ {
+				for x := int(min(p.x, q.x, s.x)); x < side && x <= int(max(p.x, q.x, s.x)); x++ {
+					px, py := float64(x)+.5-s.x, float64(y)+.5-s.y
+					w0, w1 := ((q.y-s.y)*px+(s.x-q.x)*py)/den, ((s.y-p.y)*px+(p.x-s.x)*py)/den
+					if w2 := 1 - w0 - w1; min(w0, w1, w2) >= -1e-9 {
+						want[y*side+x] = w0*p.c + w1*q.c + w2*s.c
+					}
+				}
+			}
+		}
+		n := new(atomic.Int64)
+		sh := &Sombreado{Tipo: c.kind, Esp: countedGray{n: n}, St: &pdf.Stream{Dict: pdf.Dict{}, Raw: w.b}, Dict: pdf.Dict{"BitsPerFlag": 8,
+			"BitsPerCoordinate": 16, "BitsPerComponent": 8, "VerticesPerRow": row, "Decode": pdf.Array{0, side, 0, side, 0, 1}}}
+		l := (&Interprete{doc: pdfAnotaciones(t, ""), c: NuevasCaches()}).mallaEnLienzoSin(sh, Identidad, IRect{0, 0, side, side})
+		if l == nil || l.R != (IRect{0, 0, side, side}) {
+			t.Fatalf("%s: it is not drawn in the whole page", c.name)
+		}
+		for i := 0; i < len(want) && tris != nil; i++ {
+			if d := float64(l.P[4*i]) - want[i]; d*d > 1e-10 || l.P[4*i+3] != float32(math.Ceil(want[i])) {
+				t.Fatalf("%s: %v at (%d, %d) instead of %v", c.name, l.P[4*i:4*i+4], i%side, i/side, want[i])
+			}
+		}
+		if got := n.Load(); got > int64(c.batches*len(want)) {
+			t.Errorf("%s: %d colours worked out for %d pixels", c.name, got, len(want))
 		}
 	}
 }
