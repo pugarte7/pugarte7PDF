@@ -2,9 +2,12 @@ package render
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"reflect"
+	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -74,22 +77,30 @@ type activo struct {
 // a sí mismo, y no acabaría) o si hay demasiados anidados. Después hay que llamar a salir.
 func (it *Interprete) entrar(s *pdf.Stream) bool {
 	if it.prof >= profMax {
-		return false
+		return it.negar()
 	}
 	for a := it.activos; a != nil; a = a.padre {
 		if a.s == s {
-			return false
+			return it.negar()
 		}
 	}
 	a := &activo{s: s, padre: it.activos}
 	if it.prof > 0 && it.trabajo != nil {
 		_, a.repetido = it.trabajo.vistos.LoadOrStore(s, struct{}{})
 		if a.repetido && !it.gastar(64+int64(len(s.Raw))) {
-			return false
+			return it.negar()
 		}
 	}
 	it.activos = a
 	return true
+}
+
+// negar cuenta un contenido que se queda sin ejecutar: lo que lo lleva dentro ha salido distinto de como saldría en otro sitio.
+func (it *Interprete) negar() bool {
+	if it.trabajo != nil {
+		it.trabajo.negados.Add(1)
+	}
+	return false
 }
 
 // maxTrabajo y plazoTrabajo: lo que se repite dentro de otros contenidos (octetos, y píxeles de los grupos) deja de ejecutarse
@@ -103,10 +114,12 @@ var plazoTrabajo = 10 * time.Second
 // maxFormas: los formularios que da tiempo a ejecutar en plazoTrabajo, tirando por lo alto.
 const maxFormas = 1 << 22
 
-// trabajoPagina: lo gastado en una página (o en una banda), y los contenidos que ya se han ejecutado dentro de otros.
+// trabajoPagina: lo gastado en una página (o en una banda), los contenidos que ya se han ejecutado dentro de otros y las máscaras.
 type trabajoPagina struct {
-	gastado atomic.Int64
-	vistos  sync.Map
+	gastado  atomic.Int64
+	negados  atomic.Int64 // ver negar
+	vistos   sync.Map
+	mascaras memoMascaras
 }
 
 // repite dice si lo que se está ejecutando es una repetición (ver activo).
@@ -271,26 +284,116 @@ func (it *Interprete) conCopia(usos uso) bool {
 	return it.puntos > 0 || usos&usoGrupos != 0 && it.vecesRaiz().grupos > maxEnSitio
 }
 
-// mascHecha: la máscara cov de sm, hecha con esa CTM para los píxeles lim.
-type mascHecha struct {
-	sm  pdf.Dict
-	ctm Matriz
-	lim IRect
-	cov *Cobertura
+// claveMascara: lo que decide cómo sale una máscara.
+type claveMascara struct {
+	g                *pdf.Stream
+	alfa             bool
+	bc               string
+	tr               any
+	recursos         uintptr
+	ctm              Matriz
+	lim              IRect
+	puntos           int
+	fino, sobre      float64
+	alDoble, enGlifo bool
 }
 
-// mascaraSuave da la máscara de un /SMask de ExtGState con la CTM actual. Si es una de las últimas no se dibuja otra vez:
-// con máscaras dentro de máscaras, cada nivel que la repite multiplicaría el trabajo de todos los de dentro.
+type mascHecha struct {
+	cov *Cobertura
+	vez int // la última que se pidió
+}
+
+// memoMascaras: las máscaras de una página, de una banda o de un azulejo. Un contenido las elige una y otra vez, y con máscaras dentro
+// de máscaras cada nivel que usa dos multiplicaría por dos el trabajo de todos los de dentro.
+type memoMascaras struct {
+	mu      sync.Mutex
+	hechas  map[claveMascara]*mascHecha
+	vez     int
+	octetos int
+}
+
+// maxBytesMascaras: lo que se guarda de máscaras, entre todos los hilos. Con más se sueltan las que hace más que no se piden.
+var maxBytesMascaras = 128 << 20
+
+// mascaraSuave da la máscara de un /SMask de ExtGState con la CTM actual.
 func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
-	h := mascHecha{sm: sm, ctm: it.gs.CTM, lim: it.limite()}
-	for _, u := range it.ultMasc {
-		if u.cov != nil && u.ctm == h.ctm && u.lim == h.lim && reflect.ValueOf(u.sm).Pointer() == reflect.ValueOf(sm).Pointer() {
-			return u.cov
+	d := it.doc
+	g := d.Str(sm["G"])
+	if g == nil {
+		return nil
+	}
+	k := claveMascara{g: g, alfa: d.Nombre(sm["S"]) == "Alpha", recursos: reflect.ValueOf(it.recursos).Pointer(), ctm: it.gs.CTM, lim: it.limite(),
+		puntos: it.puntos, fino: it.gs.Estilo.fino, sobre: it.sobre, alDoble: it.alDoble, enGlifo: it.enGlifo}
+	if bc := d.Nums(sm["BC"]); len(bc) > 0 {
+		k.bc = fmt.Sprint(bc)
+	}
+	if tr := sm["TR"]; tr != nil {
+		var ok bool
+		if k.tr, ok = claveObj(tr); !ok {
+			k.tr = reflect.ValueOf(sm).Pointer()
 		}
 	}
-	h.cov = it.dibujarMascara(sm)
-	it.ultMasc[1], it.ultMasc[0] = it.ultMasc[0], h
-	return h.cov
+	t := it.trabajo
+	m := &t.mascaras
+	m.mu.Lock()
+	m.vez++
+	if h := m.hechas[k]; h != nil {
+		h.vez = m.vez
+		m.mu.Unlock()
+		return h.cov
+	}
+	m.mu.Unlock()
+	negados := t.negados.Load()
+	cov := it.dibujarMascara(sm)
+	if t.negados.Load() == negados {
+		m.guardar(k, cov, it.enBandas != nil || it.puntos > 0)
+	}
+	return cov
+}
+
+// guardar deja cov para quien la vuelva a pedir. unHilo: solo la van a usar en este, y hay otros con otras.
+func (m *memoMascaras) guardar(k claveMascara, cov *Cobertura, unHilo bool) {
+	tope := maxBytesMascaras
+	if unHilo {
+		tope /= runtime.NumCPU()
+	} else {
+		cov.retener() // ya: luego la pueden estar usando varios (ver interpar.go)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.hechas == nil {
+		m.hechas = map[claveMascara]*mascHecha{}
+	}
+	if m.hechas[k] != nil {
+		return // la ha hecho a la vez otro hilo
+	}
+	m.hechas[k] = &mascHecha{cov, m.vez}
+	if m.octetos += cov.octetos(); m.octetos <= tope {
+		return
+	}
+	for _, k := range slices.SortedFunc(maps.Keys(m.hechas), func(a, b claveMascara) int { return m.hechas[a].vez - m.hechas[b].vez }) {
+		if m.octetos <= tope/2 {
+			break
+		}
+		m.octetos -= m.hechas[k].cov.octetos()
+		delete(m.hechas, k)
+	}
+}
+
+// octetos: los que ocupa, o los que ocupará entera, y los de su entrada.
+func (c *Cobertura) octetos() int { return 4*c.R.W()*c.R.H() + 512 }
+
+// soltar devuelve la memoria de las máscaras, cuando ya no queda nada por pintar con ellas.
+func (m *memoMascaras) soltar() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, h := range m.hechas {
+		if h.cov.poca != nil {
+			h.cov.poca.Soltar()
+		}
+		h.cov.Soltar()
+	}
+	m.hechas, m.octetos = nil, 0
 }
 
 // sinNada: un contenido con nada más que q, Q y blancos.
@@ -307,9 +410,6 @@ func sinNada(b []byte) bool {
 func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	d := it.doc
 	g := d.Str(sm["G"])
-	if g == nil {
-		return nil
-	}
 	lum := d.Nombre(sm["S"]) != "Alpha"
 	// Basta con lo que deja ver el recorte: mientras valga esta máscara solo puede encoger, y Q devuelve los dos a la vez.
 	todo := it.limite()
@@ -377,14 +477,13 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 		patrones := it.base().Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})
 		h.baseFija, h.puntos = &patrones, 0
 	}
-	h.gs.Estilo.fino = float64(it.puntos / f)
-	h.lienzoVacio, h.soloForma, h.soloAlfa = !sobreFondo, false, false
+	h.gs.Estilo.fino = it.gs.Estilo.fino / float64(f)
+	h.lienzoVacio, h.soloForma, h.soloAlfa, h.colorFijo = !sobreFondo, false, false, false
 	h.formulario(g)
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
 	grande := lim
 	lim = l.R
 	cov := &Cobertura{R: lim, A: pedirCov(lim.W() * lim.H())}
-	it.covs.apuntar(cov)
 	paralelo(0, lim.H(), lim.W()*lim.H(), func(ya, yb int) {
 		ant, antTr := float32(-1), float32(0) // el último valor y lo que da en /TR: suele haber muchos seguidos iguales
 		for i := ya * lim.W(); i < yb*lim.W(); i++ {
