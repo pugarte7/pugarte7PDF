@@ -41,7 +41,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		h.borde = it.borde
 	}
 	h.txt.tm, h.txt.tlm = Identidad, Identidad
-	h.enGlifo = it.enGlifo
+	h.enGlifo, h.velado = it.enGlifo, it.velado
 	if it.puntos > 0 {
 		h.covs = it.covs // en un azulejo, lo de dentro de los grupos acaba también con él
 	}
@@ -188,6 +188,10 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	}
 	if it.prof > 0 && !it.gastar(int64(min(lim.W()*lim.H(), 1<<20)/16)) {
 		return
+	}
+	if !it.velado && (it.gs.AlfaR < 1 || it.gs.Modo != FNormal || it.gs.Mascara != nil) {
+		it.velado = true
+		defer func() { it.velado = false }()
 	}
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
 	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || usaOpacidad(d, recursos) || !aislado && usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
@@ -342,7 +346,7 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 		h.baseFija, h.puntos = &patrones, 0
 	}
 	h.gs.Estilo.fino = float64(it.puntos / f)
-	h.lienzoVacio = true
+	h.lienzoVacio, h.velado = true, true
 	h.formulario(g, nil)
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
 	grande := lim
@@ -420,8 +424,8 @@ func (it *Interprete) estadoGrupo(ctm Matriz, rec *Recorte) Estado {
 // huellaHeredada resume la parte del estado que un grupo hereda y puede usar sin fijarla.
 func (it *Interprete) huellaHeredada() string {
 	g := &it.gs
-	return fmt.Sprintf("%T%v%v%p|%T%v%v%p|%v|%p%v", g.Relleno.Esp, g.Relleno.C, [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, g.Relleno.Patron,
-		g.Trazo.Esp, g.Trazo.C, [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam)
+	return fmt.Sprintf("%T%v%v%p|%T%v%v%p|%v|%p%v|%p%v", g.Relleno.Esp, g.Relleno.C, [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, g.Relleno.Patron,
+		g.Trazo.Esp, g.Trazo.C, [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam, g.transfer, it.velado)
 }
 
 // grupoRemuestreado dibuja un grupo aislado pequeño a partir de una copia hecha una sola vez a una escala

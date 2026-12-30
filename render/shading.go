@@ -101,10 +101,17 @@ func (it *Interprete) pintarSombreado(sh *Sombreado, ctm Matriz, lim IRect, cov 
 		if f == nil {
 			return
 		}
+		if it.transfers(&it.gs.Relleno) {
+			f = &transferred{f, it.gs.transfer}
+		}
 		it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
 	case 4, 5, 6, 7:
 		l := it.mallaEnLienzo(sh, ctm, lim)
 		if l == nil {
+			return
+		}
+		if it.transfers(&it.gs.Relleno) {
+			it.dest.Componer(cov, lim, Pintura{Fuente: &transferred{&fuenteLienzo{l}, it.gs.transfer}, Alfa: alfa, Modo: it.gs.Modo})
 			return
 		}
 		if cov != nil && it.gs.Mascara == nil {

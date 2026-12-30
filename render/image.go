@@ -66,6 +66,10 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	if img == nil {
 		return
 	}
+	if t := it.gs.transfer; t != nil && s.Dict["SMask"] != nil { // no es del todo opaca (11.7.5.2)
+		it.gs.transfer = nil
+		defer func() { it.gs.transfer = t }()
+	}
 	borde := ctm
 	if img.exacta && it.sinPareja(s) {
 		borde = bordeSuave(exacta, ctm, pix, it.pagina)
@@ -244,7 +248,8 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 		if it.gs.Relleno.Patron == nil && sinColor(it.gs.Relleno.Esp) {
 			return
 		}
-		f.col = [3]float32{it.gs.Relleno.r, it.gs.Relleno.g, it.gs.Relleno.b}
+		s := it.solid(&it.gs.Relleno)
+		f.col = [3]float32{s.R, s.G, s.B}
 		if it.gs.Relleno.Patron != nil {
 			// Máscara pintada con un patrón: se usa la máscara como cobertura.
 			mc := &Cobertura{R: cov.R, A: make([]float32, len(cov.A))}
@@ -259,7 +264,11 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 			return
 		}
 	}
-	it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
+	p := Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()}
+	if !img.mascara && it.transfers(&it.gs.Relleno) {
+		p.Fuente = &transferred{f, it.gs.transfer}
+	}
+	it.dest.Componer(cov, lim, p)
 }
 
 // cubre dice si el cuadrado unidad, llevado por m sin girarlo, tapa enteros los píxeles r.

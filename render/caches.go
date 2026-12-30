@@ -31,6 +31,7 @@ type Caches struct {
 	gruposRem  map[grupoRemClave]*Lienzo
 	mallas     map[mallaClave]*Lienzo
 	degradados map[gradientKey]*gradientTable
+	transfers  map[any]*transferFunction
 	// Trozos hechos de las tablas de degradados.
 	trozosDegradado atomic.Int64
 
@@ -248,6 +249,7 @@ func NuevasCaches() *Caches {
 		gruposRem:  map[grupoRemClave]*Lienzo{},
 		mallas:     map[mallaClave]*Lienzo{},
 		degradados: map[gradientKey]*gradientTable{},
+		transfers:  map[any]*transferFunction{},
 	}
 }
 

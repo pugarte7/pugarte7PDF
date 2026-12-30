@@ -81,6 +81,7 @@ type Estado struct {
 	Modo       Fusion
 	Mascara    *Cobertura
 	Texto      EstadoTexto
+	transfer   *transferFunction // /TR o /TR2, si cambia algo
 }
 
 // Interprete ejecuta un stream de contenido sobre un lienzo.
@@ -97,6 +98,7 @@ type Interprete struct {
 	liso      rellenoLiso // ver juntas.go
 	soloAlfa  bool        // sin modos de fusión: solo importa la opacidad (ver grupoFundido)
 	soloForma bool        // sin opacidades, máscaras ni modos (ver exclusionforma.go)
+	velado    bool        // dentro de un grupo que no se pinta opaco (ver transfers)
 	puntos    int         // si no es cero, la página se dibuja punto a punto, con estos de lado por píxel (ver puntoapunto.go)
 	alDoble   bool        // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
 	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).
@@ -1414,8 +1416,7 @@ func (it *Interprete) pintarPunto(f *formaPunto, x, y float64) bool {
 	if it.gs.AlfaT <= 0 {
 		return true
 	}
-	c := &it.gs.Trazo
-	return it.dest.encolarPunto(r, f, x, y, Solida{c.r, c.g, c.b}, it.gs.AlfaT)
+	return it.dest.encolarPunto(r, f, x, y, it.solid(&it.gs.Trazo), it.gs.AlfaT)
 }
 
 func (it *Interprete) trazarAparte(lim, caja IRect) bool {
@@ -1512,10 +1513,11 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 			}
 			return
 		}
+		f = it.transferredPattern(f, col)
 	} else if sinColor(col.Esp) {
 		return
 	} else {
-		f = Solida{col.r, col.g, col.b}
+		f = it.solid(col)
 	}
 	it.dest.Componer(cov, cov.R, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
 }
@@ -1684,6 +1686,10 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 			} else {
 				gs.Modo = FNormal
 			}
+		case "TR", "TR2":
+			if k == "TR2" || ext["TR2"] == nil {
+				gs.transfer = it.c.transfer(d, v)
+			}
 		case "SMask":
 			if d.Nombre(v) == "None" {
 				gs.Mascara = nil
@@ -1761,7 +1767,7 @@ func (it *Interprete) pinturaEnCola(col *Color, caja IRect, siempre bool) (Solid
 	if gs.Modo != FNormal || gs.Mascara != nil || col.Patron != nil || sinColor(col.Esp) {
 		return Solida{}, nil, false
 	}
-	s := Solida{col.r, col.g, col.b}
+	s := it.solid(col)
 	if gs.Rec.esRect() || !siempre && gs.Rec.libre(caja) {
 		return s, nil, true
 	}
@@ -1778,7 +1784,7 @@ func (it *Interprete) pinturaEncolable(col *Color, caja IRect) (Solida, bool) {
 	if sinColor(col.Esp) {
 		return Solida{}, false
 	}
-	return Solida{col.r, col.g, col.b}, true
+	return it.solid(col), true
 }
 
 // convexoContiene dice si el trazado actual es un único polígono convexo que contiene el rectángulo r entero
