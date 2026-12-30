@@ -351,7 +351,7 @@ func leerCmapsTT(b []byte) *cmapsTT {
 	for i := 0; i < int(be.Uint16(b[2:])) && 12+8*i <= len(b); i++ {
 		e := b[4+8*i:]
 		p, s, o := be.Uint16(e), be.Uint16(e[2:]), uint64(be.Uint32(e[4:]))
-		if o+6 > uint64(len(b)) {
+		if o+6 > uint64(len(b)) || slices.Index([]uint16{0, 2, 4, 6, 8, 10, 12, 13}, be.Uint16(b[o:])) < 0 {
 			continue
 		}
 		switch {
@@ -421,7 +421,7 @@ func (c *cmapsTT) otra(r rune) int {
 	return buscarCmap(c.simbolos, uint32(r))
 }
 
-// buscarCmap busca un código en una subtabla (formatos 0, 4, 6 y 12); 0 si no está o la subtabla está rota.
+// buscarCmap busca un código en una subtabla; 0 si no está o la subtabla está rota.
 func buscarCmap(b []byte, c uint32) int {
 	if len(b) < 6 {
 		return 0
@@ -433,44 +433,83 @@ func buscarCmap(b []byte, c uint32) int {
 		}
 		return int(be.Uint16(b[o:]))
 	}
-	switch be.Uint16(b) {
+	// rango: el código número i de un tramo, cuyos glifos están en o (0: no hay lista) y a los que se suma delta.
+	rango := func(o, i, delta int) int {
+		if o == 0 {
+			return (i + delta) & 0xFFFF
+		}
+		if g := u16(o + 2*i); g != 0 {
+			return (g + delta) & 0xFFFF
+		}
+		return 0
+	}
+	switch formato := be.Uint16(b); formato {
 	case 0:
 		if c < 256 && 6+int(c) < len(b) {
 			return int(b[6+c])
+		}
+	case 2:
+		// El octeto alto elige un tramo de octetos bajos; los que no son el alto de nada van solos, por el primer tramo.
+		k := u16(6 + 2*int(c>>8&0xFF))
+		if c < 256 && u16(6+2*int(c)) != 0 || c >= 256 && k == 0 || c > 0xFFFF {
+			return 0
+		}
+		o := 6 + 512 + k
+		if c < 256 {
+			o = 6 + 512
+		}
+		if i := int(c&0xFF) - u16(o); i >= 0 && i < u16(o+2) {
+			return rango(o+6+u16(o+6), i, u16(o+4))
 		}
 	case 4:
 		if c > 0xFFFF {
 			return 0
 		}
 		n, code := u16(6)/2, int(c)
-		// Segmentos ordenados por su último código.
+		// Segmentos ordenados por su último código. Si son pocos y no sale, se miran todos: los hay desordenados.
 		k := sort.Search(n, func(i int) bool { return u16(14+2*i) >= code })
-		if k == n {
+		dentro := func(k int) bool { return k < n && u16(16+2*n+2*k) <= code && code <= u16(14+2*k) }
+		if !dentro(k) && n <= min(256, (len(b)-16)/8) {
+			for k = 0; k < n && !dentro(k); k++ {
+			}
+		}
+		if !dentro(k) {
 			return 0
 		}
 		ini, delta, ro := u16(16+2*n+2*k), u16(16+4*n+2*k), u16(16+6*n+2*k)
-		if code < ini {
-			return 0
-		}
 		if ro == 0 {
-			return (code + delta) & 0xFFFF
+			return rango(0, code, delta)
 		}
-		if g := u16(16 + 6*n + 2*k + ro + 2*(code-ini)); g != 0 {
-			return (g + delta) & 0xFFFF
-		}
+		return rango(16+6*n+2*k+ro, code-ini, delta)
 	case 6:
 		if k := int(c) - u16(6); k >= 0 && k < u16(8) {
 			return u16(10 + 2*k)
 		}
-	case 12:
-		if len(b) < 16 {
+	case 10:
+		if len(b) < 20 {
 			return 0
 		}
-		n := min(int(be.Uint32(b[12:])), (len(b)-16)/12)
-		k := sort.Search(n, func(i int) bool { return be.Uint32(b[20+12*i:]) >= c })
+		if ini := be.Uint32(b[12:]); c >= ini && c-ini < be.Uint32(b[16:]) {
+			return u16(20 + 2*int(c-ini))
+		}
+	case 8, 12, 13:
+		o := 12 // donde está cuántos tramos hay
+		if formato == 8 {
+			o += 8192
+		}
+		if len(b) < o+4 {
+			return 0
+		}
+		n := min(int(be.Uint32(b[o:])), (len(b)-o-4)/12)
+		b = b[o+4:]
+		k := sort.Search(n, func(i int) bool { return be.Uint32(b[12*i+4:]) >= c })
 		if k < n {
-			if ini := be.Uint32(b[16+12*k:]); c >= ini {
-				return int((be.Uint32(b[24+12*k:]) + c - ini) & 0xFFFF)
+			if ini := be.Uint32(b[12*k:]); c >= ini {
+				g := be.Uint32(b[12*k+8:])
+				if formato != 13 { // en el 13, todo el tramo es el mismo glifo
+					g += c - ini
+				}
+				return int(g & 0xFFFF)
 			}
 		}
 	}

@@ -346,3 +346,30 @@ func TestGlyphsByCode(t *testing.T) {
 		}
 	}
 }
+
+func TestCmapFormats(t *testing.T) {
+	groups := be16(0, 2, 0, 'A', 0, 'B', 0, 1, 0, 'C', 0, 'C', 0, 3) // two groups: first code, last code, first glyph
+	same := be16(0, 2, 0, 'A', 0, 'B', 0, 2, 0, 'C', 0, 'C', 0, 1)
+	keys := make([]byte, 512)
+	keys[2*0x81+1] = 8 // 81 is the high byte of two-byte codes, and uses the second range
+	for _, c := range []struct {
+		name string
+		b    []byte
+		want string
+	}{
+		// Ranges of low bytes: first code, how many, idDelta and distance to the glyphs.
+		{"2", slices.Concat(be16(2, 0, 0), keys, be16('A', 3, 0, 10, 'A', 1, 0, 8), be16(1, 2, 3, 4)), "1 2 3 -"},
+		{"4, out of order", be16(4, 40, 0, 6, 0, 0, 0, 'C', 'B', 0xFFFF, 0, 'C', 'A', 0xFFFF, 3-'C', 1-'A', 1, 0, 0, 0), "1 2 3 -"},
+		{"8", slices.Concat(be16(8, 0, 0, 0, 0, 0), make([]byte, 8192), groups), "1 2 3 -"},
+		{"10", be16(10, 0, 0, 0, 0, 0, 0, 'A', 0, 3, 1, 2, 3), "1 2 3 -"},
+		{"13", slices.Concat(be16(13, 0, 0, 0, 0, 0), same), "2 2 1 -"},
+	} {
+		if got := drawn(t, bars(5).with("cmap", cmapOf(subtable{3, 1, c.b})), 32, "/Encoding /WinAnsiEncoding", "A", "B", "C", "D"); got != c.want {
+			t.Errorf("format %s: %s, want %s", c.name, got, c.want)
+		}
+	}
+	two := slices.Concat(be16(2, 0, 0), keys, be16('A', 3, 0, 10, 'A', 1, 0, 8), be16(1, 2, 3, 4))
+	if a, b := buscarCmap(two, 0x8141), buscarCmap(two, 0x4141); a != 4 || b != 0 {
+		t.Errorf("format 2: 8141 gives %d, want 4; 4141 gives %d, want 0", a, b)
+	}
+}
