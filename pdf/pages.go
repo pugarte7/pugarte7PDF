@@ -3,6 +3,7 @@ package pdf
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"time"
 )
@@ -239,7 +240,7 @@ func (d *Doc) Pagina(n int) (*Pagina, error) {
 func (d *Doc) Contenido(p *Pagina) ([]byte, error) {
 	switch c := d.Resolver(p.Dict["Contents"]).(type) {
 	case *Stream:
-		return Decodificar(c, d)
+		return d.Contents(c, math.MaxInt)
 	case Array:
 		// Se juntan con una sola copia (y ninguna si solo hay uno): con contenidos de cientos de MB, crecer
 		// a base de append los copia varias veces.
@@ -255,7 +256,7 @@ func (d *Doc) Contenido(p *Pagina) ([]byte, error) {
 			b, ok := vistos[s]
 			if !ok {
 				var err error
-				if b, err = Decodificar(s, d); err != nil {
+				if b, err = d.Contents(s, math.MaxInt); err != nil {
 					continue
 				}
 				vistos[s] = b

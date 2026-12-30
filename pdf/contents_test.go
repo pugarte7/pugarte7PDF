@@ -14,7 +14,7 @@ func TestRepeatedContents(t *testing.T) {
 	const size, times = 4 << 20, 40
 	var z bytes.Buffer
 	w := zlib.NewWriter(&z)
-	w.Write(bytes.Repeat([]byte(" "), size))
+	w.Write(bytes.Repeat([]byte("q Q\n"), size/4))
 	w.Close()
 	d, err := AbrirDatos([]byte("%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
 		"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents [" + strings.Repeat("4 0 R ", times) + "] >>\nendobj\n" +

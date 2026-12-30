@@ -142,18 +142,21 @@ func (d *Doc) soloFlate(s *Stream) *Stream {
 	if k < 1 || fs[k] != "FlateDecode" && fs[k] != "Fl" || !sinPredictor(d, ps[k]) {
 		return s
 	}
-	antes := &Stream{Dict: Dict{}, Raw: s.Raw}
+	b, err := decodificar(primeros(s, fs, ps, k), d, s.Tope())
+	if err != nil {
+		return s
+	}
+	return &Stream{Dict: Dict{"Filter": Name("FlateDecode")}, Raw: b}
+}
+
+// primeros es s solo con los k primeros de sus filtros.
+func primeros(s *Stream, fs []Name, ps []Dict, k int) *Stream {
 	var f, p Array
 	for i := range k {
 		f = append(f, fs[i])
 		p = append(p, ps[i])
 	}
-	antes.Dict["Filter"], antes.Dict["DecodeParms"] = f, p
-	b, err := decodificar(antes, d, s.Tope())
-	if err != nil {
-		return s
-	}
-	return &Stream{Dict: Dict{"Filter": Name("FlateDecode")}, Raw: b}
+	return &Stream{Dict: Dict{"Filter": f, "DecodeParms": p}, Raw: s.Raw}
 }
 
 func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {

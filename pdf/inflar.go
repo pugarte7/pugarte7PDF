@@ -1850,10 +1850,10 @@ func inicioDeflate(datos []byte) int64 {
 	return 0
 }
 
-// muyComprimido: los primeros 64 KB dan más de cien veces lo que ocupan.
+// muyComprimido: los primeros 64 KB, o la dieciseisava parte, dan más de cien veces lo que ocupan.
 func muyComprimido(datos []byte) bool {
-	const n = 64 << 10
-	o := salidaTrozo{post: make([]byte, 0, 1<<20)}
+	n := min(64<<10, max(8<<10, len(datos)/16))
+	o := salidaTrozo{post: make([]byte, 0, 16*n)}
 	_, err := descomprimirTrozo(datos[:min(n, len(datos))], inicioDeflate(datos), -1, true, &o, 100*n)
 	return err == errMucho
 }

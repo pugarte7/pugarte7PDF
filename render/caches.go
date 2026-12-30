@@ -290,7 +290,7 @@ func (c *Caches) contenidoVivo(d *pdf.Doc, s *pdf.Stream) *contenidoDec {
 			}
 			s = solo
 		}
-		b, _ := pdf.DecodificarHasta(s, d, maxContenidoForm)
+		b, _ := d.Contents(s, maxContenidoForm)
 		return &contenidoDec{b: b}
 	}, func(v *contenidoDec) { c.marcar(&v.usada) })
 }
