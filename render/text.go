@@ -1313,6 +1313,10 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 			covT = Rasterizar(l, lim, false)
 		}
 	}
+	var hueco *Cobertura
+	if relleno && covT != nil && it.trazoTransparente() {
+		hueco = it.sinHuecos(covT, &it.gs.Trazo)
+	}
 	if relleno && covT == nil {
 		// Sin aplanarla aquí: lo hace cada núcleo al pintar.
 		r := caja.Pixeles()
@@ -1329,9 +1333,9 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		ps, it.tr.bufP = tr.aplanarOps(tr.Ops, tr.P, m, tolGlifo(m), it.tr.bufOut[:0], it.tr.bufP[:0])
 		it.tr.bufOut = ps
 		LineasRelleno(ps, l)
-		if covT != nil && it.trazoTransparente() {
+		if hueco != nil {
 			if cov := Rasterizar(l, lim, false); cov != nil {
-				quitar(cov, covT)
+				quitar(cov, hueco)
 				it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
 			}
 			// Como los rellenos: con pintura lisa el glifo va a la cola y no obliga a pintar lo encolado.

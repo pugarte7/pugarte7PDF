@@ -205,6 +205,11 @@ type Pintura struct {
 	Alfa    float32
 	Modo    Fusion
 	Mascara *Cobertura // máscara suave en coordenadas de dispositivo (nil: ninguna)
+	// Lo que hace falta saber en un grupo de exclusión, que separa la forma de la opacidad (11.6.4). El alfa de la fuente es forma,
+	// salvo si es Blanda (el de una /SMask) o lleva cosas que no son opacas: entonces la da el de Forma, con la cobertura.
+	AlfaForma bool // Alfa, Mascara y la /SMask son forma
+	Blanda    bool
+	Forma     *Lienzo
 }
 
 // Componer pinta la fuente donde dice la cobertura (nil = todo lim).
@@ -223,7 +228,7 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	if cov != nil {
 		r = r.Interseca(cov.R)
 	}
-	if p.Mascara != nil {
+	if p.Mascara != nil && !c.ko {
 		r = r.Interseca(p.Mascara.R)
 	}
 	if r.Vacio() || p.Alfa <= 0 && !c.ko { // en un grupo de exclusión, lo transparente también borra
@@ -602,6 +607,11 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 		c.directo(func(d *Lienzo) { d.ComponerLienzo(g, alfa, modo, mascara, lim) })
 		return
 	}
+	if c.ko {
+		g.vaciarCola()
+		c.Componer(nil, lim.Interseca(g.R), Pintura{Fuente: &fuenteLienzo{g}, Alfa: alfa, Modo: modo, Mascara: mascara})
+		return
+	}
 	c.vaciarCola()
 	c.ultimo = nil
 	g.vaciarCola()
@@ -616,7 +626,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 		cuentaLienzo.Add(1)
 		pixLienzo.Add(int64(r.W() * r.H()))
 	}
-	conBordes := c.bordes && !c.ko && mascara != nil && mascara.rec != nil && mascara.rec.fb != nil && modo == FNormal
+	conBordes := c.bordes && mascara != nil && mascara.rec != nil && mascara.rec.fb != nil && modo == FNormal
 	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
 		var arreglos []arregloBorde
 		for y := ya; y < yb; y++ {
@@ -629,7 +639,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 			if conBordes {
 				arreglos = c.antesDeBorde(mascara.rec, y, r.X0, mk[:r.W()], alfa, src, nil, arreglos[:0])
 			}
-			if modo == FNormal && !c.ko && alfa == 1 && mk == nil {
+			if modo == FNormal && alfa == 1 && mk == nil {
 				componerPremul(dst, src[:4*r.W()])
 				continue
 			}
@@ -643,12 +653,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 				if mk != nil {
 					a *= mk[x]
 				}
-				if a <= 0 && !c.ko {
-					continue
-				}
-				if c.ko {
-					inv := 1 / ag
-					c.excluir(r.X0+x, y, [3]float32{s[0] * inv, s[1] * inv, s[2] * inv}, ag, a*inv, modo)
+				if a <= 0 {
 					continue
 				}
 				d := dst[4*x : 4*x+4 : 4*x+4]

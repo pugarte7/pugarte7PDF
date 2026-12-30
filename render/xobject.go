@@ -37,7 +37,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		gs.Rec.compartido = true
 	}
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos}
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos, soloForma: it.soloForma, soloAlfa: it.soloAlfa}
 	if dest == it.dest {
 		h.borde = it.borde
 	}
@@ -154,7 +154,7 @@ func (it *Interprete) formulario(s *pdf.Stream) {
 	contenido := it.c.contenidoVivo(d, s)
 	vacio := it.lienzoVacio
 	it.lienzoVacio = false
-	if it.soloForma || d.Nombre(grupo["S"]) != "Transparency" {
+	if d.Nombre(grupo["S"]) != "Transparency" {
 		gs := it.gs
 		gs.CTM = ctm
 		it.enSuSitio(gs, recursos, contenido, caja)
@@ -162,7 +162,12 @@ func (it *Interprete) formulario(s *pdf.Stream) {
 	}
 	excluye, _ := d.Resolver(grupo["K"]).(bool)
 	aislado, _ := d.Resolver(grupo["I"]).(bool)
-	usos := it.c.usos(d, recursos)
+	usos := it.usosAqui(recursos)
+	if it.soloForma {
+		excluye, aislado, usos = false, true, 0
+	} else if usos&(usoFusion|usoOpacidad) == 0 {
+		excluye = false // lo opaco tapa lo que tiene debajo de todas formas
+	}
 	conCopia := aislado && !excluye && it.conCopia(usos)
 	// Un grupo que se compone en modo normal, opaco y sin máscara da lo mismo que dibujar en su sitio lo que lleva, si eso
 	// no se funde con lo de debajo de otra manera por estar aparte: porque no usa otros modos, porque el grupo no es aislado y le toca
@@ -181,13 +186,13 @@ func (it *Interprete) formulario(s *pdf.Stream) {
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
 	fondo := !aislado && usos&usoFusion != 0
 	switch {
-	case it.dest.ko && (it.gs.AlfaR <= 0 || usos&usoOpacidad != 0 || fondo):
-		it.grupoEnExclusion(ctm, lim, recursos, contenido.todo(), caja, excluye, aislado)
+	case it.dest.ko:
+		it.grupoEnExclusion(ctm, lim, recursos, contenido.todo(), caja, excluye, usos&usoOpacidad == 0, fondo)
 		return
-	case !it.dest.ko && !aislado && it.gs.Modo == FNormal && (excluye || fondo):
+	case !aislado && it.gs.Modo == FNormal && (excluye || fondo):
 		it.grupoSobreFondo(ctm, lim, recursos, contenido.todo(), caja, excluye)
 		return
-	case !it.dest.ko && fondo:
+	case fondo:
 		it.grupoFundido(ctm, lim, recursos, contenido.todo(), caja, excluye)
 		return
 	case conCopia && it.puntos > 0:
@@ -199,7 +204,7 @@ func (it *Interprete) formulario(s *pdf.Stream) {
 			return
 		}
 	}
-	if aislado && !excluye && !it.soloAlfa && it.puntos == 0 && !it.dest.ko && it.grupoDoble(ctm, lim, recursos, contenido, caja) {
+	if aislado && !excluye && !it.soloAlfa && !it.soloForma && it.puntos == 0 && it.grupoDoble(ctm, lim, recursos, contenido, caja) {
 		return
 	}
 	g := NuevoLienzo(lim)
@@ -208,11 +213,11 @@ func (it *Interprete) formulario(s *pdf.Stream) {
 	h := it.subinterprete(g, it.estadoGrupo(ctm, it.gs.Rec), recursos)
 	h.tomarMemoria()
 	defer h.devolverMemoria()
-	h.borde, h.soloAlfa = it.borde, it.soloAlfa
+	h.borde = it.borde
 	h.baseFija = &ctm
 	h.recortarCaja(caja)
 	h.ejecutarContenido(contenido)
-	if it.puntos > 0 && it.dest.grab == nil && !it.dest.ko && !g.ko && !g.R.Vacio() {
+	if it.puntos > 0 && it.dest.grab == nil && !g.ko && !g.R.Vacio() {
 		g.vaciarCola()
 		it.dest.componerPuntos(g, Matriz{1, 0, 0, 1, -float64(g.R.X0), -float64(g.R.Y0)}, it.gs.AlfaR, it.gs.Modo, filtroPuntos{masc: it.gs.Mascara}, lim.Interseca(it.dest.R))
 	} else {
@@ -221,12 +226,23 @@ func (it *Interprete) formulario(s *pdf.Stream) {
 	g.Liberar()
 }
 
+// usosAqui son los de un contenido con esos recursos que hereda los patrones del estado.
+func (it *Interprete) usosAqui(recursos pdf.Dict) uso {
+	u := it.c.usos(it.doc, recursos)
+	for _, p := range [...]*Patron{it.gs.Relleno.Patron, it.gs.Trazo.Patron} {
+		if p != nil {
+			u |= it.c.usos(it.doc, p.Recursos)
+		}
+	}
+	return u
+}
+
 // enSuSitio ejecuta el contenido de un formulario sobre el mismo lienzo, con ese estado.
 func (it *Interprete) enSuSitio(gs Estado, recursos pdf.Dict, contenido *contenidoDec, caja []float64) {
 	h := it.subinterprete(it.dest, gs, recursos)
 	h.tomarMemoria()
 	defer h.devolverMemoria()
-	h.baseFija, h.soloForma, h.soloAlfa = &gs.CTM, it.soloForma, it.soloAlfa
+	h.baseFija = &gs.CTM
 	h.recortarCaja(caja)
 	h.ejecutarContenido(contenido)
 }
@@ -249,7 +265,7 @@ var maxEnSitio = 1 << 16
 // no se acabaría (fractales); y no si puede llevar un patrón de quien lo llama, que está fijo en la página. Punto a punto, siempre:
 // allí se lee sin promediar.
 func (it *Interprete) conCopia(usos uso) bool {
-	if it.soloAlfa || sinCacheGrupos || it.gs.Relleno.Patron != nil || it.gs.Trazo.Patron != nil {
+	if it.soloAlfa || it.dest.ko || sinCacheGrupos || it.gs.Relleno.Patron != nil || it.gs.Trazo.Patron != nil {
 		return false
 	}
 	return it.puntos > 0 || usos&usoGrupos != 0 && it.vecesRaiz().grupos > maxEnSitio
@@ -356,7 +372,7 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 		h.baseFija, h.puntos = &patrones, 0
 	}
 	h.gs.Estilo.fino = float64(it.puntos / f)
-	h.lienzoVacio = true
+	h.lienzoVacio, h.soloForma, h.soloAlfa = true, false, false
 	h.formulario(g)
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
 	grande := lim
@@ -416,7 +432,7 @@ func (it *Interprete) estadoGrupo(ctm Matriz, rec *Recorte) Estado {
 	g.Rec = rec
 	g.AlfaR, g.AlfaT = 1, 1
 	g.Modo = FNormal
-	g.Mascara = nil
+	g.Mascara, g.apartadas = nil, nil
 	return g
 }
 
@@ -431,15 +447,16 @@ type heredado struct {
 	masGuiones uint64 // la huella de los que no caben
 	texto      EstadoTexto
 	recursos   uintptr
+	alfaForma  bool
 	fijo       bool // ver colorFijo
 	glifo      bool // ver enGlifo
 }
 
 func (it *Interprete) heredado(s *pdf.Stream) heredado {
 	g, e := &it.gs, &it.gs.Estilo
-	h := heredado{espR: claveEspacio(g.Relleno.Esp), espT: claveEspacio(g.Trazo.Esp), r: [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b},
+	h := heredado{espR: idEspacio(g.Relleno.Esp), espT: idEspacio(g.Trazo.Esp), r: [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b},
 		t: [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, estilo: [4]float64{e.Ancho, e.fino, e.Inglete, e.Fase}, cap: e.Cap, join: e.Join,
-		nGuiones: len(e.Guiones), texto: g.Texto, fijo: it.colorFijo, glifo: it.enGlifo}
+		nGuiones: len(e.Guiones), texto: g.Texto, alfaForma: g.alfaForma, fijo: it.colorFijo, glifo: it.enGlifo}
 	for _, v := range e.Guiones[copy(h.guiones[:], e.Guiones):] {
 		h.masGuiones = (h.masGuiones ^ math.Float64bits(v)) * 0x9E3779B97F4A7C15
 		h.masGuiones ^= h.masGuiones >> 32
@@ -450,8 +467,8 @@ func (it *Interprete) heredado(s *pdf.Stream) heredado {
 	return h
 }
 
-// claveEspacio da algo que identifica un espacio de color y se puede comparar.
-func claveEspacio(e EspacioColor) any {
+// idEspacio da algo que identifica un espacio de color y se puede comparar.
+func idEspacio(e EspacioColor) any {
 	if reflect.ValueOf(e).Comparable() {
 		return e
 	}

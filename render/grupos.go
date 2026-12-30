@@ -10,24 +10,60 @@ import (
 
 // componerExcluyente es Componer en un lienzo de un grupo de exclusión: cada elemento se compone con el fondo
 // inicial del grupo (c.baseKO, o transparente si es nil), no con los elementos anteriores, y sustituye a lo
-// que hubiera en la medida de su forma (la cobertura). La opacidad (alfa, máscara) no es forma: un elemento a
-// medio transparente también borra los de debajo.
+// que hubiera en la medida de su forma. La opacidad no es forma: un elemento a medio transparente también borra
+// los de debajo.
 func (c *Lienzo) componerExcluyente(cov *Cobertura, r IRect, p Pintura) {
-	src := make([]float32, 4*r.W())
-	for y := r.Y0; y < r.Y1; y++ {
-		p.Fuente.Fila(y, r.X0, r.X1, src)
-		for x := r.X0; x < r.X1; x++ {
-			f := float32(1)
-			if cov != nil {
-				f = cov.A[(y-cov.R.Y0)*cov.R.W()+(x-cov.R.X0)]
+	filas := func(ya, yb int) {
+		src := make([]float32, 4*r.W())
+		for y := ya; y < yb; y++ {
+			p.Fuente.Fila(y, r.X0, r.X1, src)
+			for x := r.X0; x < r.X1; x++ {
+				f, q, k := float32(1), float32(1), p.Alfa*p.Mascara.en(x, y) // la forma y la opacidad del objeto, y las del estado
+				if cov != nil {
+					f = min(cov.A[(y-cov.R.Y0)*cov.R.W()+(x-cov.R.X0)], 1)
+				}
+				s := src[4*(x-r.X0) : 4*(x-r.X0)+4]
+				if l := p.Forma; l != nil {
+					a := f * s[3]
+					if f = l.P[4*((y-l.R.Y0)*l.R.W()+x-l.R.X0)+3]; f > 0 {
+						q = min(a/f, 1)
+					}
+				} else if p.Blanda {
+					k *= s[3]
+				} else {
+					f *= s[3]
+				}
+				if p.AlfaForma {
+					f *= k
+				} else {
+					q *= k
+				}
+				c.excluir(x, y, [3]float32{s[0], s[1], s[2]}, f, q, p.Modo)
 			}
-			s := src[4*(x-r.X0) : 4*(x-r.X0)+4]
-			q := p.Alfa * s[3]
-			if p.Mascara != nil {
-				q *= p.Mascara.A[(y-p.Mascara.R.Y0)*p.Mascara.R.W()+(x-p.Mascara.R.X0)]
-			}
-			c.excluir(x, y, [3]float32{s[0], s[1], s[2]}, min(f, 1), q, p.Modo)
 		}
+	}
+	if c.serie {
+		filas(r.Y0, r.Y1)
+		return
+	}
+	paralelo(r.Y0, r.Y1, 4*r.W()*r.H(), filas)
+}
+
+// en da el valor de una máscara en un píxel: 1 si no hay máscara, y 0 fuera de su caja.
+func (c *Cobertura) en(x, y int) float32 {
+	if c == nil {
+		return 1
+	}
+	if x < c.R.X0 || x >= c.R.X1 || y < c.R.Y0 || y >= c.R.Y1 {
+		return 0
+	}
+	return c.A[(y-c.R.Y0)*c.R.W()+x-c.R.X0]
+}
+
+// aclarar multiplica una cobertura por t.
+func (c *Cobertura) aclarar(t float32) {
+	for i := range c.A {
+		c.A[i] *= t
 	}
 }
 
@@ -157,15 +193,7 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 					if k <= 0 || s[3] <= 0 {
 						continue
 					}
-					var cs [3]float32
-					for c := range cs {
-						cs[c] = s[c] / s[3]
-						if t[3] > 0 {
-							cs[c] += (cs[c] - t[c]/t[3]) * (t[3]/ag - t[3])
-						}
-						cs[c] = min(max(cs[c], 0), 1)
-					}
-					mezclar(t, cs, k, modo)
+					mezclar(t, sinFondo(s, t, ag), k, modo)
 				}
 			}
 		})
