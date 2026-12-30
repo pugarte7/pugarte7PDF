@@ -3,6 +3,7 @@ package render
 import (
 	"encoding/binary"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -264,6 +265,12 @@ func leerCFF(b []byte) (*programaFuente, error) {
 	if top[1230] != nil { // ROS: CFF con CID
 		p.esCID = true
 		p.cids = sids
+		if !slices.IsSorted(sids) {
+			p.deCID = make(map[int32]int, ng)
+			for g := ng - 1; g >= 0; g-- {
+				p.deCID[sids[g]] = g
+			}
+		}
 		fds, _, err := indiceCFF(b, entero(top, 1236, 0, -1))
 		if err != nil || len(fds) == 0 {
 			return nil, errCFF

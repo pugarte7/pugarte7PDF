@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/image/font/gofont/goregular"
 
@@ -541,8 +542,8 @@ func TestCharstringLimits(t *testing.T) {
 	}
 }
 
-// A CFF does not give more work than its size: the ranges of an FDSelect do not go back, the FDs with the same subroutines share them, and
-// a DICT has a limited stack.
+// A CFF does not give more work than its size: the ranges of an FDSelect do not go back, the FDs with the same subroutines share them,
+// a DICT has a limited stack, and a CID that is not there is not looked for glyph by glyph.
 func TestCFFBounded(t *testing.T) {
 	p, err := leerCFF(cffFont{cid: true, fds: 3, fdSelect: "\x03\x00\x04" + "\x00\x00\x00" + "\x00\x02\x01" + "\x00\x00\x02" + "\x00\x03\x01" + "\x00\x04",
 		subrs: []string{"return"}, glyphs: []string{"0", "endchar", "1", "endchar", "2", "endchar", "3", "endchar"}}.bytes())
@@ -557,6 +558,23 @@ func TestCFFBounded(t *testing.T) {
 	}
 	if n := len(dicCFF(append(bytes.Repeat([]byte{139}, 1000), 5))[5]); n > 100 {
 		t.Errorf("%d operands", n)
+	}
+	backwards := []string{"0", "endchar"}
+	for cid := 60000; cid > 0; cid-- {
+		backwards = append(backwards, strconv.Itoa(cid), "endchar")
+	}
+	if p, err = leerCFF(cffFont{cid: true, glyphs: backwards}.bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if g := p.glifoCID(59999); g != 2 {
+		t.Errorf("CID 59999 is glyph %d, want 2", g)
+	}
+	start := time.Now()
+	for i := range 1 << 18 {
+		p.glifoCID(1<<16 + i)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("a quarter of a million missing CIDs take %v", d)
 	}
 }
 

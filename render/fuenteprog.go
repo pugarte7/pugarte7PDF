@@ -28,6 +28,7 @@ type programaFuente struct {
 	nomW    []float64    // nominalWidthX
 	esCID   bool
 	cids    []int32       // CID de cada glifo (CFF CID); nil si el CID es el número del glifo
+	deCID   map[int32]int // glifo de cada CID; nil si van en orden
 	pasos   *atomic.Int64 // los de las fuentes del documento que la trae; nil si es del sistema
 }
 
@@ -68,11 +69,13 @@ func (p *programaFuente) glifoCID(cid int) int {
 	if p.cids == nil {
 		return cid
 	}
-	g, ok := slices.BinarySearch(p.cids, int32(cid))
-	if !ok { // casi siempre van en orden, pero no tienen por qué
-		g = max(0, slices.Index(p.cids, int32(cid)))
+	if p.deCID != nil {
+		return p.deCID[int32(cid)]
 	}
-	return g
+	if g, ok := slices.BinarySearch(p.cids, int32(cid)); ok {
+		return g
+	}
+	return 0
 }
 
 // Límites contra programas hostiles: unas pocas subrutinas que se llaman unas a otras son miles de millones de pasos. Un paso es
