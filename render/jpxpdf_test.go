@@ -162,3 +162,16 @@ func TestReducedJPXOpacity(t *testing.T) {
 		}
 	}
 }
+
+// The first change of progression in a tile replaces those of the whole image, it does not come after them. In poc.j2k the packets go
+// by component, which only the tile says.
+func TestJPXProgressionOfATile(t *testing.T) {
+	px := drawOver(t, 32, [2]string{"/Width 32 /Height 32 /Filter /JPXDecode /ColorSpace /DeviceRGB", string(fixture(t, "poc.j2k"))})
+	for y := range 32 {
+		for x := range 32 {
+			if got, want := [3]int(testInts(px[3*(32*y+x):][:3])), [3]int{8 * x, 8 * y, x * y / 4}; !pareceA(got, want) {
+				t.Fatalf("%d,%d is %v, not %v", x, y, got, want)
+			}
+		}
+	}
+}

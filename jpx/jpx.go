@@ -98,12 +98,14 @@ type parametros struct {
 	mct          bool
 	c            []parComp
 	progs        []progresion
+	progsAjenas  bool // son las de la imagen, y las cambia la primera que traiga la tesela
 	hayCOD       bool
 	hayQCD       bool
 }
 
 func (p *parametros) copia() parametros {
 	q := *p
+	q.progsAjenas = true
 	q.c = append([]parComp(nil), p.c...)
 	for i := range q.c {
 		q.c[i].coc, q.c[i].qcc = false, false
@@ -440,6 +442,9 @@ func (p *parametros) marca(m byte, d []byte) error {
 			p.c[i].roi = int(r[1])
 		}
 	case 0x5F: // POC
+		if p.progsAjenas {
+			p.progs, p.progsAjenas = nil, false
+		}
 		n := 7
 		if len(p.c) > 256 {
 			n = 9
