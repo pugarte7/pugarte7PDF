@@ -83,7 +83,6 @@ func main() {
 	} else {
 		ajustarRecolector()
 	}
-	debug.SetMemoryLimit(16 << 30)
 	if ruta := os.Getenv("GOPDF_MEMPERFIL"); ruta != "" {
 		defer func() {
 			runtime.GC() // el perfil de memoria cuenta hasta la última recolección

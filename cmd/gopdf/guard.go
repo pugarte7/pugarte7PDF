@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 	"runtime/pprof"
 	"strconv"
 	"sync/atomic"
@@ -12,7 +13,9 @@ import (
 // A small file can ask for hours of work or for more memory than the machine has. The guard ends the program with a clean
 // error before that takes the machine down.
 var (
-	maxMemory = uint64(6 << 30)
+	maxMemory = uint64(6 << 30)  // for a small file
+	perByte   = uint64(4)        // and for each byte of the file
+	topMemory = uint64(20 << 30) // and for any file
 	maxTime   = 38 * time.Second // for one page, and for opening the file
 	perSecond = int64(50 << 20)  // bytes of file that are worth one more second
 	guardTick = 20 * time.Millisecond
@@ -29,9 +32,12 @@ type guard struct {
 func newGuard(size int64) *guard {
 	g := &guard{time: maxTime + time.Duration(size/perSecond)*time.Second}
 	g.start(map[string]any{"paso": "abrir"})
+	maxMemory = min(maxMemory+uint64(size)*perByte, topMemory)
 	if mb, err := strconv.Atoi(os.Getenv("GOPDF_MAXMB")); err == nil { // to profile what the guard cuts
 		maxMemory = uint64(mb) << 20
 	}
+	// The collector lets as much garbage pile up as there is in use. Near the limit it has to work more.
+	debug.SetMemoryLimit(int64(maxMemory / 4 * 3))
 	go g.watch()
 	return g
 }
