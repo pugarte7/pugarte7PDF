@@ -89,7 +89,11 @@ func (d *Doc) Lector(s *Stream) (io.Reader, error) {
 		case "ASCIIHexDecode", "AHx":
 			r = &hexReader{r: bufio.NewReader(r)}
 		case "ASCII85Decode", "A85":
-			r = &a85Reader{r: bufio.NewReader(r)}
+			if k == 0 && len(s.Raw) >= minParallel85 {
+				r = bytes.NewReader(decode85(s.Raw))
+			} else {
+				r = &a85Reader{r: bufio.NewReader(r)}
+			}
 		case "RunLengthDecode", "RL":
 			r = &rlReader{r: bufio.NewReader(r)}
 		case "Crypt":
@@ -157,10 +161,21 @@ func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {
 		return nil, errors.New("stream nulo")
 	}
 	s = d.soloFlate(s)
-	// Atajo: un único FlateDecode sin predictor, con el inflador propio.
-	if fs, ps := d.filtros(s); len(fs) == 1 && (fs[0] == "FlateDecode" || fs[0] == "Fl") && sinPredictor(d, ps[0]) {
-		if b, err := inflarRapido(s.Raw, tope); err == nil {
-			return b, nil
+	// Atajos: un único FlateDecode sin predictor, con el inflador propio, o un ASCII85Decode grande, entre los núcleos.
+	if fs, ps := d.filtros(s); len(fs) == 1 {
+		switch fs[0] {
+		case "FlateDecode", "Fl":
+			if !sinPredictor(d, ps[0]) {
+				break
+			}
+			if b, err := inflarRapido(s.Raw, tope); err == nil {
+				return b, nil
+			}
+		case "ASCII85Decode", "A85":
+			if len(s.Raw) >= minParallel85 {
+				b := decode85(s.Raw)
+				return b[:min(len(b), tope)], nil
+			}
 		}
 	}
 	var r io.Reader
