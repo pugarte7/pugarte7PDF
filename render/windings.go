@@ -36,8 +36,8 @@ type step struct {
 const (
 	maxCuts    = 15 // heights of a row where edges begin or end: with more, it is only looked at in lookBands of the same height
 	lookBands  = 4
-	paintBands = 16 // the same when it is added up again, if edges times heights go over rowWork
-	rowWork    = 1 << 12
+	rowWork    = 1 << 14 // edges times heights from which it is not added up by bands but along paintLines
+	paintLines = 16
 	minBand    = 1.0 / 32 // a band with a crossing is halved down to here
 	sameX      = 1.0 / 1024
 	sameY      = 1.0 / 4096
@@ -346,12 +346,14 @@ func (t *windings) paint(cov []float32, a, b int, evenOdd bool) {
 			t.band(t.cuts[k-1], t.cuts[k], w, minBand, evenOdd)
 		}
 	} else {
-		n := paintBands
-		for n > lookBands && n*len(t.row) > 4*rowWork {
+		n := paintLines
+		for n > 4 && n*len(t.row) > 1<<17 {
 			n /= 2
 		}
 		for k := range n {
-			t.band(float32(k)/float32(n), float32(k+1)/float32(n), w, 1, evenOdd)
+			// Not evenly spaced: dashes that repeat as often would all be seen, or none.
+			_, f := math.Modf(float64(k) * math.Phi)
+			t.line((float32(k)+float32(f))/float32(n), 1/float32(n), w, evenOdd)
 		}
 	}
 	s := float32(0)
@@ -366,6 +368,32 @@ func (t *windings) paint(cov []float32, a, b int, evenOdd bool) {
 		cov[x] = c
 	}
 	clear(t.acc[:w+2])
+}
+
+// line adds up what is painted along the height y of the row, as if it were that high.
+func (t *windings) line(y, high float32, w int, evenOdd bool) {
+	t.place(y, y)
+	turns := int32(0)
+	for i := range t.row {
+		e := &t.row[i]
+		if e.turn == 0 {
+			continue
+		}
+		before, after := turns != 0, turns+e.turn != 0
+		if evenOdd {
+			before, after = turns&1 != 0, (turns+e.turn)&1 != 0
+		}
+		turns += e.turn
+		if before != after {
+			x, h := min(max(e.mid, 0), float32(w)), high
+			if before {
+				h = -h
+			}
+			f := x - float32(int(x))
+			t.acc[int(x)] += h * (1 - f)
+			t.acc[int(x)+1] += h * f
+		}
+	}
 }
 
 // band adds up the edges of a band where the paint begins or ends. If they cross, it is halved until it is as thin as thin.
