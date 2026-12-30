@@ -120,3 +120,28 @@ func TestICCRange(t *testing.T) {
 		}
 	}
 }
+
+// An /Alternate written as an array serves an unreadable profile wherever its space is, also under another one (Table 66).
+func TestICCNestedAlternate(t *testing.T) {
+	const (
+		turned    = "/Alternate [/DeviceN [/X /Y /Z] /DeviceRGB 8 0 R]" // red and blue exchanged
+		resources = "/ColorSpace << /A [/ICCBased 7 0 R] /I [/Indexed [/ICCBased 7 0 R] 1 <000000CC6633>] " +
+			"/S [/Separation /T [/ICCBased 7 0 R] 9 0 R] /P [/Pattern [/ICCBased 7 0 R]] >> /Pattern << /P 10 0 R >>"
+	)
+	objs := []string{
+		stream("/N 3 "+turned, "no profile"),
+		stream("/FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1]", "{ exch 3 -1 roll }"),
+		"<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [.8 .4 .2] /N 1 >>",
+		stream("/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources << >>", "0 0 9 9 re f"),
+	}
+	for _, content := range []string{"/A cs .8 .4 .2 scn", "/I cs 1 scn", "/S cs 1 scn", "/P cs .8 .4 .2 /P scn"} {
+		if p := puntoDe(t, 50, 50, resources, content+wholePage, objs...); !pareceA(p, [3]int{51, 102, 204}) {
+			t.Errorf("%s: %v", content, p)
+		}
+	}
+	// One that is its own alternate has to end.
+	loop := []string{stream("/N 3 /Alternate 8 0 R", "no profile"), "[/ICCBased 7 0 R]"}
+	if p := puntoDe(t, 50, 50, "/ColorSpace << /A 8 0 R >>", "/A cs .8 .4 .2 scn"+wholePage, loop...); !pareceA(p, [3]int{204, 102, 51}) {
+		t.Errorf("its own alternate: %v", p)
+	}
+}

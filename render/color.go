@@ -517,7 +517,7 @@ func (l *lectorEspacio) conPerfil(s *pdf.Stream, prof int) EspacioColor {
 	if e := espacioICC(l.d, s, n); e != nil {
 		return e
 	}
-	if alt := s.Dict["Alternate"]; alt != nil && !(prof > 0 && l.d.Nombre(alt) == "") {
+	if alt := s.Dict["Alternate"]; alt != nil {
 		// Si no cuadra con /N (o se refiere a sí mismo), manda /N.
 		otro := lectorEspacio{c: l.c, d: l.d} // no es de los que cambian los recursos
 		if e := otro.leer(alt, prof+1); e.N() == n || n != 1 && n != 3 && n != 4 {
