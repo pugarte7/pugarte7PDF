@@ -27,6 +27,7 @@ const (
 	maxPilaTT      = 1 << 14
 	maxPuntosTT    = 1<<16 - 1 // de un glifo con sus piezas: se numeran con 16 bits
 	maxHondoTT     = 64        // piezas dentro de piezas
+	maxCVT         = 1 << 16   // valores de cvt
 	maxGlyf        = 1 << 28
 	minMontadora   = 16 << 10 // octetos de fpgm
 )
@@ -81,7 +82,8 @@ type maquinaTT struct {
 	ppem    int
 	fun     map[int][]byte
 	ins     map[int][]byte
-	cvt     []int
+	cvt     []int32
+	cvtMia  bool // la cvt es la de todos los glifos hasta que uno escribe en ella
 	mem     map[int]int
 	crep    zonaTT // la zona 0
 	gl      zonaTT
@@ -102,9 +104,9 @@ func abrirMaquinaTT(t tablasTT) *maquinaTT {
 	if m.ppem < 16 {
 		return nil
 	}
-	cvt := t["cvt "]
-	for i := 0; i+2 <= len(cvt); i += 2 {
-		m.cvt = append(m.cvt, 64*int(int16(be.Uint16(cvt[i:]))))
+	m.cvt, m.cvtMia = make([]int32, min(len(t["cvt "])/2, maxCVT)), true
+	for i := range m.cvt {
+		m.cvt[i] = 64 * int32(int16(be.Uint16(t["cvt "][2*i:])))
 	}
 	n := int(be.Uint16(maxp[16:])) + 4
 	m.crep = zonaTT{act: make([]vecTT, n), ori: make([]vecTT, n), toca: make([]uint8, n), curva: make([]bool, n)}
@@ -129,7 +131,7 @@ func abrirMaquinaTT(t tablasTT) *maquinaTT {
 // copia para ejecutar un glifo sin que lo que escriba llegue a los demás.
 func (m *maquinaTT) copia() *maquinaTT {
 	c := *m
-	c.cvt = slices.Clone(m.cvt)
+	c.cvtMia = false
 	c.mem = make(map[int]int, len(m.mem))
 	for k, v := range m.mem {
 		c.mem[k] = v
@@ -461,7 +463,7 @@ func (t tablasTT) montar(dados *atomic.Int64) tablasTT {
 			g := hay[k]
 			c := m.copia()
 			z, fan, err := c.glifo(g, 0)
-			n := maxPasosGlifo - c.pasos + len(m.crep.act) + len(m.cvt)/8 + 4*len(m.mem)
+			n := maxPasosGlifo - c.pasos + len(m.crep.act) + 4*len(m.mem)
 			pasos -= n
 			if dados != nil {
 				dados.Add(int64(n))
@@ -577,7 +579,18 @@ func (m *maquinaTT) valorCVT(i int) int {
 	if i < 0 || i >= len(m.cvt) {
 		return 0
 	}
-	return m.cvt[i]
+	return int(m.cvt[i])
+}
+
+func (m *maquinaTT) ponCVT(i, v int) {
+	if i < 0 || i >= len(m.cvt) {
+		return
+	}
+	if !m.cvtMia {
+		m.cvt, m.cvtMia = slices.Clone(m.cvt), true
+		m.gastar(len(m.cvt) / 16)
+	}
+	m.cvt[i] = int32(v)
 }
 
 // largoTT: lo que ocupa la instrucción de p[i], con sus datos.
@@ -927,9 +940,7 @@ func (m *maquinaTT) ejecutar(p []byte, hondo int) error {
 			if o == 0x70 {
 				v *= 64
 			}
-			if k >= 0 && k < len(m.cvt) {
-				m.cvt[k] = v
-			}
+			m.ponCVT(k, v)
 		case o == 0x45:
 			m.mete(m.valorCVT(m.saca()))
 		case o == 0x46 || o == 0x47: // GC
@@ -1316,9 +1327,7 @@ func (m *maquinaTT) delta(o byte) {
 		}
 		d *= 64 >> e.paso
 		if o >= 0x73 {
-			if a >= 0 && a < len(m.cvt) {
-				m.cvt[a] += d
-			}
+			m.ponCVT(a, m.valorCVT(a)+d)
 		} else if z, ok := m.punto(0, a); ok {
 			m.mover(z, a, d)
 		}

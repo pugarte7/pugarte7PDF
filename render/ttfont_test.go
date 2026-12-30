@@ -394,3 +394,28 @@ func TestMissingSideBearing(t *testing.T) {
 		}
 	}
 }
+
+// The glyphs that run their programs share the control values, and what one of them writes there is not for the others.
+func TestControlValuesShared(t *testing.T) {
+	const n = 64
+	// Function 0 takes a point to the height of value 0, which is 500. Every glyph takes its two upper points and clears the value.
+	fpgm := append([]byte{0xB0, 0, 0x2C, 0x00, 0xB0, 0, 0x3E, 0x2D}, bytes.Repeat([]byte{0x18}, minMontadora)...)
+	f := fuenteTT(fpgm, nil, []byte{0xB3, 3, 0, 2, 0, 0x2B, 0x2B, 0x30, 0xB1, 0, 0, 0x44}, n)
+	f["cvt "] = append([]byte{1, 0xF4}, make([]byte, 2<<20)...)
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	h := f.montar(nil)
+	runtime.ReadMemStats(&b)
+	if h == nil {
+		t.Fatal("its programs are not run")
+	}
+	if used := b.TotalAlloc - a.TotalAlloc; used > 32<<20 {
+		t.Errorf("%d glyphs and %d KB of control values take %d MB", n, len(f["cvt "])>>10, used>>20)
+	}
+	for g := range n {
+		z, _, err := puntosTT(h.datosGlifo(g), 1)
+		if err != nil || z.act[2].y != 64*500 {
+			t.Fatalf("glyph %d: %v %v", g, z.act, err)
+		}
+	}
+}
