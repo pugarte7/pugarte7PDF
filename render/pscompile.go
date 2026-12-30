@@ -709,8 +709,9 @@ type tramoPS struct {
 	contadores []int
 	vigilar    []int
 	nEstado    int
-	jit        *tramoJIT // código nativo del tramo (nil: se interpreta)
-	rgParam    [][]rango // rango de cada parámetro, cuando se pide
+	jit        *tramoJIT     // código nativo del tramo (nil: se interpreta)
+	rgParam    [][]rango     // rango de cada parámetro, cuando se pide
+	chain      *residueChain // o en carriles de 16 bits, si solo importan los restos (ver psresidues_arm64.go)
 }
 
 type funcionPS struct {
@@ -1519,7 +1520,7 @@ func (f *funcionPS) EvalLote(ins, outs [][]float64, n int) {
 	}
 	for ti := range f.tramos {
 		t := &f.tramos[ti]
-		if t.jit != nil && t.jit.ejecutar(l, n) {
+		if t.chain != nil && t.chain.run(l, n) || t.jit != nil && t.jit.ejecutar(l, n) {
 			continue
 		}
 		if t.constante && len(t.vigilar) > 0 {

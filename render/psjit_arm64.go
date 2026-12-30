@@ -81,16 +81,22 @@ func prepararJIT(f *funcionPS) {
 	if jitDesactivado {
 		return
 	}
-	rg := make([]rango, f.nIn)
-	for k := range rg {
-		rg[k] = rangoDe(f.dom[2*k], f.dom[2*k+1], false)
+	entrada := make([]rango, f.nIn)
+	for k := range entrada {
+		entrada[k] = rangoDe(f.dom[2*k], f.dom[2*k+1], false)
 	}
+	f.tramos = withChains(f.tramos, entrada)
+	rg := entrada
 	for i := 0; i < len(f.tramos); i++ {
 		t := &f.tramos[i]
 		if len(rg) != t.periodo[0].nIn {
 			rg = make([]rango, t.periodo[0].nIn)
 		}
 		dentro, fuera := t.rangosTramo(rg, nil)
+		if t.chain != nil {
+			rg = fuera
+			continue
+		}
 		if !jitSinPerezoso && t.planPerezoso(rg, fuera) == nil {
 			// Si el periodo girado acaba en un punto donde el estado se puede corregir, se parte el
 			// tramo en tres: el principio del periodo, el bucle girado y el final.
