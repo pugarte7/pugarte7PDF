@@ -162,7 +162,12 @@ func (d *Doc) ponerEntrada(num int, e entrada) {
 	}
 }
 
-func (d *Doc) leerXref() error {
+func (d *Doc) leerXref() (err error) {
+	defer func() {
+		if r := recover(); r != nil { // algo mal que no se ha previsto: se rehace como las demás rotas
+			err = fmt.Errorf("%v", r)
+		}
+	}()
 	b := d.Datos
 	ini := len(b) - 2048
 	if ini < 0 {
@@ -409,14 +414,11 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 	}
 	pos := 0
 	for k := 0; k+1 < len(indice); k += 2 {
-		primero, cuenta := indice[k], indice[k+1]
+		primero, cuenta := indice[k], min(indice[k+1], (len(datos)-pos)/total)
 		if cuenta > 0 {
-			d.ponerEntrada(primero+cuenta-1, entrada{})
+			d.ponerEntrada(min(primero+cuenta-1, maxObject), entrada{}) // reserva
 		}
 		for n := 0; n < cuenta; n++ {
-			if pos+total > len(datos) {
-				break
-			}
 			fila := datos[pos : pos+total]
 			pos += total
 			tipo := int64(1)
@@ -426,7 +428,7 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 			f1 := campo(fila[ws[0] : ws[0]+ws[1]])
 			f2 := campo(fila[ws[0]+ws[1]:])
 			num := primero + n
-			if num == 0 || num >= len(d.xref) || d.xref[num].tipo != 0 {
+			if num <= 0 || num >= len(d.xref) || d.xref[num].tipo != 0 {
 				continue
 			}
 			switch tipo {

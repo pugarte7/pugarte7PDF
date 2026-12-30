@@ -114,3 +114,38 @@ func TestObjStmHeader(t *testing.T) {
 		t.Errorf("object %d", st.nums[0])
 	}
 }
+
+// xrefStream writes a cross-reference stream, as the object n, with those entries, and returns where it is.
+func (f *filePDF) xrefStream(n int, more string, entries ...[3]int) int {
+	var rows []byte
+	for _, e := range entries {
+		rows = append(rows, byte(e[0]), byte(e[1]>>24), byte(e[1]>>16), byte(e[1]>>8), byte(e[1]), byte(e[2]>>8), byte(e[2]))
+	}
+	x := f.Len()
+	f.obj(n, streamOf("/Type /XRef /W [1 4 2] /Root 1 0 R /Filter /FlateDecode "+more, string(zlibLevel(rows, 1))))
+	return x
+}
+
+func (f *filePDF) entry(n int) [3]int { return [3]int{1, f.at[n], 0} }
+
+// The numbers in a cross-reference stream can be anything.
+func TestXrefStreamNumbers(t *testing.T) {
+	free := [3]int{0, 0, 65535}
+	for name, c := range map[string]struct {
+		index string
+		rows  func(f *filePDF) [][3]int
+	}{
+		"negative":       {"-5 8", func(f *filePDF) [][3]int { return [][3]int{free, free, free, free, free, free, f.entry(1), f.entry(2)} }},
+		"negative apart": {"-5 3 1 2", func(f *filePDF) [][3]int { return [][3]int{free, free, free, f.entry(1), f.entry(2)} }},
+		"the least":      {"-9223372036854775808 1 1 2", func(f *filePDF) [][3]int { return [][3]int{free, f.entry(1), f.entry(2)} }},
+		"negative count": {"5 -3 1 2", func(f *filePDF) [][3]int { return [][3]int{f.entry(1), f.entry(2)} }},
+		"huge counts":    {"1 2 9223372036854775807 9223372036854775807 9 99999999999", func(f *filePDF) [][3]int { return [][3]int{f.entry(1), f.entry(2)} }},
+	} {
+		f := newFile().page(150, "")
+		old := f.xrefStream(8, "/Size 4 /Index [3 1]", f.entry(3))
+		x := f.xrefStream(9, fmt.Sprintf("/Size 9 /Prev %d /Index [%s]", old, c.index), c.rows(f)...)
+		if w := widthOf(t, f.end(x)); w != 150 {
+			t.Errorf("%s: a page %v wide, want 150", name, w)
+		}
+	}
+}
