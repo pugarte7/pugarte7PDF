@@ -66,8 +66,8 @@ func psRect(x, y, x0, y0, x1, y1 int) string {
 	return fmt.Sprintf("%d %d rmoveto 0 %d rlineto %d 0 rlineto 0 %d rlineto ", x0-x, y0-y, y1-y0, x1-x0, y0-y1)
 }
 
-// bar is a charstring that goes to (x, 0) and comes back, so that no reader adds a closing line; barLength reads it from an outline.
-func bar(x int) string { return fmt.Sprintf("0 0 rmoveto %d 0 rlineto %d 0 rlineto endchar", x, -x) }
+// psBar is a charstring that goes to (x, 0) and comes back, so that no reader adds a closing line; barLength reads it from an outline.
+func psBar(x int) string { return fmt.Sprintf("0 0 rmoveto %d 0 rlineto %d 0 rlineto endchar", x, -x) }
 
 func barLength(tr *Trazado) (x int) {
 	if s := psPoints(tr); s != "" {
@@ -416,7 +416,7 @@ func TestOpenTypeSize(t *testing.T) {
 		{half, []float64{0.5, 0, 0, 0.5, 0, 0}, true, 1000, 25},
 		{nil, nil, false, 0, 100},
 	} {
-		font := cffFont{matrix: c.matrix, fdMatrix: c.fdMatrix, cid: c.cid, glyphs: []string{".notdef", "endchar", "34", bar(100)}}
+		font := cffFont{matrix: c.matrix, fdMatrix: c.fdMatrix, cid: c.cid, glyphs: []string{".notdef", "endchar", "34", psBar(100)}}
 		dict, code := "/Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /FontDescriptor 6 0 R >>]", 34
 		if !c.cid {
 			font.glyphs[2] = "B"
@@ -433,7 +433,7 @@ func TestOpenTypeSize(t *testing.T) {
 func TestCFFCIDs(t *testing.T) {
 	glyphs := func(names ...string) (g []string) {
 		for i, n := range names {
-			g = append(g, n, bar(100*i))
+			g = append(g, n, psBar(100*i))
 		}
 		return g
 	}
@@ -472,8 +472,8 @@ func TestCFFCIDs(t *testing.T) {
 
 // With no names to go by, or in a TrueType dictionary, the cmap of the OpenType font says the glyph (9.6.6.4).
 func TestOpenTypeSimpleByCmap(t *testing.T) {
-	font := cffFont{glyphs: []string{".notdef", "endchar", "A", bar(100), "B", bar(200),
-		"odd", bar(300)}}
+	font := cffFont{glyphs: []string{".notdef", "endchar", "A", psBar(100), "B", psBar(200),
+		"odd", psBar(300)}}
 	cids := cffFont{cid: true, glyphs: slices.Clone(font.glyphs)}
 	cids.glyphs[2], cids.glyphs[4], cids.glyphs[6] = "34", "35", "36"
 	const enc = " /FontDescriptor 6 0 R /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [67 /odd] >>"
@@ -498,7 +498,7 @@ func TestOpenTypeSimpleByCmap(t *testing.T) {
 // An OpenType font with the outlines of both kinds, and tagged as one with CFF, is drawn with the CFF; if that is broken, with the others.
 func TestOpenTypeBoth(t *testing.T) {
 	tt := leerTablasTT(goregular.TTF)
-	font := cffFont{glyphs: []string{".notdef", "endchar", "B", bar(100)}}
+	font := cffFont{glyphs: []string{".notdef", "endchar", "B", psBar(100)}}
 	const dict = "/Subtype /Type1 /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding"
 	if x := barLength(pdfFont(t, dict, "FontFile3", openType(font, 0, nil, tt)).glifoDe('B').tr); x != 49 { // 2048 units
 		t.Errorf("both: %d", x)
@@ -517,10 +517,10 @@ func TestCharstringLimits(t *testing.T) {
 	subrs := []string{thousand("0 ") + "hstem return", thousand("0 callsubr ") + "return"}
 	const million = "1 callsubr "
 	t1 := readType1(t, type1Font{subrs: subrs, glyphs: []string{".notdef", "0 0 hsbw endchar",
-		"A", "0 700 hsbw " + strings.Repeat(million, 5) + bar(100), "B", "0 700 hsbw " + million + bar(200)}})
+		"A", "0 700 hsbw " + strings.Repeat(million, 5) + psBar(100), "B", "0 700 hsbw " + million + psBar(200)}})
 	biased := strings.NewReplacer("0 callsubr", "-107 callgsubr", "1 callsubr", "-106 callgsubr")
 	cff, err := leerCFF(cffFont{gsubrs: []string{subrs[0], biased.Replace(subrs[1])}, glyphs: []string{".notdef", "endchar",
-		"A", biased.Replace(strings.Repeat(million, 5)) + bar(100), "B", biased.Replace(million) + bar(200)}}.bytes())
+		"A", biased.Replace(strings.Repeat(million, 5)) + psBar(100), "B", biased.Replace(million) + psBar(200)}}.bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +569,7 @@ func TestType1Eexec(t *testing.T) {
 		"string":        {clear: "/Notice (\\(currentfile eexec (eexec) eexec ) def\n"},
 		"procedure":     {clear: "/start {currentfile {eexec} eexec } def\n"},
 	} {
-		f.glyphs = []string{".notdef", "0 0 hsbw endchar", "A", "0 700 hsbw " + bar(100)}
+		f.glyphs = []string{".notdef", "0 0 hsbw endchar", "A", "0 700 hsbw " + psBar(100)}
 		p, err := leerType1(f.bytes())
 		if err != nil {
 			t.Errorf("%s: %v", what, err)
@@ -585,7 +585,7 @@ func TestType1Eexec(t *testing.T) {
 func TestType1Encoding(t *testing.T) {
 	glyphs := []string{".notdef", "0 0 hsbw endchar"}
 	for i, n := range []string{"A", "odd", "minus", "hyphen", "quoteleft", "dotlessi", "Aacute", "macron"} {
-		glyphs = append(glyphs, n, "0 700 hsbw "+bar(100*(i+1)))
+		glyphs = append(glyphs, n, "0 700 hsbw "+psBar(100*(i+1)))
 	}
 	for _, c := range []struct {
 		encoding string
@@ -634,10 +634,10 @@ func TestCFFPredefinedCharsets(t *testing.T) {
 // The Encoding of a CFF gives the code of each glyph, whatever its name is; its supplement goes by names.
 func TestCFFEncodingOfGlyphs(t *testing.T) {
 	for _, names := range [][3]string{{"A", "A", "A"}, {".notdef", ".notdef", ".notdef"}, {"B", "C", "A"}} {
-		f := cffFont{encoding: "\x80\x03ABC" + "\x01Z\x00\x22", glyphs: []string{".notdef", bar(50)}}
+		f := cffFont{encoding: "\x80\x03ABC" + "\x01Z\x00\x22", glyphs: []string{".notdef", psBar(50)}}
 		supplement := 50
 		for i, n := range names {
-			f.glyphs = append(f.glyphs, n, bar(100*(i+1)))
+			f.glyphs = append(f.glyphs, n, psBar(100*(i+1)))
 			if n == "A" && supplement == 50 {
 				supplement = 100 * (i + 1)
 			}
