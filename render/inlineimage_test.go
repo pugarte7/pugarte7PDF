@@ -42,3 +42,19 @@ func TestInlineDataHoldsEI(t *testing.T) {
 		t.Error("the content after an image without its end mark is lost")
 	}
 }
+
+// Contents cut anywhere in an inline image keep what they have painted before.
+func TestContentsCutInInlineImage(t *testing.T) {
+	const blue = "0 0 1 rg 0 0 1000 1000 re f "
+	const image = "BI /W 1 /H 1 /CS /G /BPC 8 /DP << /K 0 >> /D [0 1] ID x EI "
+	for n := range len(image) {
+		for _, objs := range [][][2]string{
+			{{"", blue + image[:n]}},
+			{{"", "/F Do"}, {"/Type /XObject /Subtype /Form /BBox [0 0 1000 1000]", blue + image[:n]}},
+		} {
+			if _, at := drawOf(t, 20, "/XObject << /F 5 0 R >>", objs...); at(500, 500) != [3]int{0, 0, 255} {
+				t.Errorf("cut after %q: %v", image[:n], at(500, 500))
+			}
+		}
+	}
+}

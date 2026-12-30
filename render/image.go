@@ -1290,8 +1290,10 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	it.vaciarPend()
 	it.dest.vaciarCola()
 	dic := pdf.Dict{}
-	for i < len(b) {
-		i = pdf.SaltarBlancos(b, i)
+	for {
+		if i = pdf.SaltarBlancos(b, i); i >= len(b) {
+			break
+		}
 		if i+1 < len(b) && b[i] == 'I' && b[i+1] == 'D' && (i+2 >= len(b) || !pdf.EsRegular(b[i+2])) {
 			i += 2
 			break
@@ -1306,7 +1308,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			j2 = j + 1
 		}
 		dic[k] = v
-		i = j2
+		i = min(j2, len(b))
 	}
 	if i+1 < len(b) && b[i] == '\r' && b[i+1] == '\n' {
 		i += 2
