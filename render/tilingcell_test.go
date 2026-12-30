@@ -115,3 +115,35 @@ func TestTouchingCellsInPlace(t *testing.T) {
 		}
 	}
 }
+
+// The box of a cell can measure many steps, and what it paints be far from the origin of the pattern.
+func TestCellBoxOfManySteps(t *testing.T) {
+	for _, c := range []struct{ name, dict, cell string }{
+		{"one square", "/BBox [0 0 612 792] /XStep 10 /YStep 10", "0 0 1 rg 300 400 10 10 re f"},
+		{"turned", "/BBox [0 0 612 792] /XStep 10 /YStep 10 /Matrix [.8 .6 -.6 .8 0 0]", "0 0 1 rg 300 400 10 10 re f"},
+		{"two halves", "/BBox [-5000 -5000 5000 5000] /XStep 10 /YStep 10", "0 0 1 rg 300 400 5 10 re 375 400 5 10 re f"},
+		{"cells drawn in place", "/BBox [0 0 30000 200000] /XStep 30000 /YStep 30", "0 0 1 rg 0 150000 30000 30 re f"},
+	} {
+		b, _ := drawOf(t, 100, "/Pattern << /P 5 0 R >>", [2]string{"", "1 1 0 rg 0 0 1000 1000 re f /Pattern cs /P scn 0 0 1000 1000 re f"},
+			[2]string{"/PatternType 1 /PaintType 1 /TilingType 1 /Resources << >> " + c.dict, c.cell})
+		for i := 0; i < len(b); i += 3 {
+			if b[i] > 2 || b[i+1] > 2 || b[i+2] < 253 {
+				t.Errorf("%s: %v at pixel %d, and it is all blue", c.name, b[i:i+3], i/3)
+				break
+			}
+		}
+	}
+}
+
+// Copies of a cell that are too much work do not leave the rest of the page without its forms.
+func TestTooManyCopiesOfCell(t *testing.T) {
+	_, at := drawOf(t, 100, "/Pattern << /P 5 0 R >> /XObject << /X 6 0 R >>",
+		[2]string{"", "/Pattern cs /P scn 0 0 1000 1000 re f /X Do"},
+		[2]string{"/PatternType 1 /PaintType 1 /TilingType 1 /Resources << >> /BBox [0 0 400 400] /XStep 10 /YStep 10",
+			"0 0 1 rg 0 0 400 400 re f" + strings.Repeat(" ", 1<<16)},
+		[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Resources << /XObject << /Y 7 0 R >> >>", "/Y Do"},
+		[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 1000 1000]", "1 0 0 rg 0 0 500 500 re f"})
+	if a, b := at(250, 250), at(750, 750); a != [3]int{255, 0, 0} || b != [3]int{0, 0, 255} {
+		t.Errorf("the form is %v and the pattern %v", a, b)
+	}
+}

@@ -174,9 +174,6 @@ func (c *Lienzo) backdrop() []float32 {
 	return c.P
 }
 
-// maxUnevenCells: of a tiling painted cell by cell because of its modes.
-const maxUnevenCells = 1 << 12
-
 // inPlace says if the cells have to be painted one by one over r because their modes do not fit in a tile.
 func (it *Interprete) inPlace(f Fuente, p *Patron, r IRect) bool {
 	b, ok := f.(*blendSource)
@@ -188,7 +185,7 @@ func (it *Interprete) inPlace(f Fuente, p *Patron, r IRect) bool {
 		n = it.enBandas.pixeles // r is only what falls in the band, and all of them have to do the same
 	}
 	n = n/(b.w*b.h) + 1
-	return n < maxUnevenCells && it.spare(int64(n)*int64(len(it.c.contenido(it.doc, p.St))+64))
+	return n < maxEnSuSitio/2 && it.spare(int64(n)*int64(len(it.c.contenido(it.doc, p.St))+64))
 }
 
 // spare says if there is room for n of work, leaving as much for the rest of the page, and then counts it.
