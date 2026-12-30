@@ -46,6 +46,7 @@ type Doc struct {
 	mapeo     bool
 	enCurso   sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
 	cif       *cifrado       // nil si no está cifrado
+	filas     int            // entradas leídas de los streams de la tabla (ver maxFilas)
 	sinTabla  bool           // una de sus secciones no se pudo leer (ver completar)
 	sinOculta bool           // y es la de un /XRefStm
 	scanOnce  sync.Once
@@ -352,6 +353,10 @@ func (d *Doc) xrefClasica(i int) (Dict, error) {
 	}
 }
 
+// maxFilas: las entradas que se leen de los streams de la tabla, si no hay más que octetos en el fichero. Unos KB pueden dar
+// miles de millones; sin las que falten, los objetos se buscan (ver completar).
+var maxFilas = 4 << 20
+
 func (d *Doc) xrefStream(i int) (Dict, error) {
 	b := d.Datos
 	// "n g obj"
@@ -375,10 +380,6 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 	s, ok := o.(*Stream)
 	if !ok {
 		return nil, errors.New("xref stream: no es un stream")
-	}
-	datos, err := DecodificarAcotado(s, nil)
-	if err != nil {
-		return nil, err
 	}
 	w, ok := s.Dict["W"].(Array)
 	if !ok || len(w) < 3 {
@@ -404,6 +405,23 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 			n, _ := Int(v)
 			indice = append(indice, n)
 		}
+	}
+	// Solo se descomprime hasta la última entrada que puede ser de un objeto, y sin pasar de maxFilas con las de antes.
+	filas, utiles := 0, 0
+	for k := 0; k+1 < len(indice); k += 2 {
+		primero, cuenta := indice[k], max(0, min(indice[k+1], 1<<32))
+		if primero <= maxObject && primero+cuenta > 1 {
+			utiles = filas + min(cuenta, maxObject+1-primero)
+		}
+		filas += cuenta
+	}
+	quedan := max(maxFilas, len(b)) - d.filas
+	datos, err := DecodificarHasta(s, nil, min(max(1, min(utiles, quedan+1)*total), s.Tope()))
+	if err != nil {
+		return nil, err
+	}
+	if d.filas += len(datos) / total; len(datos)/total > quedan {
+		return nil, errors.New("xref stream: demasiadas entradas")
 	}
 	campo := func(p []byte) int64 {
 		var v int64

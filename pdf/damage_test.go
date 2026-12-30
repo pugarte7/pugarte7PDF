@@ -206,10 +206,13 @@ func TestHighObjectNumbers(t *testing.T) {
 	loose := newFile().page(150, "").obj(high, "<< /N 1 >>")
 	loose.WriteString("trailer << /Root 1 0 R >>\n")
 	table := newFile().page(150, "").obj(high, "<< /N 1 >>")
+	stream := newFile().page(150, "").obj(high, "<< /N 1 >>")
 	for name, data := range map[string][]byte{
 		"in an object stream": inStm.Bytes(),
 		"without a table":     loose.Bytes(),
 		"in a table":          table.end(table.table("", 1, 2, 3, high)),
+		"in an xref stream": stream.end(stream.xrefStream(9, fmt.Sprintf("/Size %d /Index [1 3 %d 1]", high+1, high),
+			stream.entry(1), stream.entry(2), stream.entry(3), stream.entry(high))),
 	} {
 		var a, b runtime.MemStats
 		runtime.ReadMemStats(&a)
@@ -218,5 +221,24 @@ func TestHighObjectNumbers(t *testing.T) {
 		if used := (b.TotalAlloc - a.TotalAlloc) >> 20; w != 150 || used > 8 {
 			t.Errorf("%s: a page %v wide, %d MB", name, w, used)
 		}
+	}
+}
+
+// Streams of the table that inflate to more entries than there can be objects, once and again.
+func TestXrefStreamInflated(t *testing.T) {
+	defer func(n int) { maxFilas = n }(maxFilas)
+	maxFilas = 200_000
+	f := newFile().page(150, "")
+	x := f.xrefStream(9, "/Size 4 /Index [1 3]", f.entry(1), f.entry(2), f.entry(3))
+	many := make([][3]int, 100_000)
+	for range 20 {
+		x = f.xrefStream(9, fmt.Sprintf("/Size 9 /Prev %d /Index [1000 %d 8388608 %d]", x, len(many)/2, 50*len(many)), many...)
+	}
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	w := widthOf(t, f.end(x))
+	runtime.ReadMemStats(&b)
+	if used := (b.TotalAlloc - a.TotalAlloc) >> 20; w != 150 || used > 8 {
+		t.Errorf("a page %v wide, %d MB", w, used)
 	}
 }
