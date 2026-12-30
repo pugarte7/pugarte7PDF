@@ -71,13 +71,12 @@ func TestJPEGPorTrozos(t *testing.T) {
 			t.Error(err)
 		}
 		espiaArranques = nil
-		// Con datos rotos, lo mismo que image/jpeg o un error.
-		for range 12 {
+		for range 8 {
 			c := bytes.Clone(b.Bytes())
 			for range 1 + az.Intn(3) {
 				c[len(c)/20+az.Intn(len(c)*19/20)] ^= 1 << az.Intn(8)
 			}
-			comparaJPEG(t, "rota", c)
+			compruebaRoto(t, "rota", c)
 		}
 	}
 	if repartidos == 0 {

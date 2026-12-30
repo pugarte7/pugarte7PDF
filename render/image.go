@@ -3,9 +3,6 @@ package render
 import (
 	"bufio"
 	"bytes"
-	"image"
-	"image/color"
-	"image/jpeg"
 	"io"
 	"maps"
 	"math"
@@ -482,7 +479,6 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	filtro, _ := d.UltimoFiltro(s)
 	var r io.Reader
 	var err error
-	jpegRGB := false
 	var jp *imagenJPX
 	var bitsJB []byte
 	var enMemoria []byte      // los píxeles, si están ya enteros
@@ -494,50 +490,27 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		}
 		raw, _ := io.ReadAll(r)
-		var px []byte
-		var nc int
-		if m, err := leerJPEGPropio(raw); err == nil {
-			_, prm := d.UltimoFiltro(s)
-			if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok && ct == 0 {
-				m.sinTransformar()
-			}
-			nc, w, h = m.nc, m.w, m.h
-			foto = m
-			porFilas = &filasImagen{n: nc, nueva: func() func(int, []byte) { return m.lector().fila }}
-			r = &lectorFilas{f: porFilas, w: w, h: h}
-		} else {
-			im, err := leerJPEG(raw)
-			if err != nil {
-				return nil
-			}
-			px, nc, w, h = pixelesJPEG(im)
-			r = bytes.NewReader(px)
+		if foto, err = leerJPEG(raw); err != nil {
+			return nil
 		}
-		bpc = 8
+		_, prm := d.UltimoFiltro(s)
+		if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok && ct == 0 {
+			foto.sinTransformar()
+		}
+		w, h, bpc = foto.w, foto.h, 8
+		porFilas = &filasImagen{n: foto.nc, nueva: func() func(int, []byte) { return foto.lector().fila }}
+		r = &lectorFilas{f: porFilas, w: w, h: h}
 		// El espacio que dice el diccionario vale si cuadra con los componentes que trae.
-		propio := cso != nil && esp.N() == nc
-		if nc == 3 {
-			if !propio {
-				esp = esRGB{}
-			}
-			jpegRGB = true
-		} else if nc == 1 {
-			if !propio {
+		if cso == nil || esp.N() != foto.nc {
+			switch foto.nc {
+			case 1:
 				esp = esGray{}
-			}
-		} else {
-			if !propio {
+			case 3:
+				esp = esRGB{}
+			default:
 				esp = esCMYK{}
 			}
-			// Los JPEG CMYK de Adobe van invertidos.
-			if bytes.Contains(raw[:min(len(raw), 4096)], []byte("Adobe")) {
-				for i := range px {
-					px[i] = 255 - px[i]
-				}
-			}
 		}
-		_ = jpegRGB
-		enMemoria = px
 	} else if filtro == "CCITTFaxDecode" || filtro == "CCF" {
 		if s == nil {
 			return nil
@@ -1085,95 +1058,6 @@ func leerMuestra(fila []byte, i, bpc int) uint32 {
 	}
 	sh := 8 - bpc - (bit & 7)
 	return uint32(fila[b]>>uint(sh)) & (1<<uint(bpc) - 1)
-}
-
-// leerJPEG decodifica un JPEG. Si lleva basura detrás de los datos o le falta el final, vale lo que haya.
-func leerJPEG(b []byte) (image.Image, error) {
-	if k := bytes.Index(b[:min(len(b), 1024)], []byte{0xFF, 0xD8}); k > 0 {
-		b = b[k:] // algo delante de la marca de inicio
-	}
-	im, err := jpeg.Decode(bytes.NewReader(b))
-	if err == nil {
-		return im, nil
-	}
-	// Se recorren los segmentos y sus datos hasta el primer marcador que no puede ir ahí, y se acaba en él.
-	i, datos, reinicios := 2, false, false
-	for i+4 <= len(b) {
-		if b[i] != 0xFF {
-			if !datos {
-				break
-			}
-			i++
-			continue
-		}
-		m := b[i+1]
-		switch {
-		case m == 0xFF:
-			i++
-			continue
-		case datos && (m == 0 || m >= 0xD0 && m <= 0xD7):
-			i += 2
-			continue
-		case m >= 0xC0 && m <= 0xFE && (m < 0xD0 || m > 0xD9):
-			largo := int(b[i+2])<<8 | int(b[i+3])
-			if largo < 2 || i+2+largo > len(b) {
-				break
-			}
-			datos = m == 0xDA
-			reinicios = reinicios || m == 0xDD
-			i += 2 + largo
-			continue
-		}
-		break
-	}
-	i = min(i, len(b))
-	cola := []byte{0xFF, 0xD9}
-	if !reinicios { // los bloques que falten, a cero
-		cola = append(make([]byte, 1<<16), cola...)
-	}
-	if im, err2 := jpeg.Decode(bytes.NewReader(append(b[:i:i], cola...))); err2 == nil {
-		return im, nil
-	}
-	return nil, err
-}
-
-func pixelesJPEG(im image.Image) ([]byte, int, int, int) {
-	b := im.Bounds()
-	w, h := b.Dx(), b.Dy()
-	switch v := im.(type) {
-	case *image.Gray:
-		out := make([]byte, w*h)
-		for y := 0; y < h; y++ {
-			copy(out[y*w:], v.Pix[y*v.Stride:y*v.Stride+w])
-		}
-		return out, 1, w, h
-	case *image.CMYK:
-		out := make([]byte, 4*w*h)
-		for y := 0; y < h; y++ {
-			copy(out[4*y*w:], v.Pix[y*v.Stride:y*v.Stride+4*w])
-		}
-		return out, 4, w, h
-	}
-	out := make([]byte, 3*w*h)
-	yc, _ := im.(*image.YCbCr)
-	paralelo(0, h, 8*w*h, func(ya, yb int) {
-		for y := ya; y < yb; y++ {
-			fila := out[3*w*y : 3*w*(y+1)]
-			if yc != nil {
-				lum := yc.Y[yc.YOffset(b.Min.X, b.Min.Y+y):][:w]
-				for x, l := range lum {
-					c := yc.COffset(b.Min.X+x, b.Min.Y+y)
-					fila[3*x], fila[3*x+1], fila[3*x+2] = color.YCbCrToRGB(l, yc.Cb[c], yc.Cr[c])
-				}
-				continue
-			}
-			for x := range w {
-				r, g, bb, _ := im.At(b.Min.X+x, b.Min.Y+y).RGBA()
-				fila[3*x], fila[3*x+1], fila[3*x+2] = byte(r>>8), byte(g>>8), byte(bb>>8)
-			}
-		}
-	})
-	return out, 3, w, h
 }
 
 // abreviaturaEspacio traduce los nombres abreviados de las imágenes en línea.

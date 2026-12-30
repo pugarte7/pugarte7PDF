@@ -54,7 +54,7 @@ func TestLeerJPEGConBasura(t *testing.T) {
 			t.Errorf("cola %x: %v", cola, err)
 			continue
 		}
-		if v := x.(*image.Gray).GrayAt(40, 40).Y; v < 190 || v > 210 {
+		if v := x.pixeles()[40*64+40]; v < 190 || v > 210 {
 			t.Errorf("cola %x: píxel %d", cola, v)
 		}
 	}
