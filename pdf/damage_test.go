@@ -149,3 +149,21 @@ func TestXrefStreamNumbers(t *testing.T) {
 		}
 	}
 }
+
+// The entries of a kind that is not known are the null object, whatever an older table says.
+func TestXrefStreamKinds(t *testing.T) {
+	for kind, want := range map[int]string{0: "<nil>", 1: "map[N:2]", 3: "<nil>", 9: "<nil>"} {
+		f := newFile().page(150, "").obj(5, "<< /N 1 >>")
+		old := f.xrefStream(8, "/Size 6 /Index [1 3 5 1]", f.entry(1), f.entry(2), f.entry(3), f.entry(5))
+		f.obj(5, "<< /N 2 >>")
+		e := f.entry(5)
+		e[0] = kind
+		d, err := AbrirDatos(f.end(f.xrefStream(9, fmt.Sprintf("/Size 9 /Prev %d /Index [5 1]", old), e)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(d.Obj(5)); got != want {
+			t.Errorf("kind %d: %s, want %s", kind, got, want)
+		}
+	}
+}

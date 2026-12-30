@@ -432,12 +432,12 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 				continue
 			}
 			switch tipo {
-			case 0:
-				d.xref[num].tipo = 3
 			case 1:
 				d.xref[num] = entrada{off: f1, tipo: 1}
 			case 2:
 				d.xref[num] = entrada{off: f1, idx: int32(f2), tipo: 2}
+			default: // libre, o de los que aún no existen, que son null (7.5.8.3)
+				d.xref[num].tipo = 3
 			}
 		}
 	}
