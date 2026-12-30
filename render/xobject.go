@@ -404,7 +404,7 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 				if v != ant {
 					var o [1]float64
 					tr.Eval([]float64{float64(v)}, o[:])
-					ant, antTr = v, float32(o[0])
+					ant, antTr = v, float32(recortar(o[0], 0, 1))
 				}
 				v = antTr
 			}
