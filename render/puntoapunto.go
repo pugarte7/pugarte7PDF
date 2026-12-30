@@ -295,7 +295,7 @@ func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recur
 	W, H := max(1, int(math.Ceil((r.X1-r.X0)*sb))), max(1, int(math.Ceil((r.Y1-r.Y0)*sb)))
 	can := Matriz{sb, 0, 0, -sb, -sb * r.X0, sb * r.Y1}
 	k := grupoRemClave{s: s, escala: e, puntos: it.puntos, heredado: it.heredado(s)}
-	g := unaVez(it.c, it.c.gruposRem, k, func() *Lienzo {
+	hacer := func() *Lienzo {
 		g := NuevoLienzo(IRect{0, 0, W, H})
 		h := it.subinterprete(g, it.estadoGrupo(can, nil), recursos)
 		h.tomarMemoria()
@@ -306,7 +306,14 @@ func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recur
 		h.ejecutarContenido(contenido)
 		g.vaciarCola()
 		return g
-	}, func(g *Lienzo) { it.c.marcar(&g.usada) })
+	}
+	usar := func(g *Lienzo) { it.c.marcar(&g.usada) }
+	var g *Lienzo
+	if it.enCopia {
+		g = copiaBandas(it, it.c.gruposRem, k, hacer, usar) // sin esperar a otro hilo, que puede estar esperando a este
+	} else {
+		g = unaVez(it.c, it.c.gruposRem, k, hacer, usar)
+	}
 	zona := lim.Interseca(it.dest.R)
 	if zona.Vacio() {
 		return true

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A group whose contents are painted in Normal mode gives the same as the form without a group, however small it is and however many times it
@@ -164,5 +165,40 @@ func TestHairlinesInDoubledGroups(t *testing.T) {
 	}
 	if n, worst := differences(draw(lines), draw("/X Do")); n > 0 {
 		t.Errorf("%d values change, up to %d levels", n, worst)
+	}
+}
+
+// Two groups that call each other: whoever draws one of them cannot wait for the copy of the other, which may be waiting for the first.
+func TestGroupsThatCallEachOther(t *testing.T) {
+	const n = 4
+	names := "/ExtGState << /D << /BM /Difference >> >> /XObject <<"
+	for i := range n {
+		names += fmt.Sprintf(" /X%d %d 0 R", i, 5+i)
+	}
+	names += " >>"
+	objs := [][2]string{}
+	var page strings.Builder
+	for i := range n {
+		body := "/D gs .2 g 0 0 900 900 re f "
+		for j := range n {
+			body += fmt.Sprintf("q .5 0 0 .5 %d %d cm /X%d Do Q ", j%2*500, j/2*500, (i+j)%n)
+		}
+		objs = append(objs, [2]string{"/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency /I true >> /Resources << " + names + " >>", body})
+	}
+	for i := range 100 {
+		fmt.Fprintf(&page, "q .1 0 0 .1 %d %d cm /X%d Do Q ", i%10*100, i/10*100, i%n)
+	}
+	for range 20 {
+		d, p := docOf(t, names, append([][2]string{{"", page.String()}}, objs...)...)
+		done := make(chan bool)
+		go func() {
+			DibujarPagina(d, p, 200, 200, NuevasCaches())
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Fatal("it does not end")
+		}
 	}
 }
