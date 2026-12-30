@@ -3,8 +3,10 @@ package render
 import (
 	"cmp"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
+	"unsafe"
 
 	"gopdf/pdf"
 )
@@ -14,7 +16,7 @@ type Caches struct {
 	mu         sync.Mutex
 	contenidos map[*pdf.Stream]*contenidoDec
 	funciones  map[any]Funcion
-	espacios   map[any]EspacioColor
+	espacios   map[claveEspacio]EspacioColor
 	// SeDevuelve dice que quien llama a DibujarPagina le devuelve cada imagen con DevolverSalida cuando acaba con ella:
 	// la memoria sirve para la página siguiente, y no tiene que ser del montón de Go.
 	SeDevuelve bool
@@ -220,7 +222,7 @@ func NuevasCaches() *Caches {
 	return &Caches{
 		contenidos: map[*pdf.Stream]*contenidoDec{},
 		funciones:  map[any]Funcion{},
-		espacios:   map[any]EspacioColor{},
+		espacios:   map[claveEspacio]EspacioColor{},
 		fuentes:    map[any]*Tipo{},
 		imagenes:   map[imgClave]*imagenDec{},
 		teselas:    map[teselaClave]*tesela{},
@@ -295,8 +297,8 @@ func (c *Caches) contenidoVivo(d *pdf.Doc, s *pdf.Stream) *contenidoDec {
 	}, func(v *contenidoDec) { c.marcar(&v.usada) })
 }
 
-// clave para objetos PDF: la referencia si la hay, si no el propio valor (punteros y mapas son comparables
-// solo como puntero, así que para diccionarios directos no se cachea).
+// claveObj identifica un objeto para las cachés. Los diccionarios y los arrays escritos dentro de otro objeto no tienen
+// referencia, pero el documento guarda lo que lee: cada vez que se miran son los mismos.
 func claveObj(o any) (any, bool) {
 	switch v := o.(type) {
 	case pdf.Ref:
@@ -305,8 +307,18 @@ func claveObj(o any) (any, bool) {
 		return v, true
 	case *pdf.Stream:
 		return v, true
+	case pdf.Dict:
+		return idObjeto{reflect.ValueOf(v).UnsafePointer(), len(v)}, v != nil
+	case pdf.Array:
+		return idObjeto{unsafe.Pointer(unsafe.SliceData(v)), len(v)}, len(v) > 0
 	}
 	return nil, false
+}
+
+// idObjeto: dónde está un diccionario o un array ya leído, y de paso lo retiene: mientras sea una clave, en ese sitio no habrá otro.
+type idObjeto struct {
+	p unsafe.Pointer
+	n int
 }
 
 func (c *Caches) funcion(d *pdf.Doc, o any) Funcion {
@@ -328,63 +340,55 @@ func (c *Caches) funcion(d *pdf.Doc, o any) Funcion {
 	return f
 }
 
-// sustituto da el espacio que los recursos ponen en lugar del de dispositivo e, o el mismo si no ponen ninguno que valga.
-func (c *Caches) sustituto(d *pdf.Doc, nombre pdf.Name, e EspacioColor, recursos pdf.Dict) EspacioColor {
-	if recursos == nil {
-		return e
-	}
-	o, ok := d.Dic(recursos["ColorSpace"])[nombre]
-	if !ok {
-		return e
-	}
-	if s := c.espacio(d, o, nil); s.N() == e.N() {
-		return s
-	}
-	return e
+// claveEspacio: un espacio de color escrito como array, y lo que los recursos ponen en lugar de los de dispositivo.
+type claveEspacio struct {
+	o          any
+	porOmision [len(porOmision)]any
 }
 
+// maxEspacios: los que se recuerdan. Los de las imágenes en línea son nuevos cada vez.
+const maxEspacios = 1024
+
+// espacio lee un espacio de color, con los recursos del contenido que lo usa.
 func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
-	// Los nombres dependen de los recursos: solo se cachean los de dispositivo y las referencias.
-	switch v := o.(type) {
-	case pdf.Name:
-		// G, RGB y CMYK solo son abreviaturas en las imágenes en línea: si los recursos tienen un espacio que se llame así, es ese.
-		if v == "G" || v == "RGB" || v == "CMYK" {
-			if x, ok := d.Dic(recursos["ColorSpace"])[v]; ok {
-				return c.espacio(d, x, nil)
-			}
+	l := lectorEspacio{c: c, d: d, recursos: d.Dic(recursos["ColorSpace"])}
+	o = d.Resolver(o)
+	if n, ok := o.(pdf.Name); ok {
+		if x, ok := l.nombrado(n); ok {
+			o = d.Resolver(x)
 		}
-		switch v {
-		case "DeviceGray", "G":
-			return c.sustituto(d, "DefaultGray", esGray{}, recursos)
-		case "DeviceRGB", "RGB":
-			return c.sustituto(d, "DefaultRGB", esRGB{}, recursos)
-		case "DeviceCMYK", "CMYK":
-			return c.sustituto(d, "DefaultCMYK", esCMYK{}, recursos)
-		case "Pattern":
-			return esPatron{}
+	}
+	a, ok := o.(pdf.Array)
+	if !ok || len(a) == 0 {
+		return l.leer(o, 0)
+	}
+	var k claveEspacio
+	k.o, _ = claveObj(a)
+	for i, n := range porOmision {
+		if x, ok := l.recursos[n]; ok {
+			k.porOmision[i], _ = claveObj(x)
 		}
-		if recursos != nil {
-			if cs := d.Dic(recursos["ColorSpace"]); cs != nil {
-				if x, ok := cs[v]; ok {
-					return c.espacio(d, x, nil)
-				}
-			}
-		}
-		return LeerEspacio(d, o, recursos)
-	case pdf.Ref:
-		c.mu.Lock()
-		e, hay := c.espacios[v]
-		c.mu.Unlock()
-		if hay {
-			return e
-		}
-		e = LeerEspacio(d, o, recursos)
-		c.mu.Lock()
-		c.espacios[v] = e
-		c.mu.Unlock()
+	}
+	c.mu.Lock()
+	e := c.espacios[k]
+	c.mu.Unlock()
+	if e != nil {
 		return e
 	}
-	return LeerEspacio(d, o, recursos)
+	e = l.leer(a, 0)
+	if l.nombres {
+		return e // depende de más cosas
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if otro := c.espacios[k]; otro != nil {
+		return otro // lo ha leído a la vez otro hilo: que todos usen el mismo
+	}
+	if len(c.espacios) >= maxEspacios {
+		clear(c.espacios)
+	}
+	c.espacios[k] = e
+	return e
 }
 
 const minSalidaPartida = 4 << 20 // octetos

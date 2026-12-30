@@ -1,0 +1,84 @@
+package render
+
+import (
+	"fmt"
+	"testing"
+)
+
+func stream(dict, data string) string {
+	return fmt.Sprintf("<< %s /Length %d >>\nstream\n%s\nendstream", dict, len(data), data)
+}
+
+const wholePage = " 0 0 100 100 re f"
+
+// /DefaultRGB, /DefaultGray and /DefaultCMYK replace the device spaces wherever these are written: named, in an array, or under a special
+// space (8.6.5.6). Here they turn red, black and black into blue.
+func TestDefaultSpacesEverywhere(t *testing.T) {
+	const (
+		rgb  = "/DefaultRGB [/DeviceN [/X /Y /Z] /DeviceRGB 7 0 R]"
+		gray = "/DefaultGray [/Separation /X /DeviceRGB 8 0 R]"
+		cmyk = "/DefaultCMYK [/DeviceN [/W /X /Y /Z] /DeviceRGB 9 0 R]"
+	)
+	objs := []string{
+		stream("/FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1]", "{ exch 3 -1 roll }"), // 7: red and blue exchanged
+		"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [1 1 1] /N 1 >>",                         // 8
+		stream("/FunctionType 4 /Domain [0 1 0 1 0 1 0 1] /Range [0 1 0 1 0 1]", "{ pop pop pop pop 0 0 1 }"),
+		"<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >>", // 10: a tint of red
+		stream("/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources << >>", "0 0 9 9 re f"),
+		"/DeviceRGB",   // 12
+		"[/DeviceRGB]", // 13
+		stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/DeviceRGB]", "\xff\x00\x00"),
+		stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/Indexed /DeviceRGB 1 <0000FFFF0000>]", "\x01"),
+		stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/Separation /T [/DeviceRGB] 10 0 R]", "\xff"),
+		"<< /ShadingType 2 /ColorSpace [/Separation /T /DeviceRGB 10 0 R] /Coords [0 0 1 0] /Extend [true true] " + // 17
+			"/Function << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [1] /N 1 >> >>",
+		form("/BBox [0 0 100 100] /Resources << /ColorSpace << /A 13 0 R >> >>", "/A cs 1 0 0 sc 0 0 50 100 re f"),
+	}
+	const resources = " /Pattern << /P 11 0 R >> /XObject << /I1 14 0 R /I2 15 0 R /I3 16 0 R /F 18 0 R >> /Shading << /S 17 0 R >>"
+	for _, c := range []struct{ name, spaces, content string }{
+		{"rg", rgb, "1 0 0 rg" + wholePage},
+		{"g", gray, "0 g" + wholePage},
+		{"k", cmyk, "0 0 0 1 k" + wholePage},
+		{"device name", rgb, "/DeviceRGB cs 1 0 0 sc" + wholePage},
+		{"resource with a name", rgb + " /A /DeviceRGB", "/A cs 1 0 0 sc" + wholePage},
+		{"resource with a reference to a name", rgb + " /A 12 0 R", "/A cs 1 0 0 sc" + wholePage},
+		{"resource with an array", rgb + " /A [/DeviceRGB]", "/A cs 1 0 0 sc" + wholePage},
+		{"resource with a reference to an array", rgb + " /A 13 0 R", "/A cs 1 0 0 sc" + wholePage},
+		{"gray array", gray + " /A [/DeviceGray]", "/A cs 0 sc" + wholePage},
+		{"cmyk array", cmyk + " /A [/DeviceCMYK]", "/A cs 0 0 0 1 sc" + wholePage},
+		{"base of Indexed", rgb + " /A [/Indexed /DeviceRGB 1 <0000FFFF0000>]", "/A cs 1 sc" + wholePage},
+		{"gray base of Indexed", gray + " /A [/Indexed /DeviceGray 1 <FF00>]", "/A cs 1 sc" + wholePage},
+		{"alternate of Separation", rgb + " /A [/Separation /T /DeviceRGB 10 0 R]", "/A cs 1 sc" + wholePage},
+		{"alternate of DeviceN", rgb + " /A [/DeviceN [/T] /DeviceRGB 10 0 R]", "/A cs 1 sc" + wholePage},
+		{"base of an Indexed over a Separation", rgb + " /A [/Indexed [/Separation /T [/DeviceRGB] 10 0 R] 1 <00FF>]", "/A cs 1 sc" + wholePage},
+		{"under a pattern", rgb + " /A [/Pattern /DeviceRGB]", "/A cs 1 0 0 /P scn" + wholePage},
+		{"image", rgb, "100 0 0 100 0 0 cm /I1 Do"},
+		{"Indexed image", rgb, "100 0 0 100 0 0 cm /I2 Do"},
+		{"Separation image", rgb, "100 0 0 100 0 0 cm /I3 Do"},
+		{"inline image", rgb + " /A 13 0 R", "100 0 0 100 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /A /F /AHx ID FF0000> EI"},
+		{"inline Indexed image", rgb, "100 0 0 100 0 0 cm BI /W 1 /H 1 /BPC 8 /CS [/I /RGB 1 <0000FFFF0000>] /F /AHx ID 01> EI"},
+		{"shading", rgb, "/S sh"},
+	} {
+		if p := puntoDe(t, 50, 50, "/ColorSpace << "+c.spaces+" >>"+resources, c.content, objs...); !pareceA(p, [3]int{0, 0, 255}) {
+			t.Errorf("%s: %v instead of blue", c.name, p)
+		}
+	}
+
+	// The same array under other resources, without the default, is still red.
+	content := "/A cs 1 0 0 sc" + wholePage + " /F Do"
+	for x, want := range map[int][3]int{25: {255, 0, 0}, 75: {0, 0, 255}} {
+		if p := puntoDe(t, x, 50, "/ColorSpace << "+rgb+" /A 13 0 R >>"+resources, content, objs...); !pareceA(p, want) {
+			t.Errorf("a form with its own resources, at %d: %v instead of %v", x, p, want)
+		}
+	}
+
+	// Lab, Indexed and Pattern cannot be a default space, nor one with other components.
+	for _, s := range []string{"/DefaultRGB [/Lab << /WhitePoint [.95 1 1.09] >>]", "/DefaultRGB /DeviceGray"} {
+		if p := puntoDe(t, 50, 50, "/ColorSpace << "+s+" >>", "1 0 0 rg"+wholePage, objs...); !pareceA(p, [3]int{255, 0, 0}) {
+			t.Errorf("%s: %v instead of red", s, p)
+		}
+	}
+	if p := puntoDe(t, 50, 50, "/ColorSpace << /DefaultGray [/Indexed /DeviceRGB 1 <FF000000FF00>] >>", "0 g"+wholePage, objs...); !pareceA(p, [3]int{0, 0, 0}) {
+		t.Errorf("Indexed as the default of gray: %v instead of black", p)
+	}
+}

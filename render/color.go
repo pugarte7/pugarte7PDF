@@ -308,65 +308,90 @@ func (esPatron) N() int                                      { return 0 }
 func (esPatron) RGB(c []float64) (float32, float32, float32) { return 0, 0, 0 }
 func (esPatron) Inicial() []float64                          { return nil }
 
-// LeerEspacio interpreta un espacio de color (nombre o array), mirando los recursos si hace falta.
-func LeerEspacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
-	return leerEspacio(d, o, recursos, 0)
+// lectorEspacio lee un espacio de color y los que lleva dentro.
+type lectorEspacio struct {
+	c *Caches
+	d *pdf.Doc
+	// recursos: los espacios con nombre del contenido que lo usa, y entre ellos los que van en lugar de los de dispositivo.
+	recursos pdf.Dict
+	// nombres: dentro del array había nombres de los recursos.
+	nombres bool
 }
 
-func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
+// porOmision: los que unos recursos pueden poner en lugar de los de dispositivo (8.6.5.6).
+var porOmision = [...]pdf.Name{"DefaultGray", "DefaultRGB", "DefaultCMYK"}
+
+// dispositivo da el espacio de dispositivo e, o el que ponen en su lugar los recursos si vale para eso.
+func (l *lectorEspacio) dispositivo(e EspacioColor, nombre pdf.Name) EspacioColor {
+	o, ok := l.recursos[nombre]
+	if !ok {
+		return e
+	}
+	s := l.c.espacio(l.d, o, nil)
+	switch s.(type) {
+	case esLab, *esIndexado, esPatron:
+		return e
+	}
+	if s.N() != e.N() {
+		return e
+	}
+	return s
+}
+
+// nombrado busca el espacio que se llama n en los recursos. G, RGB y CMYK solo son abreviaturas en las imágenes en línea: si
+// los recursos tienen un espacio que se llame así, es ese.
+func (l *lectorEspacio) nombrado(n pdf.Name) (any, bool) {
+	switch n {
+	case "DeviceGray", "DeviceRGB", "DeviceCMYK", "Pattern":
+		return nil, false
+	}
+	o, ok := l.recursos[n]
+	return o, ok
+}
+
+func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 	if prof > 10 {
 		return esRGB{}
 	}
-	o = d.Resolver(o)
-	switch v := o.(type) {
+	d := l.d
+	switch v := d.Resolver(o).(type) {
 	case pdf.Name:
-		if v == "G" || v == "RGB" || v == "CMYK" { // ver Caches.espacio
-			if x, ok := d.Dic(recursos["ColorSpace"])[v]; ok {
-				return leerEspacio(d, x, nil, prof+1)
-			}
+		if x, ok := l.nombrado(v); ok {
+			l.nombres = true
+			return l.leer(x, prof+1)
 		}
 		switch v {
-		case "DeviceGray", "G", "CalGray":
-			return esGray{}
-		case "DeviceRGB", "RGB", "CalRGB":
-			return esRGB{}
+		case "DeviceGray", "G":
+			return l.dispositivo(esGray{}, "DefaultGray")
+		case "DeviceRGB", "RGB":
+			return l.dispositivo(esRGB{}, "DefaultRGB")
 		case "DeviceCMYK", "CMYK":
-			return esCMYK{}
+			return l.dispositivo(esCMYK{}, "DefaultCMYK")
+		case "CalRGB":
+			return esRGB{}
 		case "Pattern":
 			return esPatron{}
-		case "Indexed", "I":
-			return esGray{}
 		}
-		if recursos != nil {
-			if cs := d.Dic(recursos["ColorSpace"]); cs != nil {
-				if x, ok := cs[v]; ok {
-					return leerEspacio(d, x, nil, prof+1)
-				}
-			}
-		}
-		return esGray{}
 	case pdf.Array:
 		if len(v) == 0 {
 			return esGray{}
 		}
-		nombre := d.Nombre(v[0])
-		switch nombre {
+		switch nombre := d.Nombre(v[0]); nombre {
 		case "DeviceGray", "G":
-			return esGray{}
+			return l.dispositivo(esGray{}, "DefaultGray")
 		case "CalGray":
 			if len(v) > 1 {
 				return leerCal(d, v[1], 1)
 			}
-			return esGray{}
 		case "DeviceRGB", "RGB":
-			return esRGB{}
+			return l.dispositivo(esRGB{}, "DefaultRGB")
 		case "CalRGB":
 			if len(v) > 1 {
 				return leerCal(d, v[1], 3)
 			}
 			return esRGB{}
 		case "DeviceCMYK", "CMYK":
-			return esCMYK{}
+			return l.dispositivo(esCMYK{}, "DefaultCMYK")
 		case "Lab":
 			e := esLab{}
 			if len(v) > 1 {
@@ -384,7 +409,8 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 					}
 					if alt := s.Dict["Alternate"]; alt != nil && !(prof > 0 && d.Nombre(alt) == "") {
 						// Si no cuadra con /N (o se refiere a sí mismo), manda /N.
-						if e := leerEspacio(d, alt, recursos, prof+1); e.N() == n || n != 1 && n != 3 && n != 4 {
+						otro := lectorEspacio{c: l.c, d: d} // no es de los que cambian los recursos
+						if e := otro.leer(alt, prof+1); e.N() == n || n != 1 && n != 3 && n != 4 {
 							return e
 						}
 					}
@@ -401,46 +427,39 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 			if len(v) < 4 {
 				return esGray{}
 			}
-			base := leerEspacio(d, v[1], recursos, prof+1)
+			base := l.leer(v[1], prof+1)
 			hi, _ := pdf.Int(d.Resolver(v[2]))
+			// La tabla se recuerda con el espacio: solo lo que se puede usar de ella.
+			hi = min(max(hi, 0), 255)
+			largo := (hi + 1) * base.N()
 			var tabla []byte
 			switch t := d.Resolver(v[3]).(type) {
 			case pdf.String:
-				tabla = []byte(t)
+				tabla = []byte(t[:min(len(t), largo)])
 			case *pdf.Stream:
-				tabla, _ = pdf.DecodificarAcotado(t, d)
+				tabla, _ = pdf.DecodificarHasta(t, d, largo)
 			}
 			return &esIndexado{base: base, hival: hi, tabla: tabla}
-		case "Separation":
+		case "Separation", "DeviceN":
 			if len(v) < 4 {
 				return esGray{}
 			}
-			e := &esSeparacion{n: 1, alt: leerEspacio(d, v[2], recursos, prof+1), f: LeerFuncion(d, v[3])}
-			if d.Nombre(v[1]) == "None" {
-				e.ninguno = true
+			tintas := []any{v[1]}
+			if nombre == "DeviceN" {
+				tintas = d.Arr(v[1])
 			}
-			if d.Nombre(v[1]) == "All" {
+			e := &esSeparacion{n: max(len(tintas), 1), alt: l.leer(v[2], prof+1), f: LeerFuncion(d, v[3]), ninguno: len(tintas) > 0}
+			for _, t := range tintas {
+				e.ninguno = e.ninguno && d.Nombre(t) == "None"
+			}
+			if nombre == "Separation" && d.Nombre(v[1]) == "All" {
 				e.alt = esGray{}
 				e.f = &funcInversa{}
 			}
 			return e
-		case "DeviceN":
-			if len(v) < 4 {
-				return esGray{}
-			}
-			n := len(d.Arr(v[1]))
-			if n == 0 {
-				n = 1
-			}
-			e := &esSeparacion{n: n, alt: leerEspacio(d, v[2], recursos, prof+1), f: LeerFuncion(d, v[3]), ninguno: true}
-			for _, t := range d.Arr(v[1]) {
-				e.ninguno = e.ninguno && d.Nombre(t) == "None"
-			}
-			e.ninguno = e.ninguno && len(d.Arr(v[1])) > 0
-			return e
 		case "Pattern":
 			if len(v) > 1 {
-				return esPatron{base: leerEspacio(d, v[1], recursos, prof+1)}
+				return esPatron{base: l.leer(v[1], prof+1)}
 			}
 			return esPatron{}
 		}
