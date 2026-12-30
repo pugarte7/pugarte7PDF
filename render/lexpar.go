@@ -672,7 +672,7 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 // directamente de t.nums (los de trazado ni se copian, ver trazadoRapido). Si no, se recorren sus fichas
 // una a una (ver fichasOperandos), igual que leyendo en secuencia.
 func (it *Interprete) ejecutarFichas(t *fichas, b []byte, ops *[64]operando, m int) int {
-	if it.valenVivas(t) {
+	if it.valenVivas(t) && it.espaciosVivos(t, b) {
 		return it.ejecutarVivas(t, b, ops, m)
 	}
 	nums := t.nums

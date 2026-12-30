@@ -664,7 +664,11 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			} else {
 				var o any
 				if ops[len(ops)-1].t == tNombre {
-					o = pdf.Name(ops[len(ops)-1].s)
+					n := pdf.Name(ops[len(ops)-1].s)
+					if !it.c.hayEspacio(it.doc, n, it.recursos) {
+						return // sigue el color de antes, como en los demás lectores
+					}
+					o = n
 				} else {
 					o = ops[len(ops)-1].o
 				}

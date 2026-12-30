@@ -187,3 +187,25 @@ func TestWhitePoint(t *testing.T) {
 		}
 	}
 }
+
+// cs and CS with the name of nothing change neither the space nor the colour, as in other readers: the standard says nothing.
+func TestUnknownSpace(t *testing.T) {
+	const resources = "/ColorSpace << /Gone 99 0 R /Known [/Separation /T /DeviceRGB 7 0 R] >>"
+	tint := "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0 1 0] /N 1 >>"
+	for _, c := range []struct {
+		content string
+		want    [3]int
+	}{
+		{"1 .5 0 rg /Nope cs " + wholePage, [3]int{255, 128, 0}},
+		{"1 .5 0 rg /Nope cs 0 0 1 scn " + wholePage, [3]int{0, 0, 255}},
+		{"1 .5 0 rg /Gone cs " + wholePage, [3]int{255, 128, 0}},
+		{"/Known cs .5 scn /Nope cs " + wholePage, [3]int{128, 255, 128}},
+		{"1 .5 0 RG /Nope CS 100 w 0 50 m 100 50 l S", [3]int{255, 128, 0}},
+		{"1 .5 0 rg /Known cs " + wholePage, [3]int{0, 255, 0}},
+		{"1 .5 0 rg /DeviceRGB cs " + wholePage, [3]int{0, 0, 0}},
+	} {
+		if v := puntoDe(t, 50, 50, resources, c.content, tint); !pareceA(v, c.want) {
+			t.Errorf("%s: %v instead of %v", c.content, v, c.want)
+		}
+	}
+}

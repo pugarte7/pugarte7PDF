@@ -356,6 +356,15 @@ type claveEspacio struct {
 // maxEspacios: los que se recuerdan. Los de las imágenes en línea son nuevos cada vez.
 const maxEspacios = 1024
 
+// hayEspacio dice si n es el nombre de un espacio de color, de los que valen solos o de los recursos.
+func (c *Caches) hayEspacio(d *pdf.Doc, n pdf.Name, recursos pdf.Dict) bool {
+	switch n {
+	case "DeviceGray", "DeviceRGB", "DeviceCMYK", "Pattern", "G", "RGB", "CMYK", "CalGray", "CalRGB":
+		return true
+	}
+	return d.Resolver(d.Dic(recursos["ColorSpace"])[n]) != nil
+}
+
 // espacio lee un espacio de color, con los recursos del contenido que lo usa.
 func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 	l := lectorEspacio{c: c, d: d, recursos: d.Dic(recursos["ColorSpace"])}
