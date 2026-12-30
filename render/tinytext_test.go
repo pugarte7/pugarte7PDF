@@ -55,3 +55,17 @@ func TestTinyTextIsStroked(t *testing.T) {
 		}
 	}
 }
+
+// A font size below the pixel says nothing of glyphs that are many ems large.
+func TestSmallSizeOfBigGlyph(t *testing.T) {
+	fonts := tinyFonts()
+	program := boxTrueType(false, []boxCmap{{3, 1, map[int]int{'A': 1}}}, boxGlyph{}, boxGlyph{"A", [][4]int{{0, 0, 10000, 30000}, {20000, 0, 30000, 30000}}})
+	fonts[0].program, fonts[1].program = program, program
+	d, p := boxDoc(t, "BT /F1 10 Tf 100 600 Td (A) Tj /F2 10 Tf 0 -400 Td <0001> Tj ET", fonts...)
+	at := boxPage(t, d, p)
+	for _, y := range []int{605, 895, 205, 495} {
+		if a, b, c := at(150, y)[0], at(250, y)[0], at(350, y)[0]; a > 5 || b < 250 || c > 5 {
+			t.Errorf("at %d: %d %d %d, want black, white, black", y, a, b, c)
+		}
+	}
+}

@@ -1190,6 +1190,9 @@ func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte) bool {
 			i += max(n, 1)
 		}
 		if visible && l.tinta > 0 {
+			if max(l.caja.X1-l.caja.X0, l.caja.Y1-l.caja.Y0)*esc > 2 {
+				return false // de cuerpo pequeño y dibujo grande
+			}
 			a, b := x+l.caja.X0, x+l.caja.X1
 			if k := len(hs) - 1; k < 0 || a > hs[k].x1+pixel || b < hs[k].x0-pixel {
 				hs = append(hs, hileraDiminuta{x0: a, x1: b})
