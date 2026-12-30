@@ -1,10 +1,13 @@
 package render
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+
+	"gopdf/pdf"
 )
 
 // A code whose character is not in the embedded font draws its .notdef, whatever the kind of font, and advances as much when there
@@ -126,6 +129,42 @@ func TestEncodingNames(t *testing.T) {
 			if n := nombreDeRuna(rune(r)); r != 0 && (n == "" || strings.HasPrefix(n, "uni")) {
 				t.Errorf("%s, code %X: %q", name, c, n)
 			}
+		}
+	}
+}
+
+// Stroked text looks like its outline stroked as a path, also where the stroke runs over itself and with dashes finer than a pixel.
+func TestStrokedTextIsLikeItsPath(t *testing.T) {
+	var comb [][4]int
+	path := ""
+	for x := 0; x < 1000; x += 25 {
+		comb = append(comb, [4]int{x, 0, x + 10, 900})
+		a, b := 200+float64(x)/2, 205+float64(x)/2
+		path += fmt.Sprintf("%g 200 m %g 650 l %g 650 l %g 200 l h ", a, a, b, b)
+	}
+	font := boxFont{"TrueType", "FontFile2", "/Encoding /WinAnsiEncoding", "/Flags 32", boxTrueType(false, []boxCmap{{3, 1, map[int]int{'A': 1}}}, boxGlyph{}, boxGlyph{"A", comb})}
+	for _, c := range []struct{ name, state string }{
+		{"round joins", "1 j 17 w"},
+		{"fine dash", "[.004 .012] 0 d 60 w"},
+		{"translucent, filled", "/G gs 1 0 0 rg 7 w"},
+	} {
+		text, stroke := " BT /F1 500 Tf 1 Tr 200 200 Td (A) Tj ET", " S"
+		if strings.HasSuffix(c.name, "filled") {
+			text, stroke = strings.Replace(text, "1 Tr", "2 Tr", 1), " B"
+		}
+		image := func(content string) []byte {
+			d, p := boxDoc(t, content, font)
+			p.Recursos["ExtGState"] = pdf.Dict{"G": pdf.Dict{"CA": 0.5, "ca": 0.5}}
+			return DibujarPagina(d, p, 200, 200, NuevasCaches())
+		}
+		got, want := image(c.state+text), image(c.state+" "+path+stroke)
+		worst, inked := 0, false
+		for i := range got {
+			worst = max(worst, int(got[i])-int(want[i]), int(want[i])-int(got[i]))
+			inked = inked || want[i] < 200
+		}
+		if worst > 1 || !inked {
+			t.Errorf("%s: %d levels away from the path (inked %v)", c.name, worst, inked)
 		}
 	}
 }

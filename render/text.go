@@ -1311,17 +1311,10 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	}
 	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && !it.soloEstado
 	trazo := (modo == 1 || modo == 2 || modo == 5 || modo == 6) && !it.soloEstado
-	// El trazo, primero: con transparencia, el relleno no se ve debajo (ver rellenarYTrazar).
-	var covT *Cobertura
-	if trazo {
-		// El ancho de línea está en espacio de usuario: se traza el glifo pasado a usuario.
-		if inv, ok := it.gs.CTM.Inversa(); ok {
-			l := NuevasLineas()
-			Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l, lim)
-			covT = Rasterizar(l, lim, false)
-		}
+	if trazo && relleno && it.trazoTransparente() {
+		it.trazandoGlifo(tr, m, func() { it.hueco = it.coberturaTrazo() })
 	}
-	if relleno && covT == nil {
+	if relleno && it.hueco == nil {
 		// Sin aplanarla aquí: lo hace cada núcleo al pintar.
 		r := caja.Pixeles()
 		r.X1++
@@ -1337,9 +1330,9 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		ps, it.tr.bufP = tr.aplanarOps(tr.Ops, tr.P, m, tolGlifo(m), it.tr.bufOut[:0], it.tr.bufP[:0])
 		it.tr.bufOut = ps
 		LineasRelleno(ps, l)
-		if covT != nil && it.trazoTransparente() {
+		if it.hueco != nil {
 			if cov := Rasterizar(l, lim, false); cov != nil {
-				quitar(cov, covT)
+				quitar(cov, it.hueco)
 				it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
 			}
 			// Como los rellenos: con pintura lisa el glifo va a la cola y no obliga a pintar lo encolado.
@@ -1350,8 +1343,9 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 			it.pintar(cov, &it.gs.Relleno, it.gs.AlfaR)
 		}
 	}
-	if covT != nil {
-		it.pintar(it.conRecorte(covT), &it.gs.Trazo, it.gs.AlfaT)
+	it.hueco = nil
+	if trazo {
+		it.trazandoGlifo(tr, m, it.trazar)
 	}
 	if modo >= 4 {
 		if ta.recorte == nil {
@@ -1362,6 +1356,18 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		ta.recorte.P = append(ta.recorte.P, t.P...)
 		ta.recorte.hay = true
 	}
+}
+
+// trazandoGlifo hace f con el glifo como trazado actual, en espacio de usuario, que es donde está el ancho de línea.
+func (it *Interprete) trazandoGlifo(tr *Trazado, m Matriz, f func()) {
+	inv, ok := it.gs.CTM.Inversa()
+	if !ok {
+		return
+	}
+	actual, prefijo := it.tr, it.prefijo
+	it.tr, it.prefijo = *transformarTrazado(tr, m.Mul(inv)), nil
+	f()
+	it.tr, it.prefijo = actual, prefijo
 }
 
 func transformarTrazado(t *Trazado, m Matriz) *Trazado {
