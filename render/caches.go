@@ -23,6 +23,8 @@ type Caches struct {
 
 	fuentes    map[any]*Tipo
 	imagenes   map[imgClave]*imagenDec
+	leidas     map[leidaClave]*imagenLeida
+	vistas     map[*pdf.Stream]bool // las imágenes que se han leído alguna vez (ver leer)
 	teselas    map[teselaClave]*tesela
 	grupos     map[grupoClave]*Lienzo
 	gruposRem  map[grupoRemClave]*Lienzo
@@ -137,6 +139,7 @@ type guardable interface {
 func (c *Caches) cadaEntrada(ver func(v guardable, quitar func())) {
 	entradas(c.contenidos, ver)
 	entradas(c.imagenes, ver)
+	entradas(c.leidas, ver)
 	entradas(c.teselas, ver)
 	entradas(c.grupos, ver)
 	entradas(c.gruposRem, ver)
@@ -236,6 +239,8 @@ func NuevasCaches() *Caches {
 		espacios:   map[any]EspacioColor{},
 		fuentes:    map[any]*Tipo{},
 		imagenes:   map[imgClave]*imagenDec{},
+		leidas:     map[leidaClave]*imagenLeida{},
+		vistas:     map[*pdf.Stream]bool{},
 		teselas:    map[teselaClave]*tesela{},
 		grupos:     map[grupoClave]*Lienzo{},
 		gruposRem:  map[grupoRemClave]*Lienzo{},

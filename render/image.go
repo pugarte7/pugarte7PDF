@@ -507,12 +507,61 @@ func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 	return unaVez(c, c.imagenes, k, func() *imagenDec {
 		m, _ := mascaraImagen(it.doc, s.Dict)
 		defer c.leyendo.reservar(it.octetosImagen(s) + it.octetosImagen(m))()
-		return it.decodificar(s, s.Dict, g, nil)
+		return it.decodificar(s, s.Dict, g, nil, c.otraVez(s))
 	}, func(img *imagenDec) {
 		if img != nil {
 			c.marcar(&img.usada)
 		}
 	})
+}
+
+// imagenLeida es una imagen sin reducir, como la da su filtro. Se guarda la que se lee más de una vez, en otro sitio o a otro
+// tamaño. Nadie la cambia.
+type imagenLeida struct {
+	usada
+	datos []byte
+	foto  *imagenJPEG // si es un JPEG
+	// Si es una máscara, sus opacidades (ver leerPesos).
+	pesos *pesosMascara
+	opaca bool
+}
+
+// leidaClave: w x h muestras de tantos bits o, si bits no es positivo, las opacidades que una máscara da a una imagen de w x h.
+type leidaClave struct {
+	s          *pdf.Stream
+	w, h, bits int
+}
+
+func (l *imagenLeida) uso() usada { return l.usada }
+
+func (l *imagenLeida) octetos() int {
+	n := cap(l.datos)
+	if l.foto != nil {
+		for _, c := range l.foto.comp {
+			n += cap(c.plano)
+		}
+	}
+	if l.pesos != nil {
+		n += cap(l.pesos.a)
+	}
+	return n
+}
+
+// otraVez dice si la imagen s ya se ha leído, y lo apunta.
+func (c *Caches) otraVez(s *pdf.Stream) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	otra := c.vistas[s]
+	c.vistas[s] = true
+	return otra
+}
+
+// leer da lo que da hacer y, si es de una imagen que se repite, lo guarda para la próxima.
+func (c *Caches) leer(repetida bool, k leidaClave, hacer func() *imagenLeida) *imagenLeida {
+	if !repetida {
+		return hacer()
+	}
+	return unaVez(c, c.leidas, k, hacer, func(l *imagenLeida) { c.marcar(&l.usada) })
 }
 
 // octetosImagen: lo que ocupan, más o menos, las muestras de s sin reducir.
@@ -569,8 +618,8 @@ func (it *Interprete) entero(dic pdf.Dict, largo, corto pdf.Name) int {
 // minReducirParalelo: octetos comprimidos a partir de los que una imagen se infla y reduce a la vez.
 var minReducirParalelo = 32 << 20
 
-// decodificar lee una imagen (de XObject o en línea). datos, si no es nil, son los bytes en línea.
-func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recursos pdf.Dict) *imagenDec {
+// decodificar lee una imagen (de XObject o en línea). repetida: ver Caches.leer.
+func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recursos pdf.Dict, repetida bool) *imagenDec {
 	porFilasBits, porFilasOct := g.porFilas, g.porFilas
 	prestada := g.prestada
 	g.porFilas, g.prestada = false, false // las máscaras, no
@@ -620,11 +669,17 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		raw, _ := io.ReadAll(r)
 		var px []byte
 		var nc int
-		if m, err := leerJPEGPropio(raw); err == nil {
+		if m := it.c.leer(repetida, leidaClave{s, w, h, 8}, func() *imagenLeida {
+			m, err := leerJPEGPropio(raw)
+			if err != nil {
+				return &imagenLeida{}
+			}
 			_, prm := d.UltimoFiltro(s)
 			if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok && ct == 0 {
 				m.sinTransformar()
 			}
+			return &imagenLeida{foto: m}
+		}).foto; m != nil {
 			nc, w, h = m.nc, m.w, m.h
 			foto = m
 			porFilas = &filasImagen{n: nc, nueva: func() func(int, []byte) { return m.lector().fila }}
@@ -691,7 +746,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		r = bytes.NewReader(jp.px)
 		enMemoria = jp.px
 	} else if filtro == "JBIG2Decode" && s != nil {
-		if bitsJB = leerJBIG2(d, s, w, h); bitsJB == nil {
+		if bitsJB = it.c.leer(repetida, leidaClave{s, w, h, 1}, func() *imagenLeida {
+			return &imagenLeida{datos: leerJBIG2(d, s, w, h)}
+		}).datos; bitsJB == nil {
 			return nil
 		}
 		r, bpc = bytes.NewReader(bitsJB), 1
@@ -736,6 +793,18 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if g.nx > 0 { // una máscara: su rejilla es la de la imagen entera
 			g.ax, g.bx = g.ax*float64(ven.w)/float64(w)-float64(ven.x0)/float64(w), g.bx*float64(ven.w)/float64(w)
 			g.ay, g.by = g.ay*float64(ven.h)/float64(h)-float64(ven.y0)/float64(h), g.by*float64(ven.h)/float64(h)
+		}
+	}
+	if total := (w*n*bpc + 7) / 8 * h; repetida && porFilas == nil && enMemoria == nil && bitsJB == nil && ven.entera() && total <= maxImagenEntera {
+		enMemoria = it.c.leer(true, leidaClave{s, w, h, n * bpc}, func() *imagenLeida {
+			b := d.ImagenEntera(s, total)
+			if b == nil {
+				b = leerHasta(r, total)
+			}
+			return &imagenLeida{datos: b}
+		}).datos
+		if r = bytes.NewReader(enMemoria); n*bpc == 1 {
+			bitsJB = enMemoria
 		}
 	}
 	_, indexado := esp.(*esIndexado)
@@ -830,15 +899,22 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		gm.prestada = true
 		m := m
 		// Sin recursos: sus muestras son opacidades, y /DefaultGray no las cambia.
-		mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, pdf.Dict{}) })
+		mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, pdf.Dict{}, repetida) })
 	}
 	if m != nil && (mw != w || mh != h) {
 		leerMascara() // a la vez que el color: no dependen una del otro
 	}
 	var pesos *pesosMascara
 	if m != nil && ven.entera() && w <= maxMuestrasPesadas/h && (mate == nil && (ow < w || oh < h) || mate != nil && !sinTorcer) {
-		var opaca bool
-		if pesos, opaca = it.leerPesos(m, esStencil, w, h); opaca {
+		k := leidaClave{s: m, w: w, h: h}
+		if esStencil {
+			k.bits = -1
+		}
+		l := it.c.leer(repetida, k, func() *imagenLeida {
+			p, opaca := it.leerPesos(m, esStencil, w, h)
+			return &imagenLeida{pesos: p, opaca: opaca}
+		})
+		if pesos = l.pesos; l.opaca {
 			m, mate, mascara, img.conMascara = nil, nil, nil, true
 		}
 	}
@@ -892,7 +968,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	hecha := false // ya reducida, por otro camino
-	if rapido && pesos == nil && s != nil && ven.entera() && len(s.Raw) > minReducirParalelo && flateSimple(d, s, w, n) {
+	if rapido && pesos == nil && enMemoria == nil && s != nil && ven.entera() && len(s.Raw) > minReducirParalelo && flateSimple(d, s, w, n) {
 		pedirPx()
 		if reducirParalelo(s.Raw, img, w, h, n, conPredictor(d, s)) {
 			hecha = true
@@ -1009,7 +1085,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if pesos != nil {
 		pesos.dividir(img, w, h, mascara == nil)
 	}
-	if foto != nil && img.bits == nil {
+	if foto != nil && img.bits == nil && !repetida {
 		foto.soltar()
 	}
 	if icc != nil && rapido && img.bits == nil && mate == nil {
@@ -1550,7 +1626,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 				g = g.asomar(w, h, 0, 0, minVentana, inv, lim)
 			}
 		}
-		if img := it.decodificar(st, dic, g, it.recursos); img != nil {
+		if img := it.decodificar(st, dic, g, it.recursos, false); img != nil {
 			it.dibujarImagen(img, ctm, ctm, lim, pix)
 		}
 	}
