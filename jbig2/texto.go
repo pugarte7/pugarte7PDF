@@ -80,7 +80,7 @@ func (p *texto) decodificar(q *deco, m *mapa, t *arit, l *lector, cx *ctxTexto, 
 			if id >= len(p.simbolos) || p.simbolos[id] == nil {
 				panic(errMal)
 			}
-			b := p.simbolos[id]
+			b, mapas := p.simbolos[id], q.mapas
 			refinado := false
 			if p.refina {
 				if p.huff {
@@ -117,6 +117,7 @@ func (p *texto) decodificar(q *deco, m *mapa, t *arit, l *lector, cx *ctxTexto, 
 				}
 			}
 			m.componer(b, x, y, p.op)
+			q.mapas = mapas
 			hechos++
 		}
 	}
@@ -227,6 +228,7 @@ func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) []*mapa {
 		}
 		if p.huff && !p.agrega && len(anchos) > 0 {
 			// Los símbolos de la misma altura van en un solo mapa, uno al lado de otro.
+			mapas := q.mapas
 			q.cabeHasta(suma, alto, maxJunto)
 			n := p.bm.valor(l)
 			var junto *mapa
@@ -245,6 +247,7 @@ func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) []*mapa {
 				todos = append(todos, junto.cortar(x, w))
 				x += w
 			}
+			q.mapas = mapas
 		}
 		if len(todos) == ini {
 			q.gastar(1 << 12) // clase de altura vacía: legal, pero que no sea eterno

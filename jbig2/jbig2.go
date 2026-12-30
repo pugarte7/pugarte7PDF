@@ -61,6 +61,8 @@ type deco struct {
 	crece  bool // la página no dice cuántas filas tiene
 	gasto  int
 	tope   int // del gasto
+	// Del gasto, lo de los mapas que siguen en memoria, su tope, y cuánto de ello deja el segmento que se está leyendo.
+	mapas, topeMapas, quedan int
 }
 
 func (q *deco) gastar(n int) {
@@ -69,6 +71,14 @@ func (q *deco) gastar(n int) {
 	}
 }
 
+func (q *deco) tener(n int) {
+	if q.mapas += n; q.mapas > q.topeMapas {
+		panic(errMal)
+	}
+}
+
+func costeMapa(w, h int) int { return (w+63)&^63*h/16 + 64 }
+
 // cabe comprueba las medidas de un mapa antes de hacerlo.
 func (q *deco) cabe(w, h int) { q.cabeHasta(w, h, maxLado) }
 
@@ -76,7 +86,8 @@ func (q *deco) cabeHasta(w, h, ancho int) {
 	if w < 0 || h < 0 || w > ancho || h > maxLado {
 		panic(errMal)
 	}
-	q.gastar((w+63)&^63*h/16 + 64)
+	q.gastar(costeMapa(w, h))
+	q.tener(costeMapa(w, h))
 }
 
 // Lo que cuesta decodificar w x h píxeles de cada manera. Los adaptables fuera de su sitio van por el camino lento.
@@ -92,14 +103,22 @@ func (q *deco) gastarGenerica(w, h, tipo int, ats []at) {
 
 func (q *deco) gastarRefinar(w, h int) { q.gastar(4 * w * h) }
 
+// topes del gasto de una imagen y del de los mapas que tiene a la vez: una pequeña y con pocos datos no necesita tanto como maxGasto, y
+// puede haber cientos. En un escaneo corriente los mapas son la página y la región que la llena, un octavo de sus píxeles.
+func topes(ancho, alto, octetos int) (gasto, mapas int) {
+	if ancho <= 0 || alto <= 0 {
+		return maxGasto, maxGasto
+	}
+	px, n := float64(ancho)*float64(alto), float64(octetos)
+	return int(min(maxGasto, 16e6+6*px+1000*n)), int(min(maxGasto, 8e6+px/4+100*n))
+}
+
 // Decodificar lee la página que hay en datos, con los segmentos comunes de globales (puede ser nil). ancho y alto son los de la
 // imagen del PDF, 0 si no se saben: la página puede no decir cuántas filas tiene. Con datos malos o cortados da lo que haya podido
 // leer, y un error solo si no hay página.
 func Decodificar(datos, globales []byte, ancho, alto int) (*Imagen, error) {
-	q := &deco{hechos: map[int]*hecho{}, alto: alto, tope: maxGasto}
-	if ancho > 0 && alto > 0 { // una imagen pequeña y con pocos datos no necesita tanto, y puede haber cientos
-		q.tope = int(min(maxGasto, 16e6+6*float64(ancho)*float64(alto)+1000*float64(len(datos)+len(globales))))
-	}
+	q := &deco{hechos: map[int]*hecho{}, alto: alto}
+	q.tope, q.topeMapas = topes(ancho, alto, len(datos)+len(globales))
 	var err error
 	for _, d := range [][]byte{globales, datos} {
 		if e := protegido(func() { q.flujo(d) }); e != nil {
@@ -238,6 +257,7 @@ func (q *deco) comoRegion(s *segmento, r region, f func() *mapa) {
 	m := f()
 	if s.tipo&3 == 0 { // 4, 20, 36, 40: intermedias
 		q.hechos[s.num] = &hecho{region: m}
+		q.quedan = costeMapa(m.w, m.h)
 		return
 	}
 	q.pintar(m, r)
@@ -262,6 +282,9 @@ func (q *deco) crecer(h int) {
 }
 
 func (q *deco) segmento(s *segmento) {
+	antes := q.mapas
+	q.quedan = 0
+	defer func() { q.mapas = antes + q.quedan }()
 	l := &lector{d: s.datos}
 	switch s.tipo {
 	case 0:
@@ -453,7 +476,9 @@ func (q *deco) simbolos(s *segmento, l *lector) {
 			q.gastar(1 << 18)
 		}
 	}
+	antes := q.mapas
 	h.simbolos = p.decodificar(q, l.resto(), h.cxG, h.cxR)
+	q.quedan = q.mapas - antes
 	if !guarda {
 		h.cxG, h.cxR = nil, nil
 	}
@@ -545,6 +570,7 @@ func (q *deco) patrones(s *segmento, l *lector) {
 		panic(errMal)
 	}
 	q.gastar(3*n*w*h + 64*n)
+	q.tener(n*w*h/16 + n*costeMapa(w, h))
 	var m *mapa
 	if pl := f >> 1 & 3; f&1 != 0 {
 		m, _ = mmr(l.resto(), n*w, h)
@@ -557,6 +583,7 @@ func (q *deco) patrones(s *segmento, l *lector) {
 		e.patrones = append(e.patrones, m.cortar(i*w, w))
 	}
 	q.hechos[s.num] = e
+	q.quedan = n * costeMapa(w, h)
 }
 
 func (q *deco) semitono(s *segmento, l *lector) {
@@ -578,6 +605,7 @@ func (q *deco) semitono(s *segmento, l *lector) {
 	q.cabe(gw, gh*max(1, planos))
 	pw, ph := pats[0].w, pats[0].h
 	q.gastar(gw * gh * (8 + ph + 4*planos))
+	q.tener(2 * gw * gh)
 	donde := func(m, n int) (int, int) { return (gx + m*ry + n*rx) >> 8, (gy + m*rx - n*ry) >> 8 }
 	q.comoRegion(s, r, func() *mapa {
 		o := nuevoMapa(r.w, r.h)

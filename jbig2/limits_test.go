@@ -179,6 +179,46 @@ func TestHugePage(t *testing.T) {
 	}
 }
 
+// The bitmaps that an image has at once are bounded by its own size: a few bytes can ask for far larger ones, or for many.
+func TestLiveBitmaps(t *testing.T) {
+	const w, h = 4960, 7016 // an A4 at 600 dpi
+	dot := nuevoMapa(3, 1)
+	dot.llenar()
+	for _, c := range []struct {
+		name string
+		add  func(f *fichero)
+	}{
+		{"wide region", func(f *fichero) { f.segmento(2, 38, nil, append(cabRegion(1<<20, 3400, 0, 0, opO), 1, 0xFF)) }},
+		{"intermediate regions", func(f *fichero) {
+			for i := range 90 {
+				f.segmento(2+i, 36, nil, append(cabRegion(w, h, 0, 0, opO), 1, 0xFF))
+			}
+		}},
+		{"patterns", func(f *fichero) { f.segmento(2, 16, nil, append(u32([]byte{1, 1, 60}, 800_000), 0xFF)) }},
+		{"wide page", func(f *fichero) {
+			for i := range 60 {
+				f.segmento(2, 38, nil, append(append(cabRegion(3, 1, 0, 64*i+80, opO), 1), codMMR(dot)...))
+			}
+		}},
+	} {
+		f := &fichero{}
+		width := w
+		if c.name == "wide page" {
+			width = 1 << 20
+		}
+		f.pagina(1, width, h, false, 0)
+		f.segmento(1, 38, nil, append(append(cabRegion(3, 1, 0, 30, opO), 1), codMMR(dot)...))
+		c.add(f)
+		var im *Imagen
+		if n := spent(func() { im, _ = Decodificar(f.b, nil, w, h) }); n > 80 {
+			t.Errorf("%s: %d MB for %d bytes", c.name, n, len(f.b))
+		}
+		if im == nil || word(im, 30, 0) != 7<<61 {
+			t.Errorf("%s: the dot is not drawn", c.name)
+		}
+	}
+}
+
 // The page by bands is as a bitmap of one piece.
 func TestPageBands(t *testing.T) {
 	r := rand.New(rand.NewSource(9))
@@ -194,7 +234,7 @@ func TestPageBands(t *testing.T) {
 			m := dibujo(r, 1+r.Intn(200), 1+r.Intn(150))
 			at := region{x: r.Intn(w+200) - 100, y: r.Intn(h+200) - 100, op: operador(r.Intn(5))}
 			whole.componer(m, at.x, at.y, at.op)
-			p.paint(&deco{tope: maxGasto}, m, at)
+			p.paint(&deco{tope: maxGasto, topeMapas: maxGasto}, m, at)
 		}
 		x, y, cw, ch := r.Intn(w+100)-90, r.Intn(h+100)-90, 1+r.Intn(300), 1+r.Intn(300)
 		piece := p.cut(x, y, cw, ch)
@@ -214,17 +254,22 @@ func TestPageBands(t *testing.T) {
 	}
 }
 
-// The largest sheets, scanned at 600 dpi, are within what an image can ask for.
+// The largest sheets, scanned at 600 dpi, are within what an image can ask for; and a smaller one that is refined, too.
 func TestLargestSheets(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		w, h int
-	}{{"A0", 19866, 28087}, {"ARCH E", 21600, 28800}} {
-		q := &deco{tope: maxGasto}
+	}{{"A0", 19866, 28087}, {"ARCH E", 21600, 28800}, {"A4", 4960, 7016}, {"letter at 300 dpi", 2550, 3300}} {
+		q := &deco{}
+		q.tope, q.topeMapas = topes(c.w, c.h, 1000)
 		if err := protegido(func() {
 			q.cabe(c.w, c.h) // the page
 			q.cabe(c.w, c.h) // and its only region
 			q.gastarGenerica(c.w, c.h, 0, plantillas[0].ats)
+			if c.w < 10000 {
+				q.cabe(c.w, c.h)
+				q.gastarRefinar(c.w, c.h)
+			}
 		}); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}

@@ -24,6 +24,7 @@ func (p *page) paint(q *deco, m *mapa, r region) {
 		}
 		if p.bands[k] == nil {
 			q.cabe(p.w, bandRows)
+			q.quedan += costeMapa(p.w, bandRows)
 			b := nuevoMapa(p.w, bandRows)
 			for i := range bandRows {
 				copy(b.fila(i), p.blank.b)
