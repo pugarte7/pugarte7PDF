@@ -32,6 +32,7 @@ type imagenDec struct {
 	invX, invY bool
 	suave      bool // pide /Interpolate
 	opaca      bool // toda: el alfa de cada elemento es 1
+	conMascara bool // la suya, que sustituye a la del estado gráfico
 	cx, cy     *cortesEje
 	bits       *filasBits // en vez de px (ver rejilla.porFilas)
 	ven        ventana    // si no es la imagen entera
@@ -259,7 +260,11 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 			return
 		}
 	}
-	it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
+	masc := it.gs.Mascara
+	if img.conMascara {
+		masc = nil // nunca cuentan las dos (11.6.4.3)
+	}
+	it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: masc.entera()})
 }
 
 // cubre dice si el cuadrado unidad, llevado por m sin girarlo, tapa enteros los píxeles r.
@@ -866,9 +871,11 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {
 		aplicarMascaraImagen(img, jp.mascara(), false)
+		img.conMascara = true
 	} else if mascara != nil {
 		if m := mascara(); m != nil {
 			aplicarMascaraImagen(img, m, esStencil)
+			img.conMascara = true
 			poolPix.guardar(m.px) // nadie más la tiene
 			if sm := d.Str(dic["SMask"]); sm != nil {
 				if mate := d.Nums(sm.Dict["Matte"]); len(mate) == n {
