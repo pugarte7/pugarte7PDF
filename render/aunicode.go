@@ -86,11 +86,12 @@ func leerTextoAUnicode(b []byte, cm *cmap) aUnicode {
 						poner(cad[0], v, r)
 					}
 					k++
-				case r != 0 && cm.identico && len(cad[0]) == 2:
+				case cad[2] == "":
+				case cm.identico && len(cad[0]) == 2:
 					if lo <= hi {
 						mas(int(lo), int(hi), int(r))
 					}
-				case r != 0 && entero(cad[0], lo):
+				case entero(cad[0], lo):
 					for v := lo; v >= lo && v <= hi && quedan > 0; v++ {
 						quedan--
 						poner(cad[0], v, r+rune(v-lo))

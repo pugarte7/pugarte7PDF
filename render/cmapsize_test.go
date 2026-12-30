@@ -55,6 +55,24 @@ func TestInflatedFontMaps(t *testing.T) {
 	}
 }
 
+// The most usual range of all begins at the character 0, that no code shows.
+func TestToUnicodeFromZero(t *testing.T) {
+	draw := func(sections string) []byte {
+		d, p := docOf(t, "/Font << /F 5 0 R >>", [2]string{"", "BT /F 300 Tf 50 400 Td <004100420061> Tj ET"},
+			[2]string{"<< /Type /Font /Subtype /Type0 /BaseFont /Nonesuch /Encoding /Identity-H /ToUnicode 6 0 R " +
+				"/DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Nonesuch /DW 700 >>] >>"},
+			[2]string{"/Type /CMap", sections})
+		return DibujarPagina(d, p, 100, 100, NuevasCaches())
+	}
+	want := draw("3 beginbfchar <0041> <0041> <0042> <0042> <0061> <0061> endbfchar")
+	for _, s := range []string{"1 beginbfrange <0000> <FFFF> <0000> endbfrange", "1 beginbfrange <0000> <00FF> <0000> endbfrange",
+		"2 beginbfrange <0000> <0000> <> <0001> <00FF> <0001> endbfrange", "1 beginbfrange <0040> <0061> [<> <0041> <0042>] <0061> <0061> <0061> endbfrange"} {
+		if !bytes.Equal(draw(s), want) {
+			t.Errorf("%s: other letters", s)
+		}
+	}
+}
+
 // Fonts that share a big CMap read it once, and a map with every code takes no more memory than its text.
 func TestManyFontMaps(t *testing.T) {
 	var big strings.Builder
