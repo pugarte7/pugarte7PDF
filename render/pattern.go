@@ -334,6 +334,13 @@ func medidaTesela(D Matriz, bx0, by0, xs, ys, sx, sy float64) (w, h int, T Matri
 	f := escalaTesela(sx, sy, rejillaEntera(D, sx, sy))
 	const minimo = 8
 	w, h = max(int(math.Ceil(sx*f)), minimo), max(int(math.Ceil(sy*f)), minimo)
+	if n := max(w, h); n > 1<<14 { // muy larga: a lo largo, los texeles que quepan
+		m := max(int(math.Ceil(4*min(sx, sy))), minimo)
+		n = min(n, texelesTesela/4/m)
+		if w, h = n, m; sx < sy {
+			w, h = m, n
+		}
+	}
 	return w, h, Matriz{float64(w) / xs, 0, 0, float64(h) / ys, -bx0 * float64(w) / xs, -by0 * float64(h) / ys}
 }
 
@@ -505,11 +512,16 @@ func (it *Interprete) mejorDirecto(p *Patron, r IRect) bool {
 
 // celdaDirecta: las celdas de sx x sy píxeles salen mejor dibujadas en su sitio.
 func celdaDirecta(D Matriz, sx, sy float64) bool {
-	return sx*sy > maxEnTesela && !rejillaEntera(D, sx, sy)
+	return sx*sy > maxEnTesela && !rejillaEntera(D, sx, sy) && !celdaFina(sx, sy)
 }
 
 // celdaEnorme: no cabe en una tesela.
-func celdaEnorme(sx, sy float64) bool { return sx > 2048 || sy > 2048 || sx*sy > 1<<21 }
+func celdaEnorme(sx, sy float64) bool {
+	return (sx > 2048 || sy > 2048 || sx*sy > 1<<21) && !celdaFina(sx, sy)
+}
+
+// celdaFina: las celdas de sx x sy píxeles son tan estrechas que, recortadas una a una en su sitio, perderían parte de lo que pintan.
+func celdaFina(sx, sy float64) bool { return min(sx, sy) < 3 && max(sx, sy) < 1<<15 }
 
 // maxDirectas: celdas de un patrón que se dibujan en su sitio por página. Pasado el cupo se usa la tesela, que se
 // dibuja una vez: así un patrón pintado mil veces, o patrones dentro de patrones, no multiplican el trabajo.

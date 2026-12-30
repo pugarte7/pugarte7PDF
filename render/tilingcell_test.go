@@ -122,7 +122,7 @@ func TestCellBoxOfManySteps(t *testing.T) {
 		{"one square", "/BBox [0 0 612 792] /XStep 10 /YStep 10", "0 0 1 rg 300 400 10 10 re f"},
 		{"turned", "/BBox [0 0 612 792] /XStep 10 /YStep 10 /Matrix [.8 .6 -.6 .8 0 0]", "0 0 1 rg 300 400 10 10 re f"},
 		{"two halves", "/BBox [-5000 -5000 5000 5000] /XStep 10 /YStep 10", "0 0 1 rg 300 400 5 10 re 375 400 5 10 re f"},
-		{"cells drawn in place", "/BBox [0 0 30000 200000] /XStep 30000 /YStep 30", "0 0 1 rg 0 150000 30000 30 re f"},
+		{"cells drawn in place", "/BBox [0 0 30000 300000] /XStep 30000 /YStep 50", "0 0 1 rg 0 150000 30000 50 re f"},
 	} {
 		b, _ := drawOf(t, 100, "/Pattern << /P 5 0 R >>", [2]string{"", "1 1 0 rg 0 0 1000 1000 re f /Pattern cs /P scn 0 0 1000 1000 re f"},
 			[2]string{"/PatternType 1 /PaintType 1 /TilingType 1 /Resources << >> " + c.dict, c.cell})
@@ -207,6 +207,24 @@ func TestCellInitialState(t *testing.T) {
 		} {
 			if got := at(c.x, c.y); !pareceA(got, c.want) {
 				t.Errorf("cells of %d, %s: %v, not %v", size, c.name, got, c.want)
+			}
+		}
+	}
+}
+
+// Cells much longer than a page and a few pixels high, or less, keep their ink.
+func TestLongThinCells(t *testing.T) {
+	for _, h := range []float64{.02, .3, .9, 1.5, 2.5, 3.5, 4.5} { // in pixels
+		for _, flip := range []bool{false, true} {
+			w, h := 30000., h*5
+			box, half := fmt.Sprintf("/BBox [0 0 %g %g] /XStep %g /YStep %g", w, h, w, h), fmt.Sprintf("%g %g", w, h/2)
+			if flip {
+				box, half = fmt.Sprintf("/BBox [0 0 %g %g] /XStep %g /YStep %g", h, w, h, w), fmt.Sprintf("%g %g", h/2, w)
+			}
+			b, _ := drawOf(t, 200, "/Pattern << /P 5 0 R >>", [2]string{"", "/Pattern cs /P scn 0 0 1000 1000 re f"},
+				[2]string{"/PatternType 1 /PaintType 1 /TilingType 1 /Resources << >> " + box, "0 g 0 0 " + half + " re f"})
+			if d := darkness(b); math.Abs(d-.5) > .02 {
+				t.Errorf("cells of %.2f pixels, across %v: %.3f of ink, and half of them is black", h/5, flip, d)
 			}
 		}
 	}
