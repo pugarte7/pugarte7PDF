@@ -95,6 +95,9 @@ type Lineas struct {
 	limpio []float64 // memoria de trabajo de trazarPoli
 	// directa: si no es nil, los segmentos se suman ahí en vez de añadirse (ver trazarDirecto).
 	directa *areasDirectas
+	// ver: si no es nil, lo que se ve, en el espacio del trazado y con lo que pueda sobresalir la pluma. Un trazo no deja aquí
+	// las piezas que caen fuera: cada una es un polígono cerrado, así que dentro no cambian nada.
+	ver *Rect
 }
 
 // NSegs: número de segmentos, con los de los trozos.
@@ -139,6 +142,7 @@ func (l *Lineas) Reiniciar() *Lineas {
 	clear(l.Trozos)
 	l.Trozos = l.Trozos[:0]
 	l.MinX, l.MinY, l.MaxX, l.MaxY = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+	l.ver = nil
 	return l
 }
 

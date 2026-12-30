@@ -81,15 +81,20 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		return tinta
 	}
 	ps := t.Aplanar(Identidad, tol)
+	var ver *Rect
+	if inv, ok := ctm.Inversa(); ok && len(lim) > 0 {
+		// Lo visible, en el espacio del trazado y con lo que puedan sobresalir remates e ingletes.
+		r := lim[0]
+		v := Rect{float64(r.X0) - 2, float64(r.Y0) - 2, float64(r.X1) + 2, float64(r.Y1) + 2}.Transformar(inv)
+		m := hw * max(2, e.Inglete)
+		ver = &Rect{v.X0 - m, v.Y0 - m, v.X1 + m, v.Y1 + m}
+	}
+	if e.fino > 1 {
+		// Por puntos, el mismo trazo se hace para cada azulejo y casi todo cae fuera. En lo demás se deja entero: si el trazo
+		// se pisa a sí mismo se mira con todas sus piezas (ver trazoPisado), y tiene que salir lo mismo en cada banda.
+		l.ver = ver
+	}
 	if conGuiones {
-		var ver *Rect
-		if inv, ok := ctm.Inversa(); ok && len(lim) > 0 {
-			// Lo visible, en el espacio del trazado y con lo que puedan sobresalir remates e ingletes.
-			r := lim[0]
-			v := Rect{float64(r.X0) - 2, float64(r.Y0) - 2, float64(r.X1) + 2, float64(r.Y1) + 2}.Transformar(inv)
-			m := hw * max(2, e.Inglete)
-			ver = &Rect{v.X0 - m, v.Y0 - m, v.X1 + m, v.Y1 + m}
-		}
 		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, ver)
 	}
 	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
@@ -102,7 +107,7 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			go func(h int) {
 				defer wg.Done()
 				lh := &partes[h]
-				lh.Reiniciar()
+				lh.Reiniciar().ver = l.ver
 				mio := ps[h*len(ps)/nh : (h+1)*len(ps)/nh]
 				lh.S = slices.Grow(lh.S, segsEstimados(mio, finoDisp))
 				for _, p := range mio {
@@ -563,6 +568,12 @@ func puntoDeTrazo(q []float64, x, y, hw, rd float64, remate int) []float64 {
 	return q
 }
 
+// fuera dice si de una pieza del trazo que va de (x0, y0) a (x1, y1) no se ve nada.
+func (l *Lineas) fuera(x0, y0, x1, y1 float64) bool {
+	v := l.ver
+	return v != nil && (max(x0, x1) < v.X0 || min(x0, x1) > v.X1 || max(y0, y1) < v.Y0 || min(y0, y1) > v.Y1)
+}
+
 func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino bool, esc float64) {
 	pts := p.P
 	if fino && len(pts) == 4 && !p.Cerrada && e.Cap == 0 && l.directa != nil {
@@ -611,6 +622,9 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 		x0, y0 := pts[2*k], pts[2*k+1]
 		j := (k + 1) % n
 		x1, y1 := pts[2*j], pts[2*j+1]
+		if l.fuera(x0, y0, x1, y1) {
+			continue
+		}
 		dx, dy := x1-x0, y1-y0
 		ln := math.Hypot(dx, dy)
 		if ln == 0 {
@@ -644,6 +658,9 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 		i := (k + n - 1) % n
 		j := (k + 1) % n
 		px, py := pts[2*k], pts[2*k+1]
+		if l.fuera(px, py, px, py) {
+			return
+		}
 		d0x, d0y := px-pts[2*i], py-pts[2*i+1]
 		d1x, d1y := pts[2*j]-px, pts[2*j+1]-py
 		l0, l1 := math.Hypot(d0x, d0y), math.Hypot(d1x, d1y)

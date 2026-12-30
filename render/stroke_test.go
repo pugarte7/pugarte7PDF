@@ -234,3 +234,50 @@ func TestGuionesLejanos(t *testing.T) {
 		t.Fatal("falta la última línea")
 	}
 }
+
+// Por puntos, un trazo solo deja las piezas que se ven en su azulejo, y dentro queda la misma cobertura.
+func TestTrazoSoloLoVisible(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	var tr Trazado
+	x, y := 500.0, 500.0
+	tr.Mover(x, y)
+	for k := 0; k < 20000; k++ {
+		x, y = min(1000, max(0, x+r.Float64()*30-15)), min(1000, max(0, y+r.Float64()*30-15))
+		tr.Linea(x, y)
+	}
+	for caso, e := range []Estilo{
+		{Ancho: 3, Join: 1, Cap: 1, Inglete: 10},
+		{Ancho: 6, Join: 0, Cap: 2, Inglete: 4},
+		{Ancho: 2, Join: 2, Inglete: 10, Guiones: []float64{7, 3}},
+	} {
+		ctm := []Matriz{{1, 0, 0, -1, 0, 1000}, {2, .3, -.2, 1.5, 10, 20}, {.8, .5, -.5, .8, 200, 0}}[caso]
+		px, py := ctm.Aplicar(x, y)
+		lim := IRect{int(px) - 40, int(py) - 40, int(px) + 40, int(py) + 40}
+		cubre := func(fino float64) (*Cobertura, int) {
+			e.fino = fino
+			l := NuevasLineas()
+			Trazar(&tr, ctm, e, l, lim)
+			return Rasterizar(l, lim, false).entera(), l.NSegs()
+		}
+		todo, n := cubre(0)
+		solo, m := cubre(16)
+		if m == 0 || m*10 > n {
+			t.Errorf("caso %d: quedan %d segmentos de %d", caso, m, n)
+		}
+		if todo.R != solo.R {
+			t.Fatalf("caso %d: cajas %v y %v", caso, todo.R, solo.R)
+		}
+		pintado := 0
+		for k, a := range todo.A {
+			if a > 0 {
+				pintado++
+			}
+			if d := math.Abs(float64(a - solo.A[k])); d > 1e-3 {
+				t.Fatalf("caso %d: en el píxel %d, %v con todo y %v con lo visible", caso, k, a, solo.A[k])
+			}
+		}
+		if pintado == 0 {
+			t.Errorf("caso %d: no se pinta nada", caso)
+		}
+	}
+}
