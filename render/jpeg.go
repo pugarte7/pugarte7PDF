@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // Lector de JPEG secuenciales y progresivos.
@@ -53,6 +54,10 @@ type lectorJPEG struct {
 	ac     [4]*tablaAC
 	ri     int
 	prog   bool
+
+	arit   bool       // con códigos aritméticos (ver jpegarith.go)
+	cond   [2][4]byte // lo que dice de ellos cada tabla
+	beyond atomic.Int64
 
 	jfif, adobe bool
 	transf      byte
@@ -384,7 +389,7 @@ func (r *bitsJPEG) bloqueRoto(c *[64]int16, dc *tablaDC, ac *tablaAC, ant *int32
 
 // leerJPEG lee b para reducirlo como dice g. w y h son las medidas que da el PDF.
 func leerJPEG(b []byte, w, h int, g rejilla) (*imagenJPEG, error) {
-	l := &lectorJPEG{b: b, w: w, h: h, g: g}
+	l := &lectorJPEG{b: b, w: w, h: h, g: g, cond: [2][4]byte{{16, 16, 16, 16}, {5, 5, 5, 5}}}
 	if err := l.leer(); err != nil {
 		return nil, err
 	}
@@ -405,10 +410,14 @@ func (l *lectorJPEG) leer() error {
 		}
 		p = fin
 		switch {
-		case m == 0xC0 || m == 0xC1 || m == 0xC2:
+		case m == 0xC0 || m == 0xC1 || m == 0xC2 || m == 0xC9 || m == 0xCA:
 			if l.comp == nil {
-				l.prog = m == 0xC2
+				l.prog, l.arit = m&7 == 2, m > 0xC8
 				l.marco(d, p)
+			}
+		case m == 0xCC:
+			for ; len(d) >= 2; d = d[2:] {
+				l.cond[d[0]>>4&1][d[0]&3] = d[1]
 			}
 		case m == 0xC4:
 			l.huffman(d)
@@ -528,7 +537,7 @@ func (l *lectorJPEG) medir(w, h, n int) {
 	}
 	// Un bloque gasta al menos dos bits, o uno en la primera pasada de una progresiva.
 	l.entera, l.porBloque = n/64 <= 4*len(l.b), 64
-	if l.prog {
+	if l.prog || l.arit {
 		l.entera = n/64 <= 8*len(l.b)
 		if n > maxCoefsJPEG {
 			l.esc, l.porBloque = 3, 1
@@ -680,6 +689,8 @@ type compPasada struct {
 	uh, uv int // bloques por unidad en esta pasada
 	dc     *tablaDC
 	ac     *tablaAC
+	tdc    byte
+	tac    byte
 }
 
 type pasadaJPEG struct {
@@ -691,6 +702,7 @@ type pasadaJPEG struct {
 	ancho          int // unidades por fila
 	bloques        int // por unidad
 	cabe           int // unidades en un lote
+	cond           [2][4]byte
 	hecha          chan struct{}
 }
 
@@ -699,7 +711,7 @@ func (l *lectorJPEG) pasada(d []byte, p int) int {
 	if l.comp == nil || len(d) < 1 || d[0] == 0 || int(d[0]) > len(l.comp) || len(d) < 1+2*int(d[0]) {
 		return p
 	}
-	s := &pasadaJPEG{z1: 63}
+	s := &pasadaJPEG{z1: 63, cond: l.cond}
 	n := int(d[0])
 	if l.prog {
 		if len(d) < 4+2*n {
@@ -721,17 +733,18 @@ func (l *lectorJPEG) pasada(d []byte, p int) int {
 		if k < 0 || t>>4 > 3 || t&15 > 3 {
 			return p
 		}
-		c := compPasada{compJPEG: &l.comp[k], i: k, uh: 1, uv: 1, dc: l.dc[t>>4], ac: l.ac[t&15]}
+		c := compPasada{compJPEG: &l.comp[k], i: k, uh: 1, uv: 1, dc: l.dc[t>>4], ac: l.ac[t&15], tdc: t >> 4, tac: t & 15}
 		if n > 1 {
 			c.uh, c.uv = c.h, c.v
 		}
-		if s.z0 == 0 && s.ah == 0 && c.dc == nil {
+		faltaDC, faltaAC := s.z0 == 0 && s.ah == 0 && c.dc == nil && !l.arit, s.z1 > 0 && c.ac == nil && !l.arit
+		if faltaDC {
 			c.dc = deFabrica().dc[t>>4]
 		}
-		if s.z1 > 0 && c.ac == nil {
+		if faltaAC {
 			c.ac = deFabrica().ac[t&15]
 		}
-		if c.q == nil && l.q[c.tq] == nil && !l.prog || s.z0 == 0 && s.ah == 0 && c.dc == nil || s.z1 > 0 && c.ac == nil {
+		if c.q == nil && l.q[c.tq] == nil && !l.prog || faltaDC && c.dc == nil || faltaAC && c.ac == nil {
 			return p
 		}
 		s.bloques += c.uh * c.uv
@@ -753,13 +766,13 @@ func (l *lectorJPEG) pasada(d []byte, p int) int {
 		if c.q == nil {
 			c.q = l.q[c.tq]
 		}
-		if l.prog {
+		if l.prog || l.arit {
 			l.pedirCoefs(c.compJPEG)
 		} else {
 			l.pedirPlano(c.compJPEG)
 		}
 	}
-	if !l.prog {
+	if !l.prog && !l.arit {
 		l.directa(s)
 	} else if s.z0 == 0 || l.porBloque > 1 {
 		l.lanzar(s)
@@ -1040,7 +1053,11 @@ func (l *lectorJPEG) lanzar(s *pasadaJPEG) {
 		}
 		paralelo(0, len(s.tramos), 64*s.total, func(a, b int) {
 			for k := a; k < b; k++ {
-				l.leerParcial(s, k)
+				if l.arit {
+					l.arithmetic(s, k)
+				} else {
+					l.leerParcial(s, k)
+				}
 			}
 		})
 	}()
