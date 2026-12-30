@@ -235,12 +235,7 @@ func leerAsia(ruta string, indice int) *fuenteAsia {
 	if f.prog == nil || !f.prog.esCID || f.cmaps == nil {
 		return nil
 	}
-	f.cids = make([]int32, len(f.prog.cs))
-	for c, g := range f.prog.cidGid {
-		if g < len(f.cids) {
-			f.cids[g] = int32(c)
-		}
-	}
+	f.cids = f.prog.cids
 	return f
 }
 

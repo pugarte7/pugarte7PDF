@@ -1,13 +1,14 @@
 package render
 
 import (
+	"encoding/binary"
 	"errors"
 	"strconv"
 	"strings"
 )
 
 // Lector de CFF (Compact Font Format, Adobe TN 5176): el programa de fuente de FontFile3 /Type1C y
-// /CIDFontType0C.
+// /CIDFontType0C, y la tabla CFF de una OpenType.
 
 var errCFF = errors.New("cff: programa no válido")
 
@@ -181,7 +182,7 @@ func leerCFF(b []byte) (*programaFuente, error) {
 		return nil, err
 	}
 	top := dicCFF(tops[0])
-	p := &programaFuente{gsubrs: gsubrs, nombres: map[string]int{}, matriz: Matriz{0.001, 0, 0, 0.001, 0, 0}}
+	p := &programaFuente{gsubrs: gsubrs, nombres: map[string]int{}, matriz: milesimas}
 	if v := top[1207]; len(v) == 6 {
 		p.matriz = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 	}
@@ -206,17 +207,17 @@ func leerCFF(b []byte) (*programaFuente, error) {
 		return ""
 	}
 	// charset: el SID (o el CID) de cada glifo.
-	sids := make([]int, ng)
+	sids := make([]int32, ng)
 	switch cso := entero(top, 15, 0, 0); {
 	case cso == 0: // ISOAdobe
 		for g := range sids {
 			if g <= 228 {
-				sids[g] = g
+				sids[g] = int32(g)
 			}
 		}
 	case cso == 1: // Expert
 		for g := 1; g < ng && g <= len(charsetExperto); g++ {
-			sids[g] = int(charsetExperto[g-1])
+			sids[g] = int32(charsetExperto[g-1])
 		}
 	case cso > 2 && cso < len(b):
 		formato := b[cso]
@@ -225,22 +226,22 @@ func leerCFF(b []byte) (*programaFuente, error) {
 		switch formato {
 		case 0:
 			for ; g < ng && i+1 < len(b); g++ {
-				sids[g] = int(b[i])<<8 | int(b[i+1])
+				sids[g] = int32(b[i])<<8 | int32(b[i+1])
 				i += 2
 			}
 		case 1, 2:
 			for g < ng && i+2 < len(b) {
-				primero := int(b[i])<<8 | int(b[i+1])
-				quedan := int(b[i+2])
+				primero := int32(b[i])<<8 | int32(b[i+1])
+				quedan := int32(b[i+2])
 				i += 3
 				if formato == 2 {
 					if i >= len(b) {
 						break
 					}
-					quedan = quedan<<8 | int(b[i])
+					quedan = quedan<<8 | int32(b[i])
 					i++
 				}
-				for k := 0; k <= quedan && g < ng; k++ {
+				for k := int32(0); k <= quedan && g < ng; k++ {
 					sids[g] = primero + k
 					g++
 				}
@@ -249,10 +250,7 @@ func leerCFF(b []byte) (*programaFuente, error) {
 	}
 	if top[1230] != nil { // ROS: CFF con CID
 		p.esCID = true
-		p.cidGid = make(map[int]int, ng)
-		for g := ng - 1; g >= 0; g-- {
-			p.cidGid[sids[g]] = g
-		}
+		p.cids = sids
 		fds, _, err := indiceCFF(b, entero(top, 1236, 0, -1))
 		if err != nil || len(fds) == 0 {
 			return nil, errCFF
@@ -306,7 +304,7 @@ func leerCFF(b []byte) (*programaFuente, error) {
 	dw, nw, subrs := privadoCFF(b, top)
 	p.defW, p.nomW, p.subrs = []float64{dw}, []float64{nw}, subrs
 	for g := ng - 1; g >= 0; g-- {
-		if n := nombre(sids[g]); n != "" {
+		if n := nombre(int(sids[g])); n != "" {
 			p.nombres[n] = g
 		}
 	}
@@ -330,7 +328,7 @@ func leerCFF(b []byte) (*programaFuente, error) {
 				i++
 				for g := 1; g <= n && i < len(b); g++ {
 					if g < ng {
-						p.codif[b[i]] = nombre(sids[g])
+						p.codif[b[i]] = nombre(int(sids[g]))
 					}
 					i++
 				}
@@ -345,7 +343,7 @@ func leerCFF(b []byte) (*programaFuente, error) {
 					i += 2
 					for k := 0; k <= quedan && c+k < 256; k++ {
 						if g < ng {
-							p.codif[c+k] = nombre(sids[g])
+							p.codif[c+k] = nombre(int(sids[g]))
 						}
 						g++
 					}
@@ -362,4 +360,57 @@ func leerCFF(b []byte) (*programaFuente, error) {
 		}
 	}
 	return p, nil
+}
+
+// abrirOpenTypeCFF lee una OpenType que trae sus contornos en la tabla CFF, con sus cmap; nil si no es una de ellas. Si los
+// trae de las dos clases, manda la marca del principio.
+func abrirOpenTypeCFF(b []byte) (*programaFuente, *cmapsTT) {
+	t := leerTablasTT(b)
+	if t["CFF "] == nil || t["glyf"] != nil && string(b[:4]) != "OTTO" {
+		return nil, nil
+	}
+	p, err := leerCFF(t["CFF "])
+	if err != nil {
+		return nil, nil
+	}
+	// El tamaño es el de FontMatrix. La de por defecto no dice nada: vale entonces el de la tabla head.
+	if h := t["head"]; len(h) >= 20 {
+		if u := float64(binary.BigEndian.Uint16(h[18:])); u >= 16 && u <= 16384 {
+			em := Matriz{1 / u, 0, 0, 1 / u, 0, 0}
+			if p.matriz == milesimas {
+				p.matriz = em
+			}
+			for i, m := range p.fdMat {
+				if m == milesimas {
+					p.fdMat[i] = em
+				}
+			}
+		}
+	}
+	return p, leerCmapsTT(t["cmap"])
+}
+
+// gidPorCmap da el glifo de un código como en una TrueType (9.6.6.4): por la cmap y, lo que no esté en ella, por los nombres
+// del CFF, que hacen de tabla post. r es el carácter de nombre; dicho, si lo da /Encoding; marcada, si la fuente es simbólica
+// según /Flags, y simbolica, si además no trae /Encoding.
+func (f *Tipo) gidPorCmap(code int, nombre string, r rune, dicho, simbolica, marcada bool) (g int) {
+	if simbolica {
+		g = f.cmaps.simbolo(code)
+	}
+	if g == 0 && r != 0 {
+		g = f.cmaps.runa(r)
+	}
+	if g == 0 {
+		g = f.prog.glifoNombre(nombre)
+	}
+	if g == 0 && (marcada || r == 0 || f.cmaps.unicode == nil) {
+		g = f.cmaps.simbolo(code)
+	}
+	if g == 0 && dicho {
+		g = glifoNumerado(nombre, len(f.prog.cs))
+	}
+	if g == 0 && f.cmaps.vacia() && code < len(f.prog.cs) {
+		g = code // sin cmap ni nombres: los códigos son los glifos
+	}
+	return g
 }

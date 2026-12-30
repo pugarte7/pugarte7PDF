@@ -149,7 +149,7 @@ func leerType1(b []byte) (*programaFuente, error) {
 		return nil, errT1
 	}
 	dec := descifrarT1(cif, 55665)[4:]
-	p := &programaFuente{tipo1: true, lenIV: 4, nombres: map[string]int{}, matriz: Matriz{0.001, 0, 0, 0.001, 0, 0}}
+	p := &programaFuente{tipo1: true, lenIV: 4, nombres: map[string]int{}, matriz: milesimas}
 
 	// Parte en claro: FontMatrix y Encoding.
 	l := &lexT1{b: claro}

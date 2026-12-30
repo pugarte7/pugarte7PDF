@@ -2,6 +2,7 @@ package render
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -25,8 +26,11 @@ type programaFuente struct {
 	defW    []float64    // defaultWidthX de cada FD (o del único Private)
 	nomW    []float64    // nominalWidthX
 	esCID   bool
-	cidGid  map[int]int // CID -> glifo (CFF CID)
+	cids    []int32 // CID de cada glifo (CFF CID); nil si el CID es el número del glifo
 }
+
+// milesimas es la FontMatrix de casi todas: 1000 unidades por em.
+var milesimas = Matriz{0.001, 0, 0, 0.001, 0, 0}
 
 // glifoNombre devuelve el glifo con ese nombre (0, .notdef, si no hay).
 func (p *programaFuente) glifoNombre(n string) int {
@@ -59,10 +63,14 @@ func (p *programaFuente) glifoRuna(r rune) int {
 
 // glifoCID: glifo de un CID en una fuente Type0.
 func (p *programaFuente) glifoCID(cid int) int {
-	if p.esCID {
-		return p.cidGid[cid]
+	if p.cids == nil {
+		return cid
 	}
-	return cid
+	g, ok := slices.BinarySearch(p.cids, int32(cid))
+	if !ok { // casi siempre van en orden, pero no tienen por qué
+		g = max(0, slices.Index(p.cids, int32(cid)))
+	}
+	return g
 }
 
 // Límites contra programas hostiles.

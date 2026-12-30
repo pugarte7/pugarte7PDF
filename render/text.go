@@ -56,8 +56,8 @@ type Tipo struct {
 	rapidos  [256]atomic.Pointer[glifoRapido] // los últimos, por código (ver glifoDe)
 	tipo     int                              // 0 simple, 1 Type0, 3 Type3
 	sf       *sfnt.Font
-	prog     *programaFuente // CFF o Type 1 incrustado (si sfnt no lo lee)
-	cmaps    *cmapsTT        // las cmap de una TrueType incrustada
+	prog     *programaFuente // CFF o Type 1 incrustado
+	cmaps    *cmapsTT        // las cmap de una TrueType u OpenType incrustada
 	gidProg  [256]int
 	upem     float64
 	anchos   map[int]float64 // en milésimas
@@ -234,6 +234,10 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			default:
 				f.identGid = true
 			}
+			// Una CIDFontType2 da números de glifo, también con los contornos CFF de una OpenType.
+			if f.prog != nil && d.Nombre(cid["Subtype"]) == "CIDFontType2" && f.cmaps != nil {
+				f.prog.cids = nil
+			}
 		}
 		if cid != nil {
 			f.prepararAsia(d, cid, base)
@@ -315,8 +319,8 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	f.sf = fuenteGoPara(base)
 }
 
-// fuenteIncrustada lee el programa de fuente del descriptor: TrueType u OpenType con sfnt, y si no, CFF
-// (FontFile3) o Type 1 (FontFile) con los lectores propios.
+// fuenteIncrustada lee el programa de fuente del descriptor: TrueType con sfnt; CFF, solo o en una OpenType, y Type 1 con
+// los lectores propios.
 func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, *cmapsTT) {
 	if fdesc == nil {
 		return nil, nil, nil
@@ -332,21 +336,22 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 		}
 		// Por su contenido, no por la clave: hay ficheros con un CFF en FontFile, o una TrueType en FontFile3.
 		var p *programaFuente
+		var cmaps *cmapsTT
 		if bytes.HasPrefix(b, []byte("%!")) || b[0] == 0x80 {
 			p, err = leerType1(b)
-		} else {
+		} else if p, cmaps = abrirOpenTypeCFF(b); p == nil {
+			if bytes.HasPrefix(b, []byte("OTTO")) { // un CFF que no se ha podido leer, que no lo siga sfnt: no tiene límites
+				b = append([]byte{0, 1, 0, 0}, b[4:]...)
+			}
 			if f, cm := abrirTrueType(b, &d.PasosFuentes); f != nil {
 				return f, nil, cm
-			}
-			if cff := leerTablasTT(b)["CFF "]; cff != nil { // OpenType que sfnt no entiende: su CFF
-				b = cff
 			}
 			if p, err = leerCFF(b); err != nil {
 				p, err = leerType1(b)
 			}
 		}
 		if err == nil {
-			return nil, p, nil
+			return nil, p, cmaps
 		}
 	}
 	return nil, nil, nil
@@ -489,7 +494,9 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			simbolica = simbolica && !codificacionConocida(string(e))
 		}
 	}
-	if f.prog != nil {
+	// Una TrueType con contornos CFF, o un CFF sin nombres (con CID), va por la cmap de su OpenType.
+	porCmap := f.prog != nil && f.cmaps != nil && (f.prog.esCID || d.Nombre(fd["Subtype"]) == "TrueType")
+	if f.prog != nil && !porCmap {
 		// Manda lo que diga /Encoding; lo que no diga, o no se encuentre, la codificación de la fuente.
 		hay := false
 		for _, n := range f.prog.codif {
@@ -520,6 +527,9 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			r = rune(winAnsi[code])
 		}
 		f.runas[code] = r
+		if porCmap {
+			f.gidProg[code] = f.gidPorCmap(code, nombres[code], r, dichos[code], simbolica, marcada)
+		}
 		if f.sf == nil {
 			continue
 		}
@@ -786,7 +796,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			if gid == 0 {
 				gid = buscarCmap(f.asia.cmaps.unicode, uint32(r))
 			}
-		case f.tipo == 1 && f.cidGid != nil && !f.prog.esCID:
+		case f.tipo == 1 && f.cidGid != nil && f.prog.cids == nil:
 			if code < len(f.cidGid) {
 				gid = int(f.cidGid[code])
 			}
