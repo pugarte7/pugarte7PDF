@@ -229,6 +229,10 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	if r.Vacio() || p.Alfa <= 0 && !c.ko { // en un grupo de exclusión, lo transparente también borra
 		return
 	}
+	if f, ok := p.Fuente.(*blendSource); ok {
+		c.paintGroup(f.rows, cov, r, p)
+		return
+	}
 	if c.ko {
 		c.ultimo = nil
 		c.componerExcluyente(cov, r, p)

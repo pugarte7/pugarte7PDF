@@ -1498,7 +1498,7 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 			return
 		}
 		f = it.fuentePatron(col.Patron, col, cov.R)
-		if f == nil {
+		if f == nil || it.inPlace(f, col.Patron, cov.R) {
 			if col.Patron.Tipo == 1 {
 				it.pintarPatronDirecto(cov, col.Patron, col, alfa)
 			}
