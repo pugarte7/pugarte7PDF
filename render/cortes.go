@@ -32,6 +32,17 @@ type rejilla struct {
 	ven, venMascara ventana
 }
 
+// octetos: lo que ocupará, más o menos, una imagen de w x h muestras leída así. sola, si no lleva máscara.
+func (g rejilla) octetos(w, h int, sola bool) int {
+	if g.nx > 0 {
+		return 16 * g.nx * g.ny
+	}
+	if g.rx == 1 && g.ry == 1 && sola {
+		return 3 * w * h // las muestras: las filas se pasan a píxeles al pintarlas
+	}
+	return 16 * (w / g.rx) * (h / g.ry)
+}
+
 // ladoExacta: lado mínimo en píxeles para reducir de forma exacta. Cada posición de la imagen necesita su propia
 // reducción; las pequeñas suelen repetirse mucho (iconos), y así la comparten.
 const ladoExacta = 160

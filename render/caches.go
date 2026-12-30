@@ -119,6 +119,7 @@ func (i *imagenDec) octetos() int {
 		if o := i.bits.oct; o != nil {
 			n += o.n * i.w * i.h
 		}
+		n += int(i.bits.mas.Load())
 	}
 	return n
 }
@@ -152,14 +153,24 @@ func entradas[K comparable, V guardable](m map[K]V, ver func(v guardable, quitar
 // imagen, cada uno distinto, no caben en ningún ordenador; y al que se vuelva a usar mucho después se le vuelve a hacer.
 var maxBytesPagina = 512 << 20
 
-// guardado cuenta v, que se acaba de guardar. Si las cachés pasan de maxBytesPagina suelta lo que hace más que no se usa,
-// hasta dejarlas en la mitad (con c.mu cogido). Quien lo esté usando lo sigue teniendo.
+// guardado cuenta v, que se acaba de guardar (con c.mu cogido).
 func (c *Caches) guardado(v any) {
-	g, ok := v.(guardable)
-	if !ok {
-		return
+	if g, ok := v.(guardable); ok {
+		c.contar(g.octetos())
 	}
-	if c.nuevos += g.octetos(); c.nuevos < maxBytesPagina/4 {
+}
+
+// crecido cuenta n octetos más de algo que ya estaba guardado.
+func (c *Caches) crecido(n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.contar(n)
+}
+
+// contar suma n octetos nuevos. Si las cachés pasan de maxBytesPagina suelta lo que hace más que no se usa, hasta dejarlas
+// en la mitad (con c.mu cogido). Quien lo esté usando lo sigue teniendo.
+func (c *Caches) contar(n int) {
+	if c.nuevos += n; c.nuevos < maxBytesPagina/4 {
 		return
 	}
 	c.nuevos = 0

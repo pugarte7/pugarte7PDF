@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"io"
+	"math"
 	"slices"
 	"sort"
 )
@@ -14,6 +15,7 @@ type filasImagen struct {
 	seguidas bool // solo se pueden pedir en orden, y una vez cada una
 	acabada  bool // en las seguidas: ya no hay más datos
 	nueva    func() func(y int, dst []byte)
+	todo     []byte // todas, una tras otra, si ya están en memoria
 }
 
 func (f *filasImagen) octetos(w int) int {
@@ -50,6 +52,9 @@ func (l *lectorFilas) Read(p []byte) (int, error) {
 var _ io.Reader = (*lectorFilas)(nil)
 
 func (f *filasImagen) todas(w, h int) []byte {
+	if f.todo != nil {
+		return f.todo
+	}
 	paso := f.n * w
 	out := make([]byte, paso*h)
 	paralelo(0, h, 2*w*h, func(a, b int) {
@@ -188,6 +193,52 @@ func octetosAColor(o []float32, b []byte, n int) {
 	for x := range min(len(o)/4, len(b)/3) {
 		q, p := o[4*x:4*x+4:4*x+4], b[3*x:3*x+3:3*x+3]
 		q[0], q[1], q[2], q[3] = unidadByte[p[0]], unidadByte[p[1]], unidadByte[p[2]], 1
+	}
+}
+
+// filaGirada es Fila para una imagen girada de un octeto por canal. Siempre son opacas (ver decodificar).
+func (f *fuenteImagen) filaGirada(y, x0, x1 int, out []float32) {
+	im := f.img
+	src, n := im.bits.muestras(im)
+	w, h := im.w, im.h
+	u, v := f.inv.Aplicar(float64(x0)+0.5, float64(y)+0.5)
+	u0, v0 := u*float64(w)-0.5, (1-v)*float64(h)-0.5
+	du, dv := f.inv[0]*float64(w), -f.inv[1]*float64(h)
+	for x := range x1 - x0 {
+		u, v := u0+float64(x)*du, v0+float64(x)*dv
+		i, j := int(math.Floor(u)), int(math.Floor(v))
+		u, v = u-float64(i), v-float64(j)
+		if f.kx != 1 || f.ky != 1 {
+			u, v = nitido(u, f.kx), nitido(v, f.ky)
+		}
+		// Las cuatro vecinas; fuera de la imagen, la del filo.
+		di, dj := n, n*w
+		if i < 0 {
+			i, di = 0, 0
+		} else if i >= w-1 {
+			i, di = w-1, 0
+		}
+		if j < 0 {
+			j, dj = 0, 0
+		} else if j >= h-1 {
+			j, dj = h-1, 0
+		}
+		fx, fy := float32(u), float32(v)
+		w00, w01, w10, w11 := (1-fx)*(1-fy)*(1./255), fx*(1-fy)*(1./255), (1-fx)*fy*(1./255), fx*fy*(1./255)
+		k := n * (j*w + i)
+		o := out[4*x : 4*x+4 : 4*x+4]
+		if n == 1 {
+			g := float32(src[k])*w00 + float32(src[k+di])*w01 + float32(src[k+dj])*w10 + float32(src[k+dj+di])*w11
+			o[0], o[1], o[2], o[3] = g, g, g, 1
+			continue
+		}
+		p, q := src[k:k+3:k+3], src[k+di:k+di+3:k+di+3]
+		k += dj
+		r, s := src[k:k+3:k+3], src[k+di:k+di+3:k+di+3]
+		o[0] = float32(p[0])*w00 + float32(q[0])*w01 + float32(r[0])*w10 + float32(s[0])*w11
+		o[1] = float32(p[1])*w00 + float32(q[1])*w01 + float32(r[1])*w10 + float32(s[1])*w11
+		o[2] = float32(p[2])*w00 + float32(q[2])*w01 + float32(r[2])*w10 + float32(s[2])*w11
+		o[3] = 1
 	}
 }
 

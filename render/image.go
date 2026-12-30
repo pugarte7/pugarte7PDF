@@ -383,9 +383,13 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 	if f.filaNitida(y, x0, x1, out) {
 		return
 	}
+	recta := f.inv[1] == 0 // toda la fila cae a la misma altura de la imagen
+	if !recta && im.bits != nil && im.bits.oct != nil {
+		f.filaGirada(y, x0, x1, out)
+		return
+	}
 	py := float64(y) + 0.5
 	W, H := float64(im.w), float64(im.h)
-	recta := f.inv[1] == 0 // toda la fila cae a la misma altura de la imagen
 	// px son las filas de la imagen desde la j0: todas, o las dos que hacen falta.
 	px, j0 := im.px, 0
 	if im.bits != nil {
@@ -904,7 +908,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 				bitsJB = leerBits(br, bytesFila*h)
 			}
 			if porFilasBits {
-				img.bits = &filasBits{datos: bitsJB, llegan: llegan, paso: bytesFila, w: w, h: min(h, len(bitsJB)/bytesFila), val: val, cortes: nuevosCortesBits(cx)}
+				img.bits = &filasBits{datos: bitsJB, llegan: llegan, paso: bytesFila, w: w, h: min(h, len(bitsJB)/bytesFila), val: val, cortes: nuevosCortesBits(cx), c: it.c}
 			} else {
 				reducirBits(img, bitsJB, bytesFila, w, h, val)
 			}
@@ -932,6 +936,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			porFilas = &filasImagen{n: n, paso: paso, nueva: func() func(int, []byte) {
 				return func(y int, dst []byte) { copy(dst, px[y*paso:]) }
 			}}
+			if bpc == 8 {
+				porFilas.todo = px
+			}
 		}
 		f := porFilas
 		if seguidas {
@@ -951,7 +958,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			}
 			if porFilasOct && !hecha && pesos == nil && !seguidas && leidas == h && (n == 1 || n == 3) {
 				img.px = nil
-				img.bits = &filasBits{oct: f, icc: icc, w: w, h: h}
+				img.bits = &filasBits{oct: f, icc: icc, w: w, h: h, c: it.c}
 			} else {
 				pedirPx()
 				f.reducir(img, w, leidas)

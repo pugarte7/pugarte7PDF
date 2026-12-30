@@ -98,6 +98,7 @@ type adelanto struct {
 	fuentes  map[any]bool // las que ya se han visto
 	l        []imagenAdelantada
 	muestras int
+	guardan  int // octetos que ocuparán ya leídas
 	octetos  int
 	forms    int
 }
@@ -253,6 +254,10 @@ func (a *adelanto) objeto(s *pdf.Stream, recursos pdf.Dict, ctm Matriz, prof int
 		w, _ := pdf.Int(d.Resolver(s.Dict["Width"]))
 		h, _ := pdf.Int(d.Resolver(s.Dict["Height"]))
 		if w > maxImagenAdelantada/h || a.muestras+w*h > maxMuestrasAdelanto {
+			return
+		}
+		// Lo que no quepa guardado se soltaría antes de pintarse.
+		if a.guardan += g.octetos(w, h, s.Dict["SMask"] == nil && s.Dict["Mask"] == nil); a.guardan > maxBytesPagina {
 			return
 		}
 		a.muestras += w * h
