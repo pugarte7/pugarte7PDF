@@ -2,6 +2,8 @@ package pdf
 
 import (
 	"bytes"
+	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -95,5 +97,41 @@ func TestDamagedFaxRows(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Rows on byte boundaries, with their EOL or without it, whatever /EndOfLine says.
+func TestAlignedFaxRows(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	for _, w := range []int{50, 2480} {
+		rows := dibujoAleatorio(r, w, 60)
+		for y := 10; y < 40; y++ {
+			rows[y] = make([]byte, w) // the code of a white row of 2480 begins as an EOL ends
+		}
+		for _, k := range []int{-1, 0, 4} {
+			for _, eol := range []bool{false, true} {
+				data := codificar(rows, k, eol, true)
+				for _, said := range []bool{false, true} {
+					if eol != said && eol == (k < 0) {
+						continue // not to be told from the filler before a code
+					}
+					p := Dict{"K": k, "Columns": w, "EndOfLine": said, "EncodedByteAlign": true}
+					if !bytes.Equal(decodificarCCITT(t, data, p, w, len(rows)), empaquetarFilas(rows, false)) {
+						t.Errorf("%d wide, K %d, EOL %v, /EndOfLine %v: wrong", w, k, eol, said)
+					}
+				}
+			}
+		}
+	}
+	// The end of the block can be aligned as the rows are, and what is missing after it is white.
+	rows := [][]byte{make([]byte, 50), bytes.Repeat([]byte{1}, 50)}
+	var bits strings.Builder
+	for _, s := range append(faxRows(rows, 0), eolBits, eolBits, eolBits, eolBits, eolBits, eolBits) {
+		bits.WriteString(strings.Repeat("0", (-(bits.Len()+len(eolBits))&7)) + s)
+	}
+	p := Dict{"K": 0, "Columns": 50, "EncodedByteAlign": true}
+	got := decodificarCCITT(t, faxBytes(bits.String()), p, 50, 4)
+	if !bytes.Equal(got, empaquetarFilas(append(rows, rows[0], rows[0]), false)) {
+		t.Error("aligned end of block: wrong")
 	}
 }

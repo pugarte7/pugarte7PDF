@@ -177,6 +177,14 @@ func NuevoLectorCCITT(r io.Reader, p Dict, d *Doc, ancho, alto int) (io.Reader, 
 	if ancho <= 0 {
 		ancho = z.cols
 	}
+	// Si los datos empiezan por un EOL lo llevan todas las filas, lo diga /EndOfLine o no. T.6 no los tiene: ahí hacen falta las
+	// dos cosas.
+	if primero := z.finDeLinea(); z.k < 0 {
+		z.eol = z.eol && primero
+	} else {
+		z.eol = z.eol || primero
+	}
+	z.bit = 0
 	z.salida = (ancho + 7) / 8
 	z.fila = make([]byte, (max(ancho, z.cols)+7)/8)
 	z.pend = z.fila[:0]
@@ -429,12 +437,16 @@ func (z *lectorCCITT) decodificarFila() error {
 	if z.finDeBloque() {
 		return io.EOF
 	}
-	// Sin EOL, con /EncodedByteAlign cada fila empieza en byte. Con EOL, sus ceros de relleno ya alinean.
-	if z.alinear && !z.eol {
-		z.bit = (z.bit + 7) &^ 7
-	}
+	// Con /EncodedByteAlign la fila empieza en byte. Su EOL se busca antes solo si los datos los llevan: los ceros de alinear y
+	// los de un código también parecen uno.
 	antes := z.conEOL
-	z.conEOL = z.finDeLinea()
+	z.conEOL = z.eol && z.finDeLinea()
+	if !z.conEOL {
+		if z.alinear {
+			z.bit = (z.bit + 7) &^ 7
+		}
+		z.conEOL = z.finDeLinea()
+	}
 	if z.bit >= z.nbits {
 		return io.EOF
 	}
