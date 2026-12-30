@@ -200,13 +200,14 @@ func dibujarPorPuntos(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	m = m.Mul(Matriz{float64(k), 0, 0, float64(k), 0, 0})
 	borde[0], borde[1] = borde[0]*float64(k), borde[1]*float64(k)
 	pagina := IRect{0, 0, wpx * k, hpx * k}
-	aislada := c.paginaAislada(d, recursos)
+	ko := c.paginaExcluye(d, p, recursos)
+	aislada := ko || c.paginaAislada(d, recursos)
 	out := c.tomarSalida(3 * wpx * hpx)
 	nx, ny := (wpx+azulejo-1)/azulejo, (hpx+azulejo-1)/azulejo
 	dibujar := func(i int, buf []float32) {
 		x0, y0 := i%nx*azulejo, i/nx*azulejo
 		x1, y1 := min(x0+azulejo, wpx), min(y0+azulejo, hpx)
-		l := &Lienzo{R: IRect{x0 * k, y0 * k, x1 * k, y1 * k}, serie: true, bordes: !sinBordes}
+		l := &Lienzo{R: IRect{x0 * k, y0 * k, x1 * k, y1 * k}, serie: true, bordes: !sinBordes, ko: ko}
 		l.P = buf[:4*l.R.W()*l.R.H()]
 		clear(l.P)
 		if !aislada {

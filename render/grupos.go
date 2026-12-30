@@ -349,9 +349,17 @@ func (c *Caches) paginaAislada(d *pdf.Doc, recursos pdf.Dict) bool {
 	return c.usos(d, recursos)&usoVeElFondo != 0
 }
 
+// paginaExcluye dice si la página es un grupo de exclusión (tabla 147) y se nota: lo opaco tapa lo que tiene debajo de todas formas.
+func (c *Caches) paginaExcluye(d *pdf.Doc, p *pdf.Pagina, recursos pdf.Dict) bool {
+	g := d.Dic(p.Dict["Group"])
+	k, _ := d.Resolver(g["K"]).(bool)
+	return k && d.Nombre(g["S"]) == "Transparency" && c.usos(d, recursos)&(usoFusion|usoOpacidad) != 0
+}
+
 // ponerPapel deja el lienzo de una página aislada ya sobre el blanco: las anotaciones se dibujan encima de eso.
 func (c *Lienzo) ponerPapel() {
 	c.vaciarCola()
+	c.ko = false
 	paralelo(0, len(c.P)/4, len(c.P)/4, func(a, b int) {
 		p := c.P[4*a : 4*b]
 		for i := 0; i+3 < len(p); i += 4 {

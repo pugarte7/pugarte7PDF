@@ -137,8 +137,9 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	}
 	tl := time.Now()
 	// El blanco se aplaza (ver Interprete.fondo): sus píxeles se escriben antes de cualquier lectura.
-	aislada := c.paginaAislada(d, recursos) // el papel se pone al convertir
-	l := &Lienzo{R: r, bordes: !sinBordes, P: tomarPix(4*r.W()*r.H(), aislada)}
+	ko := c.paginaExcluye(d, p, recursos)
+	aislada := ko || c.paginaAislada(d, recursos) // el papel se pone al convertir
+	l := &Lienzo{R: r, bordes: !sinBordes, P: tomarPix(4*r.W()*r.H(), aislada), ko: ko}
 	if sinFondoAplazado && !aislada {
 		l.Llenar(1, 1, 1)
 	}
@@ -432,7 +433,8 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		return nil
 	}
 	r := IRect{0, 0, wpx, hpx}
-	aislada := c.paginaAislada(d, recursos)
+	ko := c.paginaExcluye(d, p, recursos)
+	aislada := ko || c.paginaAislada(d, recursos)
 	out := c.tomarSalida(3 * wpx * hpx)
 	var sig atomic.Int64
 	var wg sync.WaitGroup
@@ -461,7 +463,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			}
 		}()
 		y0, y1 := k*alto, min((k+1)*alto, hpx)
-		l := &Lienzo{R: IRect{0, y0, wpx, y1}, P: buf[:4*wpx*(y1-y0)], serie: true, bordes: !sinBordes}
+		l := &Lienzo{R: IRect{0, y0, wpx, y1}, P: buf[:4*wpx*(y1-y0)], serie: true, bordes: !sinBordes, ko: ko}
 		it := nuevoInterprete(d, l, m, nil, recursos, c, r)
 		it.tomarMemoria()
 		it.borde = borde

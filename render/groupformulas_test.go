@@ -251,7 +251,7 @@ func TestGroupFormulas(t *testing.T) {
 	failed := map[string]int{}
 	for seed := range 1000 {
 		r := rand.New(rand.NewSource(int64(seed)))
-		parts, ko, side := randomParts(r, 3), false, []int{8, 8, 8, 64}[seed%4]
+		parts, ko, side := randomParts(r, 3), r.Intn(4) == 0, []int{8, 8, 8, 64}[seed%4]
 		got, want := draw(parts, side, ko)
 		if pareceA(got, want) {
 			continue
@@ -293,5 +293,29 @@ func TestPatternedStrokeOverFill(t *testing.T) {
 		if v := drawnAt(t, 200, res, start+c.content, cell)(c.x, c.y); !pareceA(v, c.want) {
 			t.Errorf("%s: %v, should be %v", c.name, v, c.want)
 		}
+	}
+}
+
+// A knockout page is one too when it is drawn point by point, for its many groups inside groups that blend.
+func TestKnockoutPageByPoints(t *testing.T) {
+	const group = "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency /I true >> /Resources << /ExtGState << /D << /BM /Difference >> >> "
+	objs := [][2]string{{"", "/H gs 1 0 0 rg 0 0 600 600 re f 0 0 1 rg 400 400 600 600 re f q .1 0 0 .1 900 0 cm /X Do Q"}}
+	for i := range 5 {
+		s := ""
+		for j := range 4 {
+			s += fmt.Sprintf("q .5 0 0 .5 %d %d cm /X Do Q ", j%2*500, j/2*500)
+		}
+		objs = append(objs, [2]string{group + fmt.Sprintf("/XObject << /X %d 0 R >> >>", 6+i), s})
+	}
+	objs = append(objs, [2]string{group + ">>", "/D gs .5 g 0 0 900 900 re f"})
+	d, p := docOf(t, "/ExtGState << /H << /ca .5 >> >> /XObject << /X 5 0 R >> >> /Group << /S /Transparency /K true", objs...)
+	c := NuevasCaches()
+	b := DibujarPagina(d, p, 100, 100, c)
+	byPoints := false
+	for k := range c.gruposRem {
+		byPoints = byPoints || k.puntos > 0
+	}
+	if i := 3 * (50*100 + 50); !byPoints || !pareceA([3]int{int(b[i]), int(b[i+1]), int(b[i+2])}, [3]int{128, 128, 255}) {
+		t.Errorf("by points %v, where the squares overlap %v", byPoints, b[i:i+3])
 	}
 }
