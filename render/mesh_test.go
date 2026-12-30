@@ -159,7 +159,7 @@ func TestMeshData(t *testing.T) {
 		{"tensor, whole octets", 34, 36, [3]int{255, 0, 0}, []string{patches(7, true)}},
 		{"tensor, without them", 34, 36, [3]int{255, 0, 0}, []string{patches(7, false)}},
 		{"high bits of the flag, triangles", 30, 30, [3]int{255, 0, 0}, []string{flags(4)}},
-		{"high bits of the flag, patches", 37, 10, [3]int{223, 32, 0}, []string{flags(6)}},
+		{"high bits of the flag, patches", 22, 17, [3]int{32, 223, 0}, []string{flags(6)}},
 		{"palette", 20, 20, [3]int{124, 0, 131}, []string{palette()}},
 		{"9 inks", 20, 20, [3]int{255, 0, 0}, []string{inks(9, false), last(9)}},
 		{"32 inks", 20, 20, [3]int{255, 0, 0}, []string{inks(32, false), last(32)}},
