@@ -285,9 +285,12 @@ func (p *parser) palabra() []byte {
 	return p.b[p.i:j]
 }
 
+// maxProf: cuántos diccionarios y arrays van unos dentro de otros, como mucho. Con más, lo de dentro no se lee.
+const maxProf = 500
+
 // objeto lee un objeto directo. Las referencias "n g R" se reconocen mirando hacia delante.
 func (p *parser) objeto(prof int) (any, error) {
-	if prof > 500 {
+	if prof > maxProf {
 		p.i++ // siempre se avanza: un diccionario sigue leyendo tras un error, y no acabaría
 		return nil, errSintaxis
 	}

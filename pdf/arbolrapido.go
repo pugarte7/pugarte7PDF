@@ -33,9 +33,11 @@ func (d *Doc) bytesObj(n int) ([]byte, int, bool) {
 }
 
 // saltarValor devuelve la posición tras el valor que empieza en b[i] (tras los blancos), o -1.
-func saltarValor(b []byte, i int) int {
+func saltarValor(b []byte, i int) int { return saltarHasta(b, i, 0) }
+
+func saltarHasta(b []byte, i, prof int) int {
 	i = SaltarBlancos(b, i)
-	if i >= len(b) {
+	if i >= len(b) || prof > maxProf {
 		return -1
 	}
 	switch c := b[i]; {
@@ -50,7 +52,7 @@ func saltarValor(b []byte, i int) int {
 				return -1
 			}
 			i = saltarNombre(b, i)
-			if i = saltarValor(b, i); i < 0 {
+			if i = saltarHasta(b, i, prof+1); i < 0 {
 				return -1
 			}
 		}
@@ -69,7 +71,7 @@ func saltarValor(b []byte, i int) int {
 			if i < len(b) && b[i] == ']' {
 				return i + 1
 			}
-			if i = saltarValor(b, i); i < 0 {
+			if i = saltarHasta(b, i, prof+1); i < 0 {
 				return -1
 			}
 		}
@@ -149,6 +151,14 @@ type infoNodo struct {
 	count    int
 	hayCount bool
 	heredado bool // trae MediaBox, CropBox, Rotate o Resources
+}
+
+// creible: un /Page con hijos, un /Pages sin ellos o con menos páginas que hijos no es lo que dice: ver buscarPagina.
+func (i *infoNodo) creible() bool {
+	if !i.tieneKid {
+		return i.tipo != 'N'
+	}
+	return i.tipo != 'P' && i.hayCount && i.count >= len(i.kids)
 }
 
 // nodoIdx: un nodo ya analizado durante la precarga, en forma compacta. Solo se guardan los nodos con hasta
@@ -347,6 +357,9 @@ func leerInfoEn(b []byte, i int, info *infoNodo) bool {
 	}
 }
 
+// maxLeidos: los nodos que se leen, como mucho, antes de fiarse de los /Count para no mirar hermanos.
+const maxLeidos = 1000
+
 // paginaRapida busca la página n con el recorrido ligero. ok=false: no se pudo, usar el camino normal.
 func (d *Doc) paginaRapida(n int) (*Pagina, bool) {
 	cat := d.Catalogo()
@@ -361,36 +374,40 @@ func (d *Doc) paginaRapida(n int) (*Pagina, bool) {
 	if !d.infoNodo(cur, &info) {
 		return nil, false
 	}
-	vistos := 0
-	for {
-		vistos++
-		if vistos > 50_000_000 {
-			return nil, false
-		}
+	if !info.creible() {
+		return nil, false
+	}
+	leidos, marca := 0, 0
+	for pasos := 1; ; pasos++ {
 		if info.heredado {
 			conAtributos = append(conAtributos, cur)
 		}
-		if !info.tieneKid || info.tipo == 'P' {
+		if !info.tieneKid {
 			if k != 0 {
 				return nil, false
 			}
 			break
 		}
+		// El camino da vueltas si vuelve a un nodo ya visto: basta con mirar uno, cada vez más allá.
+		if cur == marca {
+			return nil, false
+		}
+		if pasos&(pasos-1) == 0 {
+			marca = cur
+		}
 		sig := -1
-		// Atajo: con el /Count del nodo, si k cae en el último hijo se baja sin mirar los anteriores.
-		if info.hayCount && len(info.kids) > 1 && k < info.count {
+		// Atajo: con el /Count del nodo, si k cae en el último hijo se baja sin mirar los anteriores. Solo cuando ya se han
+		// leído muchos: mirándolos se ve si sus /Count mienten.
+		if leidos > maxLeidos && len(info.kids) > 1 && k < info.count {
 			kn := info.kids[len(info.kids)-1]
-			if !d.infoNodo(kn, &kid) {
+			if !d.infoNodo(kn, &kid) || !kid.creible() {
 				return nil, false
 			}
 			cu := 1
-			if kid.tieneKid && kid.tipo != 'P' {
-				if !kid.hayCount {
-					return nil, false
-				}
-				cu = max(kid.count, 0)
+			if kid.tieneKid {
+				cu = kid.count
 			}
-			if antes := info.count - cu; k >= antes && antes >= 0 {
+			if antes := info.count - cu; k >= antes && antes >= len(info.kids)-1 {
 				k -= antes
 				cur = kn
 				info, kid = kid, info
@@ -398,27 +415,14 @@ func (d *Doc) paginaRapida(n int) (*Pagina, bool) {
 			}
 		}
 		for _, kn := range info.kids {
-			if !d.infoNodo(kn, &kid) {
+			if !d.infoNodo(kn, &kid) || !kid.creible() {
 				return nil, false
 			}
-			esHoja := !kid.tieneKid
-			if kid.tipo == 'P' {
-				esHoja = true
-			} else if kid.tipo == 'N' {
-				esHoja = false
+			leidos++
+			c := 1
+			if kid.tieneKid {
+				c = kid.count
 			}
-			if esHoja {
-				if k == 0 {
-					sig = kn
-					break
-				}
-				k--
-				continue
-			}
-			if !kid.hayCount {
-				return nil, false
-			}
-			c := max(kid.count, 0)
 			if k < c {
 				sig = kn
 				break
