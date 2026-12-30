@@ -650,3 +650,21 @@ func TestCFFEncodingOfGlyphs(t *testing.T) {
 		}
 	}
 }
+
+// The arithmetic, storage and conditional operators of Type 2 charstrings: each program leaves the 100 of a line.
+func TestType2Operators(t *testing.T) {
+	const top = " exch drop exch drop" // of the three left
+	for _, s := range []string{"60 40 add", "160 60 sub", "50 2 mul", "200 2 div", "-100 neg", "-100 abs", "100 7 drop", "50 dup add", "7 100 exch drop",
+		"100 3 put 7 4 put 3 get", "20 1 5 and 80 mul add", "20 1 0 and 80 add add", "20 0 5 or 80 mul add", "20 0 0 or 80 add add", "20 0 not 80 mul add",
+		"20 7 not 80 add add", "20 3 3 eq 80 mul add", "20 3 4 eq 80 add add", "100 200 1 2 ifelse", "100 200 2 2 ifelse", "200 100 2 1 ifelse",
+		"100 200 random 1 ifelse", "200 100 random 0 ifelse", "100 200 1 index" + top, "100 7 -1 index sub add", "200 100 300 3 1 roll" + top,
+		"100 200 300 3 -1 roll" + top, "200 100 300 3 -2 roll" + top, "200 100 300 3 4 roll" + top} {
+		p, err := leerCFF(cffFont{glyphs: []string{".notdef", "endchar", "A", "0 0 rmoveto " + s + " 0 rlineto endchar"}}.bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := glyphPoints(p, "A"); got != "| 0,0 100,0" {
+			t.Errorf("%s: %s", s, got)
+		}
+	}
+}

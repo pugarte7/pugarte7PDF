@@ -159,6 +159,7 @@ type trazador struct {
 	quedan  int // pasos que puede dar todavía
 	puntos  int
 	// Type 2
+	guardado   [32]float64 // lo de put y get
 	nStems     int
 	anchoVisto bool
 	ancho      float64
@@ -540,9 +541,60 @@ func (t *trazador) escape2(e byte) {
 		if t.n >= 2 {
 			t.pila[t.n-1], t.pila[t.n-2] = t.pila[t.n-2], t.pila[t.n-1]
 		}
+	case 3, 4, 15: // and or eq
+		y := t.pop()
+		x := t.pop()
+		t.push(siUno(e == 3 && x != 0 && y != 0 || e == 4 && (x != 0 || y != 0) || e == 15 && x == y))
+	case 5: // not
+		t.push(siUno(t.pop() == 0))
+	case 20: // put
+		k := int(t.pop())
+		if v := t.pop(); k >= 0 && k < len(t.guardado) {
+			t.guardado[k] = v
+		}
+	case 21: // get
+		k := int(t.pop())
+		v := 0.0
+		if k >= 0 && k < len(t.guardado) {
+			v = t.guardado[k]
+		}
+		t.push(v)
+	case 22: // ifelse
+		v2 := t.pop()
+		v1 := t.pop()
+		s2 := t.pop()
+		if v1 > v2 {
+			t.pop()
+			t.push(s2)
+		}
+	case 23: // random: cualquiera entre 0 y 1, sin el 0
+		t.push(0.5)
+	case 29: // index: con uno negativo, el de encima
+		k := max(0, int(t.pop()))
+		if k < t.n {
+			t.push(t.pila[t.n-1-k])
+		}
+	case 30: // roll
+		j := int(t.pop())
+		n := int(t.pop())
+		if n > 0 && n <= t.n {
+			t.quedan -= n / 4
+			v := t.pila[t.n-n : t.n]
+			j = ((j % n) + n) % n
+			slices.Reverse(v)
+			slices.Reverse(v[:j])
+			slices.Reverse(v[j:])
+		}
 	default:
 		t.n = 0
 	}
+}
+
+func siUno(si bool) float64 {
+	if si {
+		return 1
+	}
+	return 0
 }
 
 // ---------------------------------------------------------------- Type 1
