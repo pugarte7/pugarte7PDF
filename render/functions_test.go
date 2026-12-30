@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gopdf/pdf"
 )
@@ -136,5 +137,61 @@ func TestBitsPerSample(t *testing.T) {
 		if leerMuestreada(&pdf.Doc{}, &pdf.Stream{Raw: data, Dict: pdf.Dict{"BitsPerSample": bits, "Size": pdf.Array{2}}}, []float64{0, 1}, []float64{0, 1}) != nil {
 			t.Errorf("%d bits: valid", bits)
 		}
+	}
+}
+
+// Finding the piece of a stitching function does not depend on how many there are, and bounds out of order, which the standard does not
+// allow, still give the first piece whose bound has not been reached.
+func TestManyPieces(t *testing.T) {
+	stitch := func(bounds []float64) Funcion {
+		k := len(bounds) + 1
+		var fs, b, e strings.Builder
+		for i := range k {
+			fmt.Fprintf(&fs, "<< /FunctionType 2 /N 1 /Domain [0 1] /C0 [%d] /C1 [%d] >> ", i, i)
+			b.WriteString(" ")
+			if i < len(bounds) {
+				fmt.Fprint(&b, bounds[i])
+			}
+			e.WriteString("0 1 ")
+		}
+		d, _ := docOf(t, "", [2]string{"", "0 g"}, [2]string{"<< /FunctionType 3 /Domain [0 1] /Functions [" + fs.String() + "] /Bounds [" + b.String() + "] /Encode [" + e.String() + "] >>", ""})
+		f := NuevasCaches().funcion(d, pdf.Ref{N: 5})
+		if f == nil {
+			t.Fatal("not read")
+		}
+		return f
+	}
+	even := func(k int) (b []float64) {
+		for i := 1; i < k; i++ {
+			b = append(b, float64(i)/float64(k))
+		}
+		return b
+	}
+	var out [1]float64
+	for _, bounds := range [][]float64{nil, {.5}, {0, 0, .5, 1}, {.5, .2, .7, .6, .9}, even(97)} {
+		f := stitch(bounds)
+		for x := 0.0; x <= 1; x += 1. / 64 {
+			want := slices.IndexFunc(bounds, func(b float64) bool { return x < b })
+			if want < 0 {
+				want = len(bounds)
+			}
+			if f.Eval([]float64{x}, out[:]); int(out[0]) != want {
+				t.Fatalf("bounds %v at %v: piece %v instead of %d", bounds, x, out[0], want)
+			}
+		}
+	}
+	took := func(f Funcion) time.Duration {
+		least := time.Hour
+		for range 5 {
+			ini := time.Now()
+			for range 2000 {
+				f.Eval([]float64{.99}, out[:])
+			}
+			least = min(least, time.Since(ini))
+		}
+		return least
+	}
+	if few, many := took(stitch(even(8))), took(stitch(even(8000))); many > 30*few {
+		t.Errorf("%v with 8000 pieces, %v with 8", many, few)
 	}
 }

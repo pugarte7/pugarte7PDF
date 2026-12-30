@@ -161,7 +161,7 @@ func (l *lectorFuncion) leerCompuesta(o any) *funcionLeida {
 		v.f = &funcExp{dom: dom, rng: rng, c0: c0, c1: c1, n: n}
 	case 3:
 		if fs := dentro(d.Arr(dic["Functions"])); len(fs) > 0 {
-			v.f = &funcCosida{dom: dom, rng: rng, fs: fs, limites: numsHasta(d, dic["Bounds"], len(fs)-1), enc: numsHasta(d, dic["Encode"], 2*len(fs))}
+			v.f = nuevaCosida(dom, rng, fs, numsHasta(d, dic["Bounds"], len(fs)-1), numsHasta(d, dic["Encode"], 2*len(fs)))
 		}
 	}
 	return v
@@ -239,6 +239,18 @@ type funcCosida struct {
 	dom, rng     []float64
 	fs           []Funcion
 	limites, enc []float64
+	topes        []float64 // el mayor de los límites hasta cada uno: los mismos, si van en orden como manda la norma
+}
+
+func nuevaCosida(dom, rng []float64, fs []Funcion, limites, enc []float64) *funcCosida {
+	topes := limites
+	if !slices.IsSorted(limites) {
+		topes = slices.Clone(limites)
+		for k := 1; k < len(topes); k++ {
+			topes[k] = max(topes[k], topes[k-1])
+		}
+	}
+	return &funcCosida{dom: dom, rng: rng, fs: fs, limites: limites, enc: enc, topes: topes}
 }
 
 func (f *funcCosida) NumSalidas() int { return f.fs[0].NumSalidas() }
@@ -249,10 +261,13 @@ func (f *funcCosida) Eval(in, out []float64) {
 		d0, d1 = f.dom[0], f.dom[1]
 	}
 	x = recortar(x, d0, d1)
-	k := 0
-	for k < len(f.limites) && k < len(f.fs)-1 && x >= f.limites[k] {
-		k++
-	}
+	// El primero cuyo límite no se alcanza.
+	k, _ := slices.BinarySearchFunc(f.topes, x, func(tope, x float64) int {
+		if tope <= x {
+			return -1
+		}
+		return 1
+	})
 	a, b := d0, d1
 	if k > 0 && k-1 < len(f.limites) {
 		a = f.limites[k-1]
