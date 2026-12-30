@@ -246,7 +246,7 @@ func (a *adelanto) objeto(s *pdf.Stream, recursos pdf.Dict, ctm Matriz, prof int
 			return
 		}
 		g, ok := rejillaImagen(d, s, exacta, ctm, pix, pix.Interseca(a.pagina))
-		k := imgClave{s, g}
+		k := claveDe(d, s, g, recursos)
 		if !ok || a.vistas[k] {
 			return
 		}

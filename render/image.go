@@ -3,6 +3,7 @@ package render
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -17,8 +18,23 @@ import (
 )
 
 type imgClave struct {
-	s *pdf.Stream
-	g rejilla
+	s        *pdf.Stream
+	g        rejilla
+	espacios string
+}
+
+// claveDe da la clave de la imagen s, leída como dice g, en un contenido con esos recursos.
+func claveDe(d *pdf.Doc, s *pdf.Stream, g rejilla, recursos pdf.Dict) imgClave {
+	k := imgClave{s: s, g: g}
+	if cs := d.Dic(recursos["ColorSpace"]); len(cs) > 0 {
+		// Los que sustituyen a los de dispositivo (8.6.5.6) y el suyo, si lo llama por su nombre: con otros sale de otro color.
+		for _, n := range [...]pdf.Name{"DefaultGray", "DefaultRGB", "DefaultCMYK", d.Nombre(s.Dict["ColorSpace"])} {
+			if o, ok := cs[n]; ok {
+				k.espacios += fmt.Sprint(n, o)
+			}
+		}
+	}
+	return k
 }
 
 // imagenDec es una imagen decodificada (quizá reducida): RGBA no premultiplicado.
@@ -481,7 +497,7 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 	defer it.pagadoUnaVez(time.Now())
 	c := it.c
-	k := imgClave{s, g}
+	k := claveDe(it.doc, s, g, it.recursos)
 	return unaVez(c, c.imagenes, k, func() *imagenDec {
 		m, _ := mascaraImagen(it.doc, s.Dict)
 		defer c.leyendo.reservar(it.octetosImagen(s) + it.octetosImagen(m))()
