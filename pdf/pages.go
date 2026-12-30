@@ -243,16 +243,22 @@ func (d *Doc) Contenido(p *Pagina) ([]byte, error) {
 	case Array:
 		// Se juntan con una sola copia (y ninguna si solo hay uno): con contenidos de cientos de MB, crecer
 		// a base de append los copia varias veces.
+		// El mismo stream puede estar muchas veces: se guarda una.
 		var partes [][]byte
+		vistos := map[*Stream][]byte{}
 		total := 0
 		for _, x := range c {
 			s := d.Str(x)
 			if s == nil {
 				continue
 			}
-			b, err := Decodificar(s, d)
-			if err != nil {
-				continue
+			b, ok := vistos[s]
+			if !ok {
+				var err error
+				if b, err = Decodificar(s, d); err != nil {
+					continue
+				}
+				vistos[s] = b
 			}
 			partes = append(partes, b)
 			total += len(b) + 1
