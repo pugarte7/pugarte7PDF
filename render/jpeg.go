@@ -24,11 +24,12 @@ type compJPEG struct {
 	id     byte
 	h, v   int
 	tq     byte
-	bw, bh int       // bloques por fila y por columna, con los de relleno
-	filas  [][]byte  // los píxeles de cada fila de bloques; la que falta es gris
-	plano  []byte    // todas seguidas, si se han pedido de una vez
-	coefs  [][]int16 // los coeficientes de cada fila de bloques, si llegan en varias pasadas; en la que falta son cero
-	vista  bool      // ha salido en alguna pasada
+	bw, bh int        // bloques por fila y por columna, con los de relleno
+	filas  [][]byte   // los píxeles de cada fila de bloques; la que falta es gris
+	plano  []byte     // todas seguidas, si se han pedido de una vez
+	coefs  [][]int16  // los coeficientes de cada fila de bloques, si llegan en varias pasadas; en la que falta son cero
+	vista  bool       // ha salido en alguna pasada
+	q      *[64]int32 // la tabla que había en la primera
 }
 
 type lectorJPEG struct {
@@ -629,7 +630,6 @@ type compPasada struct {
 	uh, uv int // bloques por unidad en esta pasada
 	dc     *tablaDC
 	ac     *tablaAC
-	q      *[64]int32
 }
 
 type pasadaJPEG struct {
@@ -675,7 +675,7 @@ func (l *lectorJPEG) pasada(d []byte, p int) int {
 		if n > 1 {
 			c.uh, c.uv = c.h, c.v
 		}
-		if c.q = l.q[c.tq]; c.q == nil && !l.prog || s.z0 == 0 && s.ah == 0 && c.dc == nil || s.z1 > 0 && c.ac == nil {
+		if c.q == nil && l.q[c.tq] == nil && !l.prog || s.z0 == 0 && s.ah == 0 && c.dc == nil || s.z1 > 0 && c.ac == nil {
 			return p
 		}
 		s.bloques += c.uh * c.uv
@@ -694,6 +694,9 @@ func (l *lectorJPEG) pasada(d []byte, p int) int {
 	p = l.partir(s, p)
 	for _, c := range s.comp {
 		c.vista = true
+		if c.q == nil {
+			c.q = l.q[c.tq]
+		}
 		if l.prog {
 			l.pedirCoefs(c.compJPEG)
 		} else {
@@ -997,7 +1000,10 @@ func (l *lectorJPEG) acabar() error {
 	}
 	for i := range l.comp {
 		c := &l.comp[i]
-		q := l.q[c.tq]
+		q := c.q
+		if q == nil {
+			q = l.q[c.tq] // ha llegado más tarde
+		}
 		if c.coefs == nil || q == nil {
 			continue
 		}
