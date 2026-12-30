@@ -488,28 +488,23 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		}
 	}
 	if f.prog != nil {
-		// Manda lo que diga /Encoding; lo que no diga, o no se encuentre, la codificación de la fuente.
+		// Manda lo que diga /Encoding, aunque la fuente no tenga ese nombre (9.6.6.2); lo que no diga, la codificación de la fuente.
 		hay := false
 		for _, n := range f.prog.codif {
 			hay = hay || n != "" && n != ".notdef"
 		}
 		for code := 0; code < 256; code++ {
-			var g int
-			if dichos[code] {
-				g = f.prog.glifoNombre(nombres[code])
-				r := runaDeNombre(nombres[code])
-				if g == 0 {
-					g = f.prog.glifoRuna(r)
-				}
-				if g == 0 {
-					g = f.prog.glifoRuna(gemela(r))
-				}
+			n := nombres[code]
+			if hay && !dichos[code] {
+				n = f.prog.codif[code]
+			}
+			g := f.prog.glifoNombre(n)
+			r := runaDeNombre(n)
+			if g == 0 {
+				g = f.prog.glifoRuna(r)
 			}
 			if g == 0 {
-				g = f.prog.glifoNombre(f.prog.codif[code])
-			}
-			if g == 0 && !hay {
-				g = f.prog.glifoNombre(nombres[code])
+				g = f.prog.glifoRuna(gemela(r))
 			}
 			f.gidProg[code] = g
 		}
@@ -693,7 +688,7 @@ func codificacion(d *pdf.Doc, fd pdf.Dict) [256]string {
 	return n
 }
 
-// codificacionDe devuelve también qué códigos nombra el PDF (los demás los pone la fuente).
+// codificacionDe devuelve también de qué códigos habla el PDF, aunque sea para dejarlos sin nombre (los demás los pone la fuente).
 func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 	var n [256]string
 	var dichos [256]bool
@@ -733,7 +728,7 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 				n[c] = "bullet" // los códigos sin usar son viñetas (anexo D.2, nota 3)
 			}
 		}
-		dichos[c] = dicha && n[c] != ""
+		dichos[c] = dicha
 	}
 	code := 0
 	for _, x := range dif {

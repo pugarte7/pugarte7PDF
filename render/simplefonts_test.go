@@ -200,3 +200,26 @@ func TestMacExpertEncoding(t *testing.T) {
 		}
 	}
 }
+
+// Codes the PDF's encoding speaks of are its own: with no such glyph in the font they draw .notdef (9.6.6.2), not what the font has
+// at that code. The other codes are the font's.
+func TestEncodingWinsOverTheFont(t *testing.T) {
+	low, high := [][4]int{{100, 0, 900, 200}}, [][4]int{{100, 700, 900, 900}}
+	own := boxType1(map[int]string{1: "A", 65: "A", 200: "A"}, boxGlyph{".notdef", low}, boxGlyph{"A", high})
+	for _, c := range []struct{ encoding, program, want string }{
+		{"/WinAnsiEncoding", own, "low high low"},
+		{"<< /Differences [65 /zzz] >>", own, "high low high"},
+		{"<< /Differences [65 /.notdef] >>", own, "high low high"},
+		{"<< /Differences [66 /zzz] >>", own, "high high high"},
+		{"null", own, "high high high"},
+		{"<< /Differences [66 /zzz] >>", boxType1(nil, boxGlyph{".notdef", low}, boxGlyph{"A", high}), "low high low"},
+	} {
+		d, p := boxDoc(t, "BT /F1 100 Tf 0 900 Td <0141C8> Tj ET", boxFont{"Type1", "FontFile", "/Encoding " + c.encoding, "/Flags 4", c.program})
+		at := boxPage(t, d, p)
+		for i, want := range strings.Fields(c.want) {
+			if a, b := at(100*i+50, 910)[0] < 128, at(100*i+50, 980)[0] < 128; a != (want == "low") || b != (want == "high") {
+				t.Errorf("%s, glyph %d: low %v, high %v, want %s", c.encoding, i, a, b, want)
+			}
+		}
+	}
+}
