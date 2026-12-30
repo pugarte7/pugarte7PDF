@@ -261,10 +261,8 @@ func (a *adelanto) objeto(s *pdf.Stream, recursos pdf.Dict, ctm Matriz, prof int
 		if a.forms++; prof >= profAdelanto || a.forms > maxFormsAdelanto {
 			return
 		}
-		if v := d.Nums(s.Dict["Matrix"]); len(v) == 6 {
-			ctm = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}.Mul(ctm)
-		}
-		if v := d.Nums(s.Dict["BBox"]); len(v) >= 4 {
+		ctm = matrizDe(d, s.Dict).Mul(ctm)
+		if v := cajaDe(d, s.Dict); v != nil {
 			r := Rect{min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])}
 			if r.Transformar(ctm).Pixeles().Interseca(a.pagina).Vacio() {
 				return
@@ -290,7 +288,7 @@ func (a *adelanto) patron(o any, base Matriz, prof int) {
 		return
 	}
 	recursos := d.Dic(s.Dict["Resources"])
-	caja := d.Nums(s.Dict["BBox"])
+	caja := cajaDe(d, s.Dict)
 	xs, _ := d.Num(s.Dict["XStep"])
 	ys, _ := d.Num(s.Dict["YStep"])
 	if len(caja) < 4 || xs == 0 || ys == 0 || !hayImagenes(d, recursos, profAdelanto-prof, map[*pdf.Stream]bool{}) {
@@ -299,10 +297,7 @@ func (a *adelanto) patron(o any, base Matriz, prof int) {
 	if a.forms++; a.forms > maxFormsAdelanto {
 		return
 	}
-	D := base
-	if v := d.Nums(s.Dict["Matrix"]); len(v) == 6 {
-		D = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}.Mul(base)
-	}
+	D := matrizDe(d, s.Dict).Mul(base)
 	inv, ok := D.Inversa()
 	if !ok || !D.Finita() {
 		return

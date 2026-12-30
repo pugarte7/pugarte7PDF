@@ -390,12 +390,8 @@ func (it *Interprete) cajaXObjeto(ops []operando) Rect {
 	case "Image":
 		return Rect{0, 0, 1, 1}.Transformar(it.gs.CTM)
 	case "Form":
-		m := Identidad
-		if v := d.Nums(s.Dict["Matrix"]); len(v) == 6 {
-			m = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
-		}
-		if c := d.Nums(s.Dict["BBox"]); len(c) >= 4 {
-			return Rect{min(c[0], c[2]), min(c[1], c[3]), max(c[0], c[2]), max(c[1], c[3])}.Transformar(m.Mul(it.gs.CTM))
+		if c := cajaDe(d, s.Dict); c != nil {
+			return Rect{min(c[0], c[2]), min(c[1], c[3]), max(c[0], c[2]), max(c[1], c[3])}.Transformar(matrizDe(d, s.Dict).Mul(it.gs.CTM))
 		}
 	}
 	return todo

@@ -38,7 +38,7 @@ type Caches struct {
 	pagina  *pdf.Pagina
 	muUsos  sync.RWMutex
 	usosDe  map[claveUso]*nodoUso // ver usos
-	modosDe sync.Map              // ver modoFusion
+	listas  sync.Map              // ver modoFusion y guiones
 	muVeces sync.Mutex
 	veces   *repeticiones // ver vecesRaiz
 
@@ -202,7 +202,7 @@ func (c *Caches) nuevaPagina() {
 	defer c.mu.Unlock()
 	c.inicio = time.Now()
 	c.pagina, c.usosDe, c.veces = nil, nil, nil
-	c.modosDe.Clear()
+	c.listas.Clear()
 	peso := map[uint32]int{}
 	total := 0
 	c.cadaEntrada(func(v guardable, _ func()) {

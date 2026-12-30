@@ -327,8 +327,9 @@ func (c *Caches) modoFusion(d *pdf.Doc, bm any) Fusion {
 		n, _ := bm.(pdf.Name)
 		return nombresFusion[string(n)]
 	}
-	if m, ok := c.modosDe.Load(&a[0]); ok {
-		return m.(Fusion)
+	v, _ := c.listas.Load(&a[0])
+	if m, ok := v.(Fusion); ok {
+		return m
 	}
 	modo := FNormal
 	for _, x := range a {
@@ -337,8 +338,22 @@ func (c *Caches) modoFusion(d *pdf.Doc, bm any) Fusion {
 			break
 		}
 	}
-	c.modosDe.Store(&a[0], modo)
+	c.listas.Store(&a[0], modo)
 	return modo
+}
+
+// guiones da la lista de un /D, que también se lee una vez.
+func (c *Caches) guiones(d *pdf.Doc, a pdf.Array) []float64 {
+	if len(a) == 0 {
+		return nil
+	}
+	v, _ := c.listas.Load(&a[0])
+	if g, ok := v.([]float64); ok {
+		return g
+	}
+	g := d.Nums(a)
+	c.listas.Store(&a[0], g)
+	return g
 }
 
 // paginaAislada dice si hay que dibujar la página como lo que es, un grupo aislado que al final se pone sobre el papel

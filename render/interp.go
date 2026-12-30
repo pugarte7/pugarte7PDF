@@ -1659,10 +1659,8 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 		case "D":
 			arr := d.Arr(v)
 			if len(arr) == 2 {
-				g := d.Nums(arr[0])
-				f, _ := d.Num(arr[1])
-				gs.Estilo.Guiones = g
-				gs.Estilo.Fase = f
+				gs.Estilo.Guiones = it.c.guiones(d, d.Arr(arr[0]))
+				gs.Estilo.Fase, _ = d.Num(arr[1])
 			}
 		case "CA":
 			if f, ok := d.Num(v); ok {

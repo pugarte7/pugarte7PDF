@@ -121,6 +121,7 @@ type trabajoPagina struct {
 	negados  atomic.Int64 // ver negar
 	vistos   sync.Map
 	mascaras memoMascaras
+	guiones  atomic.Pointer[ultimosGuiones] // ver huella
 }
 
 // repite dice si lo que se está ejecutando es una repetición (ver activo).
@@ -136,6 +137,25 @@ func (it *Interprete) gastar(n int64) bool {
 
 func (it *Interprete) salir() { it.activos = it.activos.padre }
 
+// matrizDe da la /Matrix de un formulario o de un patrón, si la tiene, y cajaDe los cuatro números de su /BBox, o nil. Se piden cada vez
+// que se dibuja, y las listas pueden ser larguísimas: no se leen enteras.
+func matrizDe(d *pdf.Doc, dic pdf.Dict) Matriz {
+	a := d.Arr(dic["Matrix"])
+	if len(a) != 6 {
+		return Identidad
+	}
+	v := d.Nums(a)
+	return Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
+}
+
+func cajaDe(d *pdf.Doc, dic pdf.Dict) []float64 {
+	a := d.Arr(dic["BBox"])
+	if len(a) < 4 {
+		return nil
+	}
+	return d.Nums(a[:4])
+}
+
 // formulario dibuja un Form XObject.
 func (it *Interprete) formulario(s *pdf.Stream) {
 	if !it.entrar(s) {
@@ -143,15 +163,11 @@ func (it *Interprete) formulario(s *pdf.Stream) {
 	}
 	defer it.salir()
 	d := it.doc
-	m := Identidad
-	if v := d.Nums(s.Dict["Matrix"]); len(v) == 6 {
-		m = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
-	}
-	ctm := m.Mul(it.gs.CTM)
+	ctm := matrizDe(d, s.Dict).Mul(it.gs.CTM)
 	if !ctm.Finita() {
 		return
 	}
-	caja := d.Nums(s.Dict["BBox"])
+	caja := cajaDe(d, s.Dict)
 	lim := it.limite()
 	if len(caja) >= 4 {
 		r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
@@ -415,12 +431,8 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	// Basta con lo que deja ver el recorte: mientras valga esta máscara solo puede encoger, y Q devuelve los dos a la vez.
 	todo := it.limite()
 	lim := todo
-	m := Identidad
-	if v := d.Nums(g.Dict["Matrix"]); len(v) == 6 {
-		m = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
-	}
-	ctm := m.Mul(it.gs.CTM)
-	if caja := d.Nums(g.Dict["BBox"]); len(caja) >= 4 {
+	ctm := matrizDe(d, g.Dict).Mul(it.gs.CTM)
+	if caja := cajaDe(d, g.Dict); caja != nil {
 		r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
 		lim = lim.Interseca(r.Transformar(ctm).Pixeles())
 	}
@@ -548,9 +560,7 @@ type heredado struct {
 	r, t       [3]float32
 	estilo     [4]float64
 	cap, join  int
-	guiones    [4]float64
-	nGuiones   int
-	masGuiones uint64 // la huella de los que no caben
+	guiones    huellaGuiones
 	texto      EstadoTexto
 	recursos   uintptr
 	alfaForma  bool
@@ -558,15 +568,39 @@ type heredado struct {
 	glifo      bool // ver enGlifo
 }
 
+// huellaGuiones identifica unos guiones por lo que valen.
+type huellaGuiones struct {
+	n int
+	h uint64
+}
+
+// huella da la de g. Recuerda la última: miles de grupos pueden heredar la misma lista, larguísima (y nadie cambia una ya puesta).
+func (t *trabajoPagina) huella(g []float64) huellaGuiones {
+	if len(g) == 0 {
+		return huellaGuiones{}
+	}
+	if u := t.guiones.Load(); u != nil && u.de == &g[0] && u.n == len(g) {
+		return u.huellaGuiones
+	}
+	h := huellaGuiones{n: len(g)}
+	for _, v := range g {
+		h.h = (h.h ^ math.Float64bits(v)) * 0x9E3779B97F4A7C15
+		h.h ^= h.h >> 32
+	}
+	t.guiones.Store(&ultimosGuiones{&g[0], h})
+	return h
+}
+
+type ultimosGuiones struct {
+	de *float64
+	huellaGuiones
+}
+
 func (it *Interprete) heredado(s *pdf.Stream) heredado {
 	g, e := &it.gs, &it.gs.Estilo
 	h := heredado{espR: idEspacio(g.Relleno.Esp), espT: idEspacio(g.Trazo.Esp), r: [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b},
 		t: [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, estilo: [4]float64{e.Ancho, e.fino, e.Inglete, e.Fase}, cap: e.Cap, join: e.Join,
-		nGuiones: len(e.Guiones), texto: g.Texto, alfaForma: g.alfaForma, fijo: it.colorFijo, glifo: it.enGlifo}
-	for _, v := range e.Guiones[copy(h.guiones[:], e.Guiones):] {
-		h.masGuiones = (h.masGuiones ^ math.Float64bits(v)) * 0x9E3779B97F4A7C15
-		h.masGuiones ^= h.masGuiones >> 32
-	}
+		guiones: it.trabajo.huella(e.Guiones), texto: g.Texto, alfaForma: g.alfaForma, fijo: it.colorFijo, glifo: it.enGlifo}
 	if it.doc.Dic(s.Dict["Resources"]) == nil {
 		h.recursos = reflect.ValueOf(it.recursos).Pointer()
 	}
