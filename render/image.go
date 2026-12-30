@@ -654,27 +654,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	_, indexado := esp.(*esIndexado)
 	maxv := float64(int(1)<<uint(bpc) - 1)
-	if bpc >= 16 {
-		maxv = 65535
-	}
-	// Tabla de decodificación por componente.
-	dmin := make([]float64, n)
-	dmax := make([]float64, n)
-	for c := 0; c < n; c++ {
-		if indexado {
-			dmin[c], dmax[c] = 0, maxv
-		} else {
-			dmin[c], dmax[c] = 0, 1
-			if l, ok := esp.(esLab); ok {
-				if dmax[c] = 100; c > 0 {
-					dmin[c], dmax[c] = l.rangos()[2*c-2], l.rangos()[2*c-1]
-				}
-			}
-		}
-		if len(dec) >= 2*c+2 {
-			dmin[c], dmax[c] = dec[2*c], dec[2*c+1]
-		}
-	}
+	dmin, dmax := rangosMuestra(esp, dec, n, maxv)
 	img := &imagenDec{mascara: esMascara, ven: ven}
 	img.suave, _ = get("Interpolate", "I").(bool)
 	if g.nx > 0 && (float64(w)*math.Abs(g.bx) < 1.01 || float64(h)*math.Abs(g.by) < 1.01) {
@@ -749,7 +729,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	var pesos *pesosMascara
 	if !esMascara && claves == nil && s != nil && ven.entera() && w <= maxMuestrasPesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
-		pesos = leerPesos(d, dic)
+		pesos = it.leerPesos(dic, recursos)
 	}
 	if n == 4 && bpc == 8 && claves == nil && w > 0 {
 		if conv := convertirTintas(esp, dmin, dmax); conv != nil {
@@ -1041,6 +1021,29 @@ func (m *imagenDec) quitarMate(mate [3]float32) {
 			}
 		}
 	}
+}
+
+// rangosMuestra da, por componente, los valores de la muestra 0 y de la mayor, maxv: los de dec, el /Decode de la imagen, o los
+// propios del espacio de color.
+func rangosMuestra(esp EspacioColor, dec []float64, n int, maxv float64) (dmin, dmax []float64) {
+	_, indexado := esp.(*esIndexado)
+	dmin, dmax = make([]float64, n), make([]float64, n)
+	for c := range n {
+		if indexado {
+			dmax[c] = maxv
+		} else {
+			dmax[c] = 1
+			if l, ok := esp.(esLab); ok {
+				if dmax[c] = 100; c > 0 {
+					dmin[c], dmax[c] = l.rangos()[2*c-2], l.rangos()[2*c-1]
+				}
+			}
+		}
+		if len(dec) >= 2*c+2 {
+			dmin[c], dmax[c] = dec[2*c], dec[2*c+1]
+		}
+	}
+	return dmin, dmax
 }
 
 func esDecodeNormal(dmin, dmax []float64) bool {
