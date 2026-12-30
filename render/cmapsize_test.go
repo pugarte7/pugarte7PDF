@@ -102,3 +102,20 @@ func TestManyFontMaps(t *testing.T) {
 		}
 	}
 }
+
+// Strings that are of no section, or too many for an entry, are not kept.
+func TestLooseStrings(t *testing.T) {
+	loose := strings.Repeat("<0>", 1<<20)
+	for _, c := range []struct {
+		name string
+		read func()
+	}{
+		{"CMap", func() { (&cmap{}).leer([]byte(loose)) }},
+		{"CMap range", func() { (&cmap{}).leer([]byte("1 begincidrange " + loose + " 7")) }},
+		{"ToUnicode", func() { leerTextoAUnicode([]byte(loose), identidades()[0]) }},
+	} {
+		if mb := asked(c.read); mb > 30 {
+			t.Errorf("%s: %d MB for a text of %d", c.name, mb, len(loose)>>20)
+		}
+	}
+}

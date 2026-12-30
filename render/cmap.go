@@ -234,7 +234,9 @@ func (c *cmap) leer(b []byte) {
 				cad = cad[:0]
 				continue
 			}
-			cad = append(cad, string(s))
+			if len(cad) < 3 { // con más de dos ya no vale
+				cad = append(cad, string(s))
+			}
 			if seccion == "espacio" && len(cad) == 2 {
 				if len(cad[0]) == len(cad[1]) && len(c.espacios) < maxEspacios {
 					c.espacios = append(c.espacios, espacioCod{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[1])})
