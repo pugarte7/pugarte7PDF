@@ -40,9 +40,11 @@ type reductorBits struct {
 	filas, llenas uint64
 }
 
-func nuevosCortesBits(cx *cortesEje) []corteBit {
+// nuevosCortesBits: los de cx en filas de w bits. Si son menos que las muestras de la imagen, detrás van ceros.
+func nuevosCortesBits(cx *cortesEje, w int) []corteBit {
 	cortes := make([]corteBit, cx.n()+1)
 	for i, e := range cx.e {
+		e = min(e, int64(w)*unCorte)
 		x := int(e / unCorte)
 		cortes[i] = corteBit{int32(x >> 6), uint8(63 - x&63), uint16(e % unCorte)}
 	}
@@ -60,7 +62,7 @@ func (r *reductorBits) sumar(f []byte, p uint64) {
 	pal, antes := r.pal, r.antes
 	switch leerPalabras(pal, antes, f, r.w) {
 	case 0:
-	case r.w:
+	case len(r.img.cx.de):
 		r.llenas += p
 	default:
 		a := uint64(0)
@@ -120,19 +122,29 @@ func (r *reductorBits) volcarEn(o []float32) {
 
 // reducirBits llena img con las filas de datos (de paso octetos, w x h muestras). val da qué pintan el 0 y el 1.
 func reducirBits(img *imagenDec, datos []byte, paso, w, h int, val [2]muestraBit) {
-	cy := img.cy
 	h = min(h, len(datos)/paso) // de lo que falte no se pinta nada
-	cortes := nuevosCortesBits(img.cx)
-	paralelo(0, cy.n(), w*h/16, func(ya, yb int) {
-		r := nuevoReductorBits(img, w, val, cortes)
+	(&filasBits{datos: datos, paso: paso, w: w, h: h, val: val, cortes: nuevosCortesBits(img.cx, w)}).reducir(img)
+}
+
+func (f *filasBits) reducir(img *imagenDec) {
+	cy := img.cy
+	paralelo(0, cy.n(), f.w*f.h/16, func(ya, yb int) {
+		r := nuevoReductorBits(img, f.w, f.val, f.cortes)
 		for oy := ya; oy < yb; oy++ {
-			ini, fin := cy.e[oy], cy.e[oy+1]
-			for y := int(ini / unCorte); y < h && int64(y)*unCorte < fin; y++ {
-				r.sumar(datos[y*paso:(y+1)*paso], uint64(min(int64(y+1)*unCorte, fin)-max(int64(y)*unCorte, ini)))
-			}
+			f.sumar(r, cy.e[oy], cy.e[oy+1])
 			r.volcar(oy)
 		}
 	})
+}
+
+// sumar añade a r las filas de ini a fin.
+func (f *filasBits) sumar(r *reductorBits, ini, fin int64) {
+	for y := int(ini / unCorte); y < f.h && int64(y)*unCorte < fin; y++ {
+		r.sumar(f.datos[y*f.paso:(y+1)*f.paso], uint64(min(int64(y+1)*unCorte, fin)-max(int64(y)*unCorte, ini)))
+	}
+	if f.ceros {
+		r.filas = uint64(fin - ini)
+	}
 }
 
 // minFilasBits: las imágenes con menos píxeles se guardan enteras.
@@ -144,6 +156,7 @@ type filasBits struct {
 	datos      []byte
 	llegan     *filasLlegando // si no es nil, datos aún se está llenando
 	paso, w, h int            // h: las filas que hay
+	ceros      bool           // las que faltan son ceros; si no, no se pinta nada de ellas
 	val        [2]muestraBit
 	cortes     []corteBit
 	libres     sync.Pool // *filaDeBits
@@ -188,7 +201,7 @@ func (f *filasBits) entera(img *imagenDec) []float32 {
 			}
 		} else {
 			f.llegan.esperar(f.h - 1)
-			reducirBits(t, f.datos, f.paso, f.w, f.h, f.val)
+			f.reducir(t)
 		}
 		f.px = t.px
 	})
@@ -226,12 +239,8 @@ func (b *filaDeBits) leer(img *imagenDec, j, k int) {
 		}
 		return
 	}
-	if img.w == f.w && !img.exacta && img.cy.e[j+1]-img.cy.e[j] == unCorte {
+	if j < f.h && img.w == f.w && !img.exacta && img.cy.e[j+1]-img.cy.e[j] == unCorte {
 		// Sin reducir: cada bit es un píxel.
-		if j >= f.h {
-			clear(o)
-			return
-		}
 		f.llegan.esperar(j)
 		var val [2][4]float32
 		for i, m := range f.val {
@@ -248,9 +257,7 @@ func (b *filaDeBits) leer(img *imagenDec, j, k int) {
 	clear(o)
 	ini, fin := img.cy.e[j], img.cy.e[j+1]
 	f.llegan.esperar(min(int((fin+unCorte-1)/unCorte), f.h) - 1)
-	for y := int(ini / unCorte); y < f.h && int64(y)*unCorte < fin; y++ {
-		b.r.sumar(f.datos[y*f.paso:(y+1)*f.paso], uint64(min(int64(y+1)*unCorte, fin)-max(int64(y)*unCorte, ini)))
-	}
+	f.sumar(b.r, ini, fin)
 	b.r.volcarEn(o)
 }
 
@@ -258,7 +265,7 @@ func (b *filaDeBits) leer(img *imagenDec, j, k int) {
 // cuántas ha podido leer.
 func reducirBitsSeguido(img *imagenDec, datos io.Reader, paso, w, h int, val [2]muestraBit) int {
 	cy := img.cy
-	r := nuevoReductorBits(img, w, val, nuevosCortesBits(img.cx))
+	r := nuevoReductorBits(img, w, val, nuevosCortesBits(img.cx, w))
 	fila := make([]byte, paso)
 	leidas := 0 // la que hay en fila es leidas-1
 	for oy := range cy.n() {

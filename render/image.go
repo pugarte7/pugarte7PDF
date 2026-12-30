@@ -484,7 +484,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	var err error
 	jpegRGB := false
 	var jp *imagenJPX
-	var bitsJB []byte
+	var jb *filasBits         // la página de un JBIG2
 	var enMemoria []byte      // los píxeles, si están ya enteros
 	var porFilas *filasImagen // o quien da cualquier fila
 	var foto *imagenJPEG
@@ -567,10 +567,13 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		r = bytes.NewReader(jp.px)
 		enMemoria = jp.px
 	} else if filtro == "JBIG2Decode" && s != nil {
-		if bitsJB = leerJBIG2(d, s, w, h); bitsJB == nil {
+		if jb = leerJBIG2(d, s, w, h); jb == nil {
 			return nil
 		}
-		r, bpc = bytes.NewReader(bitsJB), 1
+		bpc = 1
+		if !esMascara && esp.N() != 1 {
+			esp = esGray{}
+		}
 	} else if filtro == "JPXDecode" || filtro == "JBIG2Decode" {
 		// Una máscara en JPEG 2000 no es legal: un gris neutro.
 		img := &imagenDec{w: 1, h: 1, px: []float32{0.5, 0.5, 0.5, 1}, mascara: esMascara}
@@ -608,7 +611,10 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		w, h = ven.x1-ven.x0, ven.y1-ven.y0
 		l.n = (w*n*bpc + 7) / 8
-		r, enMemoria, bitsJB = l, nil, nil
+		r, enMemoria = l, nil
+		if jb != nil {
+			jb.asomar(ven)
+		}
 	}
 	_, indexado := esp.(*esIndexado)
 	maxv := float64(int(1)<<uint(bpc) - 1)
@@ -649,7 +655,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	cx, cy := img.cx, img.cy
 	ow, oh := cx.n(), cy.n()
 	bytesFila := (w*n*bpc + 7) / 8
-	porFilasBits = porFilasBits && ow*oh >= minFilasBits && oh > 1 && bpc == 1 && n == 1 && jp == nil && s != nil && bytesFila*h <= maxOctetosBits &&
+	porFilasBits = porFilasBits && ow*oh >= minFilasBits && oh > 1 && bpc == 1 && n == 1 && jp == nil && s != nil && (jb != nil || bytesFila*h <= maxOctetosBits) &&
 		d.Str(dic["SMask"]) == nil && d.Str(dic["Mask"]) == nil
 	porFilasOct = porFilasOct && ow*oh >= minFilasBits && oh > 1 && ow == w && cx.entero() && cy.entero() && bpc == 8 && s != nil && !esMascara &&
 		d.Str(dic["SMask"]) == nil && d.Str(dic["Mask"]) == nil && (jp == nil || jp.alfa == nil)
@@ -706,8 +712,15 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	var pesos *pesosMascara
-	if !esMascara && claves == nil && s != nil && ven.entera() && w <= maxMuestrasPesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
+	pesadas := maxMuestrasPesadas
+	if jb != nil {
+		pesadas = min(pesadas, 1<<24+2*jb.w*jb.h)
+	}
+	if !esMascara && claves == nil && s != nil && ven.entera() && w <= pesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
 		pesos = leerPesos(d, dic)
+	}
+	if jb != nil && pesos != nil {
+		porFilas = jb.crudas(bytesFila)
 	}
 	if n == 4 && bpc == 8 && claves == nil && w > 0 {
 		if conv := convertirTintas(esp, dmin, dmax); conv != nil {
@@ -772,22 +785,29 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 				m.a = 0
 			}
 		}
-		if bitsJB == nil && bytesFila*h > maxOctetosBits {
+		if jb != nil {
+			jb.val, jb.cortes = [2]muestraBit{val[1], val[0]}, nuevosCortesBits(cx, jb.w)
+			if leidasBits = h; porFilasBits {
+				img.bits = jb
+			} else {
+				jb.reducir(img)
+			}
+		} else if bytesFila*h > maxOctetosBits {
 			leidasBits = reducirBitsSeguido(img, br, bytesFila, w, h, val)
 		} else {
+			var datos []byte
 			var llegan *filasLlegando
-			if bitsJB == nil && porFilasBits && (filtro == "CCITTFaxDecode" || filtro == "CCF") && bytesFila*h >= minBitsLlegando && runtime.NumCPU() >= 4 {
-				bitsJB, llegan = leerBitsLlegando(d, r, bytesFila, h)
-			}
-			if bitsJB == nil {
-				bitsJB = leerBits(br, bytesFila*h)
+			if porFilasBits && (filtro == "CCITTFaxDecode" || filtro == "CCF") && bytesFila*h >= minBitsLlegando && runtime.NumCPU() >= 4 {
+				datos, llegan = leerBitsLlegando(d, r, bytesFila, h)
+			} else {
+				datos = leerBits(br, bytesFila*h)
 			}
 			if porFilasBits {
-				img.bits = &filasBits{datos: bitsJB, llegan: llegan, paso: bytesFila, w: w, h: min(h, len(bitsJB)/bytesFila), val: val, cortes: nuevosCortesBits(cx)}
+				img.bits = &filasBits{datos: datos, llegan: llegan, paso: bytesFila, w: w, h: min(h, len(datos)/bytesFila), val: val, cortes: nuevosCortesBits(cx, w)}
 			} else {
-				reducirBits(img, bitsJB, bytesFila, w, h, val)
+				reducirBits(img, datos, bytesFila, w, h, val)
 			}
-			leidasBits = len(bitsJB) / bytesFila
+			leidasBits = len(datos) / bytesFila
 		}
 		hecha = true
 	}
