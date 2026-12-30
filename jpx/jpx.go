@@ -16,9 +16,11 @@ import (
 // Topes: por encima no se intenta (un fichero de cien bytes puede declarar 2^32 x 2^32).
 const (
 	maxMuestras = 1 << 27
-	maxBloques  = 1 << 22
 	maxVistas   = 1 << 24 // distritos recorridos en una tesela, sumando todas sus progresiones
 )
+
+// maxBloques: los de todas las teselas. Cada resolución de un componente de una tesela, aunque esté vacía, ocupa como cuatro.
+var maxBloques = 1 << 22
 
 var errMal = errors.New("jpx: fichero mal formado")
 
@@ -67,6 +69,7 @@ type Imagen struct {
 	tw, th   int
 	tx, ty   int
 	par      parametros
+	propios  int
 	teselas  []*tesela
 	ppm      []byte
 	hayPPM   bool
@@ -101,19 +104,26 @@ type parametros struct {
 	mct          bool
 	c            []parComp
 	progs        []progresion
-	progsAjenas  bool // son las de la imagen, y las cambia la primera que traiga la tesela
-	hayCOD       bool
-	hayQCD       bool
+	// Una tesela los comparte con la imagen hasta que trae los suyos: puede haber miles, y miles de componentes.
+	cAjenos, progsAjenas bool
+	propios              *int // componentes de todas las teselas que los han cambiado
+	hayCOD               bool
+	hayQCD               bool
 }
 
-func (p *parametros) copia() parametros {
-	q := *p
-	q.progsAjenas = true
-	q.c = append([]parComp(nil), p.c...)
-	for i := range q.c {
-		q.c[i].coc, q.c[i].qcc = false, false
+// separar da a una tesela su copia de los parámetros por componente, que va a cambiar.
+func (p *parametros) separar() error {
+	if !p.cAjenos {
+		return nil
 	}
-	return q
+	if *p.propios += len(p.c); *p.propios > maxBloques/4 {
+		return errMal
+	}
+	p.c, p.cAjenos = append([]parComp(nil), p.c...), false
+	for i := range p.c {
+		p.c[i].coc, p.c[i].qcc = false, false
+	}
+	return nil
 }
 
 type compTesela struct {
@@ -305,7 +315,8 @@ func (im *Imagen) flujo(b []byte) error {
 		}
 		t := im.teselas[num]
 		if t == nil {
-			t = &tesela{par: im.par.copia()}
+			t = &tesela{par: im.par}
+			t.par.cAjenos, t.par.progsAjenas, t.par.propios = true, true, &im.propios
 			im.teselas[num] = t
 		}
 		j := i + 12
@@ -392,6 +403,12 @@ func (p *parametros) marca(m byte, d []byte) error {
 			return be16(d), d[2:]
 		}
 		return int(d[0]), d[1:]
+	}
+	switch m {
+	case 0x52, 0x53, 0x5C, 0x5D, 0x5E:
+		if err := p.separar(); err != nil {
+			return err
+		}
 	}
 	switch m {
 	case 0x52: // COD
@@ -517,12 +534,14 @@ func leerCuanto(d []byte) (q cuanto, err error) {
 
 // Niveles que se pueden saltar: cada uno divide el tamaño por dos.
 func (im *Imagen) Niveles() int {
-	n := 32
+	n, comunes := 32, false
 	for _, t := range im.teselas {
-		if t != nil {
-			for i := range t.par.c {
-				n = min(n, t.par.c[i].niveles)
-			}
+		if t == nil || t.par.cAjenos && comunes {
+			continue
+		}
+		comunes = comunes || t.par.cAjenos
+		for i := range t.par.c {
+			n = min(n, t.par.c[i].niveles)
 		}
 	}
 	return n
@@ -696,12 +715,18 @@ func (im *Imagen) montar(t *tesela, num int, bloques *int) error {
 	if (t.ppt != nil || im.hayPPM) && t.cabeceras == nil {
 		t.cabeceras = []byte{}
 	}
+	if *bloques > maxBloques {
+		return errMal
+	}
 	t.comp = make([]compTesela, len(im.comps))
 	for c := range t.comp {
 		tc, ic := &t.comp[c], &im.comps[c]
 		tc.dx, tc.dy, tc.par = ic.dx, ic.dy, &t.par.c[c]
 		tc.x0, tc.y0, tc.x1, tc.y1 = techo(t.x0, ic.dx), techo(t.y0, ic.dy), techo(t.x1, ic.dx), techo(t.y1, ic.dy)
 		nl := tc.par.niveles
+		if *bloques += 4 * (nl + 1); *bloques > maxBloques {
+			return errMal
+		}
 		tc.res = make([]resolucion, nl+1)
 		for r := range tc.res {
 			rs := &tc.res[r]
