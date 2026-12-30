@@ -290,22 +290,27 @@ func leerType1(b []byte) (*programaFuente, error) {
 			if !repetida {
 				p.subrs = make([][]byte, min(n, 1<<16))
 			}
-			// dup i n RD <bytes> NP ...
+			// dup i n RD <bytes> NP ... La fuente llama a RD, NP y ND como quiere.
 			for {
 				ant := l.i
 				g := l.ficha()
-				if g == "array" || g == "NP" || g == "|" || g == "noaccess" || g == "put" || g == "readonly" {
-					continue
-				}
-				if g != "dup" {
+				if g == "" || g == "def" || g == "ND" || g == "|-" || g[0] == '/' {
 					l.i = ant
 					break
 				}
+				if g != "dup" {
+					continue
+				}
+				ant = l.i
 				i, e1 := enteroT1(l.ficha())
+				if e1 != nil { // ya es otra cosa: dup /CharStrings
+					l.i = ant
+					break
+				}
 				m, e2 := enteroT1(l.ficha())
 				l.ficha() // RD o -|
 				d := l.binario(m)
-				if !repetida && e1 == nil && e2 == nil && i >= 0 && i < len(p.subrs) {
+				if !repetida && e2 == nil && i >= 0 && i < len(p.subrs) {
 					p.subrs[i] = descifrarCS(d)
 				}
 			}

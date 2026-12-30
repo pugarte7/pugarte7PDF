@@ -603,3 +603,14 @@ func TestType1Encoding(t *testing.T) {
 		}
 	}
 }
+
+// A Type 1 program gives its own names to the procedures that store what it defines.
+func TestType1Subrs(t *testing.T) {
+	for _, names := range [][2]string{{"NP", "ND"}, {"|", "|-"}, {"noaccess put", "noaccess def"}, {"P", "D"}, {"readonly put", "D"}} {
+		p := readType1(t, type1Font{put: names[0], nd: names[1], subrs: []string{"return", "100 0 rlineto return", "-100 0 rlineto return"},
+			glyphs: []string{".notdef", "0 0 hsbw endchar", "A", "0 700 hsbw 0 0 rmoveto 1 callsubr 2 callsubr endchar"}})
+		if tr, _ := p.contorno(p.glifoNombre("A")); barLength(tr) != 100 {
+			t.Errorf("%s: %s", names, psPoints(tr))
+		}
+	}
+}
