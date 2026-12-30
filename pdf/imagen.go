@@ -21,9 +21,8 @@ func (d *Doc) ImagenEntera(s *Stream, n int) []byte {
 		}
 		return def
 	}
-	colores, bpc, cols := num("Colors", 1), num("BitsPerComponent", 8), num("Columns", 1)
-	bpp, fila := (colores*bpc+7)/8, (colores*bpc*cols+7)/8
-	if num("Predictor", 1) < 10 || colores < 1 || bpc < 1 || cols < 1 || fila > n || n%fila != 0 {
+	bpp, fila := filaPredictor(num("Colors", 1), num("BitsPerComponent", 8), num("Columns", 1))
+	if num("Predictor", 1) < 10 || fila == 0 || fila > n || n%fila != 0 {
 		return nil
 	}
 	b := inflarHasta(s.Raw, n/fila*(fila+1))

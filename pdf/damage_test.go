@@ -167,3 +167,32 @@ func TestXrefStreamKinds(t *testing.T) {
 		}
 	}
 }
+
+// Predictors whose rows do not fit in memory, or are nothing once multiplied.
+func TestPredictorRowSize(t *testing.T) {
+	data := make([]byte, 72)
+	for i := range data {
+		data[i] = byte(i)
+	}
+	for _, p := range [][3]string{
+		{"1", "8", "2305843009213693952"}, {"1", "8", "9223372036854775807"}, {"1", "9223372036854775807", "8"}, {"4294967296", "4294967296", "1"},
+		{"4294967296", "4", "1073741824"}, {"1", "8", "-1"}, {"-1", "8", "-8"}, {"0", "8", "8"}, {"1", "0", "8"}, {"1", "8", "0"}, {"1", "8", "268435456"},
+	} {
+		for _, predictor := range []int{2, 15} {
+			f := newFile().page(200, "")
+			f.obj(4, streamOf(fmt.Sprintf("/Filter /FlateDecode /DecodeParms << /Predictor %d /Colors %s /BitsPerComponent %s /Columns %s >>",
+				predictor, p[0], p[1], p[2]), string(zlibLevel(data, 6))))
+			d, err := AbrirDatos(f.end(f.table("", 1, 2, 3, 4)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := d.Str(Ref{N: 4})
+			if b := d.ImagenEntera(s, 64); b != nil {
+				t.Errorf("predictor %d of %v: a whole image", predictor, p)
+			}
+			if b, err := Decodificar(s, d); err != nil || len(b) > len(data) {
+				t.Errorf("predictor %d of %v: %d bytes, %v", predictor, p, len(b), err)
+			}
+		}
+	}
+}

@@ -272,16 +272,24 @@ func conPredictor(r io.Reader, p Dict, d *Doc) io.Reader {
 	if pred < 2 {
 		return r
 	}
-	colores, bpc, cols := num("Colors", 1), num("BitsPerComponent", 8), num("Columns", 1)
-	bpp := (colores*bpc + 7) / 8
-	fila := (colores*bpc*cols + 7) / 8
-	if bpp < 1 || fila < 1 || fila > 1<<28 {
+	colores, bpc := num("Colors", 1), num("BitsPerComponent", 8)
+	bpp, fila := filaPredictor(colores, bpc, num("Columns", 1))
+	if fila == 0 {
 		return r
 	}
 	if pred == 2 {
 		return &tiffPred{r: r, bpp: bpp, fila: make([]byte, fila), bpc: bpc, colores: colores}
 	}
 	return &pngPred{r: bufio.NewReaderSize(r, 1<<16), bpp: bpp, prev: make([]byte, fila), cur: make([]byte, fila+1), sal: make([]byte, fila)}
+}
+
+// filaPredictor da los octetos de un píxel y de una fila; 0 si no puede haberla. Cada factor se mira antes de multiplicar.
+func filaPredictor(colores, bpc, cols int) (bpp, fila int) {
+	const m = 1 << 28
+	if min(colores, bpc, cols) < 1 || max(colores, bpc, cols) > m || colores*bpc > m || colores*bpc*cols > 8*m {
+		return 0, 0
+	}
+	return (colores*bpc + 7) / 8, (colores*bpc*cols + 7) / 8
 }
 
 type pngPred struct {
@@ -308,8 +316,7 @@ func (p *pngPred) Read(out []byte) (int, error) {
 			}
 			return 0, io.EOF
 		}
-		clear(p.cur[k:]) // la última puede venir a medias
-		desfiltrar(p.cur[0], p.sal, p.cur[1:], p.prev, p.bpp)
+		desfiltrar(p.cur[0], p.sal[:k-1], p.cur[1:k], p.prev, p.bpp) // la última puede venir a medias
 		p.prev, p.sal = p.sal, p.prev
 		p.pend = p.prev[:k-1]
 	}
@@ -324,9 +331,9 @@ type tiffPred struct {
 	pend         []byte
 }
 
-// sumar deshace el predictor 2 de TIFF en la fila: a cada muestra se le suma la del mismo color del píxel de la izquierda.
-func (p *tiffPred) sumar() {
-	f, n := p.fila, p.colores
+// sumar deshace el predictor 2 de TIFF en la fila f: a cada muestra se le suma la del mismo color del píxel de la izquierda.
+func (p *tiffPred) sumar(f []byte) {
+	n := p.colores
 	switch p.bpc {
 	case 8:
 		for i := n; i < len(f); i++ {
@@ -355,9 +362,8 @@ func (p *tiffPred) Read(out []byte) (int, error) {
 		if k == 0 {
 			return 0, io.EOF
 		}
-		clear(p.fila[k:]) // la última puede venir a medias
-		p.sumar()
-		p.pend = p.fila[:k]
+		p.pend = p.fila[:k] // la última puede venir a medias
+		p.sumar(p.pend)
 	}
 	n := copy(out, p.pend)
 	p.pend = p.pend[n:]
