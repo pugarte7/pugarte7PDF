@@ -565,6 +565,9 @@ func TestType1Eexec(t *testing.T) {
 	for what, f := range map[string]type1Font{
 		"first byte 00": {salt: "\xd9\x00\x00\x00"},
 		"first byte 0C": {salt: "\xd5\x00\x00\x00"},
+		"comment":       {clear: "% currentfile eexec\n"},
+		"string":        {clear: "/Notice (\\(currentfile eexec (eexec) eexec ) def\n"},
+		"procedure":     {clear: "/start {currentfile {eexec} eexec } def\n"},
 	} {
 		f.glyphs = []string{".notdef", "0 0 hsbw endchar", "A", "0 700 hsbw " + bar(100)}
 		p, err := leerType1(f.bytes())

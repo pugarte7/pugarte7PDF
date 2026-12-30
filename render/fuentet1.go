@@ -112,11 +112,50 @@ func (l *lexT1) binario(n int) []byte {
 	return d
 }
 
+// cadena salta lo que queda de una cadena tras su paréntesis.
+func (l *lexT1) cadena() {
+	for hondo := 1; l.i < len(l.b) && hondo > 0; l.i++ {
+		switch l.b[l.i] {
+		case '\\':
+			l.i++
+		case '(':
+			hondo++
+		case ')':
+			hondo--
+		}
+	}
+}
+
+// buscarEexec da el sitio de la palabra eexec que se ejecuta, que no es la de un comentario, una cadena o un procedimiento. Si no
+// aparece así, la primera que haya; -1 si no hay ninguna.
+func buscarEexec(b []byte) int {
+	primera := bytes.Index(b, []byte("eexec"))
+	if primera < 0 {
+		return -1
+	}
+	l, hondo := &lexT1{b: b}, 0
+	for f := l.ficha(); f != ""; f = l.ficha() {
+		switch f {
+		case "(":
+			l.cadena()
+		case "{":
+			hondo++
+		case "}":
+			hondo--
+		case "eexec":
+			if hondo <= 0 {
+				return l.i - len(f)
+			}
+		}
+	}
+	return primera
+}
+
 func leerType1(b []byte) (*programaFuente, error) {
 	if len(b) > 0 && b[0] == 0x80 {
 		b = segmentosPFB(b)
 	}
-	k := bytes.Index(b, []byte("eexec"))
+	k := buscarEexec(b)
 	if k < 0 {
 		return nil, errT1
 	}
@@ -152,6 +191,8 @@ func leerType1(b []byte) (*programaFuente, error) {
 	l := &lexT1{b: claro}
 	for f := l.ficha(); f != ""; f = l.ficha() {
 		switch f {
+		case "(":
+			l.cadena()
 		case "/FontMatrix":
 			var v []float64
 			for g := l.ficha(); g != "" && g != "]" && g != "}" && len(v) < 6; g = l.ficha() {
