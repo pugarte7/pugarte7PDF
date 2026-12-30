@@ -536,9 +536,10 @@ func (d *Doc) cabeceraObj(i int) (num, gen, j int, ok bool) {
 }
 
 // lugar dice qué generación es la del objeto n, que está tal cual en el fichero (tipo 1), y dónde empieza. Si no está
-// donde dice la tabla, vale el último que haya en el fichero.
+// donde dice la tabla (no hay nada, o hay otro), vale el último que haya en el fichero.
 func (d *Doc) lugar(n int) (gen, i int, ok bool) {
-	if _, gen, i, ok = d.cabeceraObj(int(d.xref[n].off)); ok {
+	num, gen, i, ok := d.cabeceraObj(int(d.xref[n].off))
+	if ok && num == n {
 		return gen, i, true
 	}
 	s := d.scanned()

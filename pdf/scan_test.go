@@ -97,7 +97,7 @@ func TestScanSkipsData(t *testing.T) {
 
 // However many offsets are wrong, every object is found, and what is not closed does not hide what comes after it.
 func TestWrongOffsets(t *testing.T) {
-	for _, shift := range []int{-7, 3, -1 << 20} {
+	for _, shift := range []int{-7, 3, 5000, -1 << 20} {
 		f := newFile().page(10, "")
 		nums := []int{1, 2, 3}
 		for n := 4; n < 160; n++ {
@@ -123,5 +123,41 @@ func TestWrongOffsets(t *testing.T) {
 				t.Fatalf("shift %d: object %d is %v", shift, n, o)
 			}
 		}
+	}
+}
+
+// An offset that leads to another object is as wrong as one that leads nowhere.
+func TestOffsetOfAnotherObject(t *testing.T) {
+	const other = "<< /Type /Page /MediaBox [0 0 99 9] >>"
+	for name, wrong := range map[string]map[int]int{
+		"tree":    {2: 5},
+		"page":    {3: 5},
+		"swapped": {3: 5, 5: 3},
+		"all":     {1: 2, 2: 3, 3: 5, 5: 1},
+		"start":   {2: 0, 3: 0},
+	} {
+		f := newFile().page(10, "").obj(5, other)
+		at := map[int]int{}
+		for n, m := range wrong {
+			at[n] = f.at[m]
+		}
+		for n, a := range at {
+			f.at[n] = a
+		}
+		t.Run(name, func(t *testing.T) {
+			if w := widthOf(t, f.end(f.table("", 1, 2, 3, 5))); w != 10 {
+				t.Errorf("width %v", w)
+			}
+		})
+	}
+	// An object that is nowhere is null, whatever its entry leads to.
+	f := newFile().page(10, "").obj(5, other)
+	f.at[6] = f.at[5]
+	d, err := AbrirDatos(f.end(f.table("", 1, 2, 3, 5, 6)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := d.Obj(6); o != nil {
+		t.Errorf("object 6 is %v", o)
 	}
 }
