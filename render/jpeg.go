@@ -456,21 +456,17 @@ func (l *lectorJPEG) marco(d []byte) {
 		return
 	}
 	var c []compJPEG
+	l.maxH, l.maxV = 1, 1
 	for i := range nc {
 		x := compJPEG{id: d[6+3*i], h: int(d[7+3*i] >> 4), v: int(d[7+3*i] & 15), tq: d[8+3*i]}
 		if nc == 1 {
 			x.h, x.v = 1, 1
 		}
-		if x.tq > 3 || x.h != 1 && x.h != 2 && x.h != 4 || x.v != 1 && x.v != 2 && x.v != 4 {
+		if x.tq > 3 || x.h < 1 || x.h > 4 || x.v < 1 || x.v > 4 {
 			return
 		}
 		c = append(c, x)
-	}
-	// El primero manda; los colores, iguales entre sí y como mucho a un cuarto; el negro, como el primero.
-	l.maxH, l.maxV = c[0].h, c[0].v
-	if nc >= 3 && (c[1].h != c[2].h || c[1].v != c[2].v || c[1].h > c[0].h || c[1].v > c[0].v || c[0].v > 2*c[1].v ||
-		c[0].h == 4*c[1].h && c[0].v != c[1].v) || nc == 4 && (c[3].h != c[0].h || c[3].v != c[0].v) {
-		return
+		l.maxH, l.maxV = max(l.maxH, x.h), max(l.maxV, x.v)
 	}
 	l.mxx, l.myy = (w+8*l.maxH-1)/(8*l.maxH), (h+8*l.maxV-1)/(8*l.maxV)
 	bloques := 0
@@ -1245,14 +1241,17 @@ func (m *imagenJPEG) colorTransform(si bool) {
 // filasJPEG es lo que necesita un hilo para sacar filas.
 type filasJPEG struct {
 	*imagenJPEG
-	cb, cr, rgb []byte
-	ya          int // la fila de color que hay en cb y cr, más uno
+	ancha [4][]byte // la última fila de cada componente que trae menos muestras que píxeles, ampliada
+	ya    [4]int    // cuál es, más uno
+	rgb   []byte
 }
 
 func (m *imagenJPEG) lector() *filasJPEG {
 	f := &filasJPEG{imagenJPEG: m}
-	if m.nc > 1 {
-		f.cb, f.cr = make([]byte, m.w), make([]byte, m.w)
+	for i := range m.comp {
+		if m.comp[i].h < m.maxH {
+			f.ancha[i] = make([]byte, m.w)
+		}
 	}
 	if m.nc == 4 {
 		f.rgb = make([]byte, 3*m.w)
@@ -1270,26 +1269,28 @@ func (m *imagenJPEG) deComp(i, y int) []byte {
 	return f[y&(7>>m.esc)*paso:][:paso]
 }
 
+// ampliada da la fila y de la imagen en un componente, con una muestra por píxel.
+func (f *filasJPEG) ampliada(i, y int) []byte {
+	c := &f.comp[i]
+	y = y * c.v / f.maxV
+	if c.h == f.maxH {
+		return f.deComp(i, y)[:f.w]
+	}
+	if f.ya[i] != y+1 {
+		f.ya[i] = y + 1
+		ampliarFila(f.ancha[i], f.deComp(i, y), c.h, f.maxH)
+	}
+	return f.ancha[i]
+}
+
 // fila deja en dst la fila y.
 func (f *filasJPEG) fila(y int, dst []byte) {
-	c, w := f.comp, f.w
-	lum := f.deComp(0, y)[:w]
+	lum := f.ampliada(0, y)
 	if f.nc == 1 {
 		copy(dst, lum)
 		return
 	}
-	yc := y * c[1].v / f.maxV
-	cb, cr := f.deComp(1, yc), f.deComp(2, yc)
-	if k := f.maxH / c[1].h; k == 1 {
-		cb, cr = cb[:w], cr[:w]
-	} else {
-		if f.ya != yc+1 {
-			f.ya = yc + 1
-			ampliarFila(f.cb, cb, k)
-			ampliarFila(f.cr, cr, k)
-		}
-		cb, cr = f.cb, f.cr
-	}
+	cb, cr := f.ampliada(1, y), f.ampliada(2, y)
 	if f.nc == 3 {
 		if f.ycc {
 			yccARGB(dst, lum, cb, cr)
@@ -1300,7 +1301,7 @@ func (f *filasJPEG) fila(y int, dst []byte) {
 		}
 		return
 	}
-	k := f.deComp(3, y)[:w]
+	k := f.ampliada(3, y)
 	if f.ycc {
 		yccARGB(f.rgb, lum, cb, cr)
 		for x, v := range k {
@@ -1315,13 +1316,14 @@ func (f *filasJPEG) fila(y int, dst []byte) {
 	}
 }
 
-func ampliarFila(dst, src []byte, k int) {
-	if k == 2 {
+// ampliarFila repite las muestras de src, h por cada maxH de dst.
+func ampliarFila(dst, src []byte, h, maxH int) {
+	if 2*h == maxH {
 		doblar(dst, src)
 		return
 	}
 	for i := range dst {
-		dst[i] = src[i/k]
+		dst[i] = src[i*h/maxH]
 	}
 }
 
