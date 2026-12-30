@@ -373,3 +373,24 @@ func TestCmapFormats(t *testing.T) {
 		t.Errorf("format 2: 8141 gives %d, want 4; 4141 gives %d, want 0", a, b)
 	}
 }
+
+// A glyph is moved to the left side bearing hmtx gives for it; when the list ends before, it is 0.
+func TestMissingSideBearing(t *testing.T) {
+	f := bars(5).with("cmap", cmapOf(subtable{3, 1, format4(map[int]int{'A': 1, 'B': 2, 'C': 3})}))
+	hhea := slices.Clone(f["hhea"])
+	hhea[35] = 1 // one long metric: the others share its advance
+	for _, c := range []struct {
+		name string
+		font tablasTT
+		want string
+	}{
+		{"no list", f.with("hhea", hhea).with("hmtx", be16(500, 0)), "0 0 0"},
+		{"list of two", f.with("hhea", hhea).with("hmtx", be16(500, 0, 100, 400)), "1 4 0"},
+		{"no hmtx", f.with("hmtx", nil), "1 2 3"},
+		{"cut hmtx", f.with("hmtx", f["hmtx"][:6]), "1 2 3"},
+	} {
+		if got := drawn(t, c.font, 32, "/Encoding /WinAnsiEncoding", "A", "B", "C"); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}

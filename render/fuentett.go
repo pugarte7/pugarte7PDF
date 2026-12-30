@@ -146,26 +146,28 @@ func (t tablasTT) locaLarga(ng int) bool {
 	return !corta && larga && int(be.Uint32(loca[4*ng:])) <= len(glyf)
 }
 
-// medidas da el avance y el margen izquierdo de un glifo; hay es falso si la fuente no los trae.
+// medidas da el avance y el margen izquierdo de un glifo, 0 si solo falta el margen; hay es falso si la fuente no los trae, o
+// hmtx se corta antes: el avance es entonces el del último que haya.
 func (t tablasTT) medidas(g int) (av, margen int, hay bool) {
 	be := binary.BigEndian
 	hhea, hmtx := t["hhea"], t["hmtx"]
 	if len(hhea) < 36 {
 		return 0, 0, false
 	}
-	n := min(int(be.Uint16(hhea[34:])), len(hmtx)/4)
-	if n == 0 {
+	n := int(be.Uint16(hhea[34:]))
+	suyo := min(g, n-1) // los últimos comparten avance
+	k := min(suyo, len(hmtx)/4-1)
+	if k < 0 {
 		return 0, 0, false
 	}
-	k := min(g, n-1) // los últimos comparten avance
 	o := 4*k + 2
 	if g >= n {
 		o = 4*n + 2*(g-n)
 	}
-	if o+2 > len(hmtx) {
-		return int(be.Uint16(hmtx[4*k:])), 0, false
+	if hay = k == suyo; hay && o+2 <= len(hmtx) {
+		margen = int(int16(be.Uint16(hmtx[o:])))
 	}
-	return int(be.Uint16(hmtx[4*k:])), int(int16(be.Uint16(hmtx[o:]))), true
+	return int(be.Uint16(hmtx[4*k:])), margen, hay
 }
 
 // avance del glifo g, en unidades de la fuente.
