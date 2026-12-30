@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"testing"
@@ -111,6 +112,31 @@ func drawOver(t *testing.T, side int, image [2]string, more ...[2]string) []byte
 	d, p := docOf(t, "/XObject << /I 5 0 R >>", append([][2]string{{"", "0 1 0 rg 0 0 1000 1000 re f 1000 0 0 1000 0 0 cm /I Do"},
 		{"/Subtype /Image " + image[0], image[1]}}, more...)...)
 	return DibujarPagina(d, p, side, side, NuevasCaches())
+}
+
+// The colours of a colour key are those of the data, with all their bits, and none has a mean (8.9.6.4).
+func TestJPXColourKey(t *testing.T) {
+	var grey []byte
+	for y := range 48 {
+		for x := range 64 { // as grey16.j2k
+			grey = binary.BigEndian.AppendUint16(grey, uint16(1000*x+7*y))
+		}
+	}
+	photo := leerPrueba(t, "foto.ppm")
+	for _, c := range []struct {
+		name, dict string
+		data       []byte
+	}{
+		{"grey16.j2k", "/Width 64 /Height 48 /BitsPerComponent 16 /ColorSpace /DeviceGray /Mask [20000 40000]", grey},
+		{"../../jpx/testdata/lrcp.j2k", "/Width 83 /Height 61 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Mask [90 255 0 255 0 140]", photo[len(photo)-3*83*61:]},
+	} {
+		for _, side := range []int{200, 64, 14} {
+			got := drawOver(t, side, [2]string{c.dict + " /Filter /JPXDecode", string(fixture(t, c.name))})
+			if n := far(got, drawOver(t, side, [2]string{c.dict, string(c.data)})); n > 1 {
+				t.Errorf("%s at %d: %d levels away", c.name, side, n)
+			}
+		}
+	}
 }
 
 // What is under the transparent parts of an image does not show when it is reduced, wherever its opacity comes from.

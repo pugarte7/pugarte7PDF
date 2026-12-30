@@ -14,7 +14,7 @@ import (
 type imagenJPX struct {
 	w, h, n int
 	px      []byte
-	alfa    []byte // si el PDF pide usar la opacidad que lleva dentro
+	alfa    []byte // si el PDF pide usar la opacidad que lleva dentro, o da una clave de color
 	esp     EspacioColor
 	g       rejilla
 }
@@ -33,8 +33,9 @@ func (g rejilla) deja(w, h, e int) bool {
 }
 
 // leerJPX decodifica raw a la resolución que hace falta para g. esp es el espacio de color del PDF, o nil si no lo da
-// y vale el del fichero. opacidad es la clave /SMaskInData, y mate, el color con que ya va mezclada la imagen si vale 2.
-func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, mate ...float64) *imagenJPX {
+// y vale el del fichero. opacidad es la clave /SMaskInData, y mate, el color con que ya va mezclada la imagen si vale 2. claves es la
+// máscara por clave de color: aquí, porque cuenta con todos los bits de las muestras.
+func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, claves []uint32, mate ...float64) *imagenJPX {
 	im, err := jpx.Abrir(raw)
 	if err != nil {
 		return nil
@@ -42,7 +43,7 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, mate ...floa
 	_, indexado := esp.(*esIndexado)
 	// La media de unos índices es otro color, y la de unos colores sin multiplicar por su opacidad cuenta los que no se ven: esos
 	// se reducen después.
-	entera := indexado || im.Paleta != nil ||
+	entera := indexado || im.Paleta != nil || claves != nil && opacidad == 0 ||
 		opacidad == 1 && slices.ContainsFunc(im.Canales, func(c jpx.Canal) bool { return c.Tipo == 1 })
 	reducir := 0
 	for !entera && reducir < im.Niveles() && g.deja(im.W, im.H, reducir+1) {
@@ -110,12 +111,27 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, mate ...floa
 	if opacidad == 0 {
 		alfa = -1
 	}
+	if claves = claves[:min(len(claves), 2*o.n)]; opacidad != 0 || len(claves) < 2*o.n {
+		claves = nil
+	}
 	o.px = make([]byte, o.w*o.h*o.n)
-	if alfa >= 0 {
+	if alfa >= 0 || claves != nil {
 		o.alfa = make([]byte, o.w*o.h)
 	}
 	paralelo(0, o.h, len(o.px), func(ya, yb int) {
+		var muestras []uint32
+		if claves != nil {
+			muestras = make([]uint32, o.w)
+		}
 		for y := ya; y < yb; y++ {
+			for i := range len(claves) / 2 {
+				canales[color[i]].crudas(y, o.h, muestras)
+				for x, v := range muestras {
+					if v < claves[2*i] || v > claves[2*i+1] {
+						o.alfa[y*o.w+x] = 255
+					}
+				}
+			}
 			for c, k := range color {
 				canales[k].fila(y, o.w, o.h, o.px[y*o.w*o.n+c:], o.n, !indexado)
 			}
@@ -204,6 +220,21 @@ func canalesJPX(im *jpx.Imagen, planos []jpx.Plano, indexado bool) (cs []canalJP
 		cs = append(cs, canalJPX{p: &planos[i], bits: planos[i].Bits})
 	}
 	return cs
+}
+
+// crudas deja en o la fila y de una imagen de h filas, con los valores que trae.
+func (c *canalJPX) crudas(y, h int, o []uint32) {
+	p := c.p
+	f := p.V[y*p.H/h*p.W:][:p.W]
+	for x := range o {
+		v := f[x*p.W/len(o)]
+		if c.pal != nil {
+			v = c.pal[max(0, min(int(v), len(c.pal)-1))]
+		} else if p.Signo {
+			v += 1 << uint(p.Bits-1)
+		}
+		o[x] = uint32(v)
+	}
 }
 
 // fila escribe la fila y de una imagen de w x h en o, una muestra cada paso octetos. Con escalar, los valores se llevan

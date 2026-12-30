@@ -542,7 +542,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 				return nil
 			}
 			r = bytes.NewReader(bitsJB)
-		} else if jp = leerJPX(raw, espacioJPX(cso, esp), g, opacidadJPX(d, dic), d.Nums(dic["Matte"])...); jp == nil {
+		} else if jp = leerJPX(raw, espacioJPX(cso, esp), g, opacidadJPX(d, dic), clavesColor(d, dic), d.Nums(dic["Matte"])...); jp == nil {
 			return nil
 		} else {
 			w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
@@ -659,14 +659,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if _, ok := esp.(esGray); n == 1 && !ok && icc == nil {
 		rapido = false
 	}
-	// Máscara por clave de color (8.9.6.4): no se pintan las muestras con todos los componentes, sin
-	// decodificar, dentro de sus rangos. Solo si no hay una /SMask, que manda sobre /Mask.
 	var claves []uint32
-	if mk, ok := d.Resolver(dic["Mask"]).(pdf.Array); ok && !esMascara && len(mk) >= 2*n && d.Str(dic["SMask"]) == nil {
-		for _, v := range d.Nums(mk)[:2*n] {
-			claves = append(claves, uint32(max(v, 0)))
-		}
-		rapido = false
+	if k := clavesColor(d, dic); !esMascara && jp == nil && len(k) >= 2*n {
+		claves, rapido = k[:2*n], false
 	}
 	// La máscara se decodifica a la vez que el color: no dependen una del otro.
 	var mascara func() *imagenDec
@@ -863,6 +858,17 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	return img
+}
+
+// clavesColor: la máscara por clave de color (8.9.6.4). No se pintan las muestras con todos los componentes, sin decodificar, dentro
+// de sus rangos. Una /SMask manda más.
+func clavesColor(d *pdf.Doc, dic pdf.Dict) (claves []uint32) {
+	if mk, ok := d.Resolver(dic["Mask"]).(pdf.Array); ok && d.Str(dic["SMask"]) == nil {
+		for _, v := range d.Nums(mk) {
+			claves = append(claves, uint32(max(v, 0)))
+		}
+	}
+	return
 }
 
 // aLaVez empieza a hacer f en otro hilo; lo que devuelve espera a que acabe y da el resultado.
