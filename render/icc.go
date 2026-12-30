@@ -57,10 +57,42 @@ func codificarSRGB(t *[1<<14 + 1]float32, v float32) float32 {
 func (e *esICC) N() int             { return e.n }
 func (e *esICC) Inicial() []float64 { return make([]float64, e.n) }
 
-// deICC hace de e, el espacio con que se pinta un ICCBased, uno que empieza por ceros.
-func deICC(e EspacioColor) EspacioColor {
+// esAcotado: un espacio ICCBased cuyo /Range no es el del espacio con que se pinta: rango son el mínimo y el máximo de cada componente.
+type esAcotado struct {
+	EspacioColor
+	rango []float64
+}
+
+func (e *esAcotado) RGB(c []float64) (float32, float32, float32) {
+	var buf [4]float64
+	v := append(buf[:0], c[:e.N()]...)
+	for i := range v {
+		v[i] = recortar(v[i], e.rango[2*i], e.rango[2*i+1])
+	}
+	return e.EspacioColor.RGB(v)
+}
+
+func (e *esAcotado) Inicial() []float64 {
+	c := make([]float64, e.N())
+	for i := range c {
+		c[i] = recortar(0, e.rango[2*i], e.rango[2*i+1])
+	}
+	return c
+}
+
+// deICC hace de e, el espacio con que se pinta un ICCBased, uno con ese /Range y que empieza por ceros.
+func deICC(e EspacioColor, rango []float64) EspacioColor {
+	n := e.N()
 	if _, ok := e.(esCMYK); ok {
-		return esCMYK{deICC: true}
+		e = esCMYK{deICC: true}
+	}
+	if len(rango) < 2*n {
+		return e
+	}
+	for i := range n {
+		if a, b := limites(e, i); a != rango[2*i] || b != rango[2*i+1] {
+			return &esAcotado{e, rango}
+		}
 	}
 	return e
 }

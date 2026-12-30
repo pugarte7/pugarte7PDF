@@ -81,7 +81,7 @@ func TestICCLab(t *testing.T) {
 	}
 }
 
-// The first colour of an ICCBased space is all zeros, also with four components and also when the profile is
+// The first colour of an ICCBased space is all zeros, or the nearest that /Range allows, also with four components and also when the profile is
 // no good (Table 74). The one of /DeviceCMYK is black, whatever is painted in its place.
 func TestICCInitialColour(t *testing.T) {
 	ink := iccTable(4, 2, func(c []float64) [3]float64 {
@@ -94,6 +94,29 @@ func TestICCInitialColour(t *testing.T) {
 		}
 		if p := puntoDe(t, 50, 50, "/ColorSpace << /DefaultCMYK [/ICCBased 7 0 R] >>", "0 1 0 rg /DeviceCMYK cs"+wholePage, profile); max(p[0], p[1], p[2]) > 40 {
 			t.Errorf("/DeviceCMYK on a %s profile: %v", name, p)
+		}
+	}
+}
+
+// /Range bounds the colours, the first one too, and is what the samples of an image go through (Table 90).
+func TestICCRange(t *testing.T) {
+	image := func(extra string) string {
+		return stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/ICCBased 7 0 R] "+extra, "\x00\x80\xff")
+	}
+	const resources = "/ColorSpace << /A [/ICCBased 7 0 R] /I [/Indexed [/ICCBased 7 0 R] 1 <0000000080FF>] >> /XObject << /M 8 0 R /N 9 0 R >>"
+	for name, data := range map[string]string{"sRGB": string(perfilRGB(2.2)), "unreadable": "no profile"} {
+		profile := stream("/N 3 /Range [.5 1 0 .5 0 1]", data)
+		for content, want := range map[string][3]int{
+			"/A cs" + wholePage:           {128, 0, 0},
+			"/A cs 0 0 0 scn" + wholePage: {128, 0, 0},
+			"/A cs 0 1 1 scn" + wholePage: {128, 128, 255},
+			"/I cs 1 scn" + wholePage:     {128, 64, 255},
+			"100 0 0 100 0 0 cm /M Do":    {128, 64, 255},
+			"100 0 0 100 0 0 cm /N Do":    {128, 128, 255}, // its own /Decode
+		} {
+			if p := puntoDe(t, 50, 50, resources, content, profile, image(""), image("/Decode [0 1 0 1 0 1]")); !pareceA(p, want) {
+				t.Errorf("%s, %s: %v instead of %v", name, content, p, want)
+			}
 		}
 	}
 }

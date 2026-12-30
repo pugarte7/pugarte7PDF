@@ -179,6 +179,8 @@ func limites(e EspacioColor, i int) (float64, float64) {
 		if e.lab {
 			return [...]float64{0, -128, -128}[i], [...]float64{100, 127, 127}[i]
 		}
+	case *esAcotado:
+		return e.rango[2*i], e.rango[2*i+1]
 	}
 	return 0, 1
 }
@@ -460,7 +462,8 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 		case "ICCBased":
 			if len(v) > 1 {
 				if s := d.Str(v[1]); s != nil {
-					return deICC(l.conPerfil(s, prof))
+					e := l.conPerfil(s, prof)
+					return deICC(e, numsHasta(d, s.Dict["Range"], 2*e.N()))
 				}
 			}
 			return esRGB{}
