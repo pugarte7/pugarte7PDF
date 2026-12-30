@@ -622,7 +622,12 @@ func (d *Doc) cabeceraObj(i int) (num, gen, j int, ok bool) {
 		return 0, 0, 0, false
 	}
 	if gen, j, ok = leerEntero(b, SaltarBlancos(b, j)); !ok {
-		return 0, 0, 0, false
+		g, k, esNum := LeerNumero(b, j) // de tantas cifras que no cabe
+		if !esNum {
+			return 0, 0, 0, false
+		}
+		gen, _ = Int(g)
+		j = k
 	}
 	j = SaltarBlancos(b, j)
 	return num, gen, j + 3, bytes.HasPrefix(b[j:], []byte("obj"))
