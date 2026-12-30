@@ -103,7 +103,7 @@ func (p *programaFuente) dibujar(gid int, dx, dy float64, tr *Trazado, prof int)
 		base := p.glifoNombre(nombreEstandar(int(s[3])))
 		acento := p.glifoNombre(nombreEstandar(int(s[4])))
 		p.dibujar(base, dx, dy, tr, prof+1)
-		p.dibujar(acento, dx+s[1]-s[0], dy+s[2], tr, prof+1)
+		p.dibujar(acento, dx+t.sbx+s[1]-s[0], dy+s[2], tr, prof+1)
 	}
 	return t.ancho * t.mat[0] * 1000
 }
@@ -142,6 +142,7 @@ type trazador struct {
 	flexPts [][2]float64
 	flexIni [2]float64
 	seac    []float64 // asb adx ady bchar achar
+	sbx     float64   // margen izquierdo del propio glifo: desde él se mide adx
 }
 
 func (t *trazador) push(v float64) {
@@ -539,6 +540,7 @@ func (t *trazador) ejecutar1(code []byte, prof int) {
 		switch b {
 		case 13: // hsbw
 			if t.n >= 2 {
+				t.sbx = a(0)
 				t.x += a(0)
 				t.ancho = a(1)
 			}
@@ -625,6 +627,7 @@ func (t *trazador) escape1(e byte) {
 	switch e {
 	case 7: // sbw
 		if t.n >= 4 {
+			t.sbx = a(0)
 			t.x += a(0)
 			t.y += a(1)
 			t.ancho = a(2)
