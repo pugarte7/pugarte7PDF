@@ -144,3 +144,30 @@ func TestJPEGWithoutDataTakesNoMemory(t *testing.T) {
 		}
 	}
 }
+
+// A frame of no lines gets them from the segment behind its first scan (T.81 B.2.5) or, without one, from the PDF.
+func TestJPEGHeightAfterTheScan(t *testing.T) {
+	for _, every := range []int{0, 3} {
+		for _, kind := range []byte{0xC0, 0xC2} {
+			for _, segment := range []bool{true, false} {
+				j := newTestJPEG(64, 0, testComp{1, 1, 1, 0, flat(levels)}).quant(0, 8).huffman().frame(kind)
+				j.h, j.every = 64, every
+				last := 63
+				if kind == 0xC2 {
+					last = 0
+				}
+				height := 64
+				if j.scan(0, last, 0, 0); segment {
+					j.seg(0xDC, 0, 64)
+					height = 32 // the file knows better
+				}
+				d, p := docOf(t, "/XObject << /I 5 0 R >>", [2]string{"", "1000 0 0 1000 0 0 cm /I Do"}, [2]string{
+					fmt.Sprintf("/Subtype /Image /Filter /DCTDecode /BitsPerComponent 8 /ColorSpace /DeviceGray /Width 64 /Height %d", height), string(j.end())})
+				b := DibujarPagina(d, p, 64, 64, NuevasCaches())
+				checkLevels(t, fmt.Sprintf("kind %x, restarts %d, segment %v", kind, every, segment), func(x, y int) [3]int {
+					return [3]int(testInts(b[3*(64*y+x):][:3]))
+				}, 0, 8, levels)
+			}
+		}
+	}
+}

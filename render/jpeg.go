@@ -399,24 +399,16 @@ func (l *lectorJPEG) leer() error {
 	}
 	p += 2
 	for !l.completa() {
-		_, k := finTramo(b, p) // lo que haya hasta la marca sobra
-		if p = k + 1; p+2 > len(b) || b[k] == 0xD9 {
+		m, d, fin := segmento(b, p)
+		if m == 0 {
 			break
 		}
-		m, n := b[k], int(binary.BigEndian.Uint16(b[p:]))
-		if m < 0xC0 || m >= 0xD0 && m <= 0xD8 || n < 2 {
-			continue // no lleva nada detrás, o no es una marca
-		}
-		if p+n > len(b) {
-			break
-		}
-		d := b[p+2 : p+n]
-		p += n
+		p = fin
 		switch {
 		case m == 0xC0 || m == 0xC1 || m == 0xC2:
 			if l.comp == nil {
 				l.prog = m == 0xC2
-				l.marco(d)
+				l.marco(d, p)
 			}
 		case m == 0xC4:
 			l.huffman(d)
@@ -441,18 +433,55 @@ func (l *lectorJPEG) leer() error {
 	return l.acabar()
 }
 
+// segmento busca desde p la siguiente marca con datos detrás, y dice dónde acaban. Lo que haya hasta ella sobra. m es cero si no
+// hay más.
+func segmento(b []byte, p int) (m byte, d []byte, fin int) {
+	for {
+		_, k := finTramo(b, p)
+		if p = k + 1; p+2 > len(b) || b[k] == 0xD9 {
+			return 0, nil, p
+		}
+		n := int(binary.BigEndian.Uint16(b[p:]))
+		if m = b[k]; m < 0xC0 || m >= 0xD0 && m <= 0xD8 || n < 2 {
+			continue // no lleva nada detrás, o no es una marca
+		}
+		if p+n > len(b) {
+			return 0, nil, p
+		}
+		return m, b[p+2 : p+n], p + n
+	}
+}
+
 // completa dice si ya no hace falta leer más: una secuencial trae cada componente en una sola pasada.
 func (l *lectorJPEG) completa() bool {
 	return !l.prog && l.comp != nil && !slices.ContainsFunc(l.comp, func(c compJPEG) bool { return !c.vista })
 }
 
-// marco lee las medidas y los componentes. Si no son de los que se saben leer, como si no estuviera.
-func (l *lectorJPEG) marco(d []byte) {
+// lineas: las de un marco que acaba en p y no las dice. Van en otro segmento detrás de la primera pasada (B.2.5); si no está, las
+// del PDF.
+func (l *lectorJPEG) lineas(p int) int {
+	for {
+		m, d, fin := segmento(l.b, p)
+		if m == 0 {
+			return l.h
+		}
+		if m == 0xDC && len(d) >= 2 {
+			return int(binary.BigEndian.Uint16(d))
+		}
+		p = fin
+	}
+}
+
+// marco lee las medidas y los componentes, en d, del que acaba en p. Si no son de los que se saben leer, como si no estuviera.
+func (l *lectorJPEG) marco(d []byte, p int) {
 	if len(d) < 6 || d[0] != 8 || len(d) < 6+3*int(d[5]) {
 		return
 	}
 	nc := int(d[5])
 	h, w := int(binary.BigEndian.Uint16(d[1:])), int(binary.BigEndian.Uint16(d[3:]))
+	if h == 0 {
+		h = l.lineas(p)
+	}
 	if w == 0 || h == 0 || nc < 1 || nc > 4 {
 		return
 	}
