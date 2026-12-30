@@ -2,6 +2,7 @@ package render
 
 import (
 	"math"
+	"slices"
 
 	"gopdf/jpx"
 	"gopdf/pdf"
@@ -39,9 +40,12 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, mate ...floa
 		return nil
 	}
 	_, indexado := esp.(*esIndexado)
+	// La media de unos índices es otro color, y la de unos colores sin multiplicar por su opacidad cuenta los que no se ven: esos
+	// se reducen después.
+	entera := indexado || im.Paleta != nil ||
+		opacidad == 1 && slices.ContainsFunc(im.Canales, func(c jpx.Canal) bool { return c.Tipo == 1 })
 	reducir := 0
-	// La media de unos índices es otro color: esos se reducen ya convertidos.
-	for !indexado && im.Paleta == nil && reducir < im.Niveles() && g.deja(im.W, im.H, reducir+1) {
+	for !entera && reducir < im.Niveles() && g.deja(im.W, im.H, reducir+1) {
 		reducir++
 	}
 	for reducir < im.Niveles() && !im.Cabe(reducir) {
@@ -231,12 +235,13 @@ func (c *canalJPX) fila(y, w, h int, o []byte, paso int, escalar bool) {
 	}
 }
 
-// mascara pasa a máscara la opacidad de una imagen.
-func (o *imagenJPX) mascara() *imagenDec {
-	m := &imagenDec{w: o.w, h: o.h, px: make([]float32, 4*o.w*o.h)}
-	for i, a := range o.alfa {
-		m.px[4*i] = float32(a) / 255
-	}
+// mascara reduce la opacidad de una imagen como se ha reducido ella en img.
+func (o *imagenJPX) mascara(img *imagenDec) *imagenDec {
+	m := &imagenDec{w: img.w, h: img.h, cx: img.cx, cy: img.cy, exacta: img.exacta, px: make([]float32, 4*img.w*img.h)}
+	f := &filasImagen{n: 1, nueva: func() func(int, []byte) {
+		return func(y int, dst []byte) { copy(dst, o.alfa[y*o.w:]) }
+	}}
+	f.reducir(m, o.w, o.h)
 	return m
 }
 

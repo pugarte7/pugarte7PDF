@@ -686,8 +686,12 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	var pesos *pesosMascara
-	if !esMascara && claves == nil && s != nil && ven.entera() && w <= maxMuestrasPesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
-		pesos = leerPesos(d, dic)
+	if !esMascara && claves == nil && s != nil && ven.entera() && w <= maxMuestrasPesadas/h && (ow < w || oh < h) {
+		if jp != nil && jp.alfa != nil {
+			pesos = &pesosMascara{w: w, h: h, a: jp.alfa}
+		} else {
+			pesos = leerPesos(d, dic)
+		}
 	}
 	if n == 4 && bpc == 8 && claves == nil && w > 0 {
 		if conv := convertirTintas(esp, dmin, dmax); conv != nil {
@@ -845,7 +849,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	img.opaca = !esMascara && claves == nil && (!hecha && leidas == h || hecha && (!unBit || leidasBits >= h))
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {
-		aplicarMascaraImagen(img, jp.mascara(), false)
+		aplicarMascaraImagen(img, jp.mascara(img), false)
 	} else if mascara != nil {
 		if m := mascara(); m != nil {
 			aplicarMascaraImagen(img, m, esStencil)

@@ -96,3 +96,43 @@ func TestJPXStencil(t *testing.T) {
 		}
 	}
 }
+
+// far: the greatest difference between two drawings.
+func far(a, b []byte) (n int) {
+	for i, v := range a {
+		n = max(n, int(v)-int(b[i]), int(b[i])-int(v))
+	}
+	return
+}
+
+// drawOver draws an image that fills the page, with the objects that come behind it, over green.
+func drawOver(t *testing.T, side int, image [2]string, more ...[2]string) []byte {
+	t.Helper()
+	d, p := docOf(t, "/XObject << /I 5 0 R >>", append([][2]string{{"", "0 1 0 rg 0 0 1000 1000 re f 1000 0 0 1000 0 0 cm /I Do"},
+		{"/Subtype /Image " + image[0], image[1]}}, more...)...)
+	return DibujarPagina(d, p, side, side, NuevasCaches())
+}
+
+// What is under the transparent parts of an image does not show when it is reduced, wherever its opacity comes from.
+// rgba.j2k has stripes of 32 columns, one transparent black and the next one opaque red.
+func TestReducedJPXOpacity(t *testing.T) {
+	var colour, opacity []byte
+	for i := range 192 * 192 {
+		v := byte(0)
+		if (i%192+5)/32%2 == 1 {
+			v = 255
+		}
+		colour, opacity = append(colour, v, 0, 0), append(opacity, v)
+	}
+	boxed := jp2(fixture(t, "rgba.j2k"), caja("colr", 1, 0, 0, 0, 0, 0, 16),
+		caja("cdef", 0, 4, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 2, 0, 2, 0, 0, 0, 3, 0, 3, 0, 1, 0, 0))
+	const dict = "/Width 192 /Height 192 /BitsPerComponent 8 "
+	for _, side := range []int{170, 30, 10} {
+		want := drawOver(t, side, [2]string{dict + "/ColorSpace /DeviceRGB /SMask 6 0 R", string(colour)},
+			[2]string{"/Subtype /Image /ColorSpace /DeviceGray " + dict, string(opacity)})
+		got := drawOver(t, side, [2]string{dict + "/SMaskInData 1 /Filter /JPXDecode", string(boxed)})
+		if n := far(got, want); n > 1 {
+			t.Errorf("at %d: %d levels away", side, n)
+		}
+	}
+}
