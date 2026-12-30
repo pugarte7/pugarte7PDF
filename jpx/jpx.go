@@ -56,6 +56,7 @@ type Imagen struct {
 	W, H     int
 	Espacios []Espacio
 	Paleta   *Paleta
+	cmap     []byte
 	Canales  []Canal
 	comps    []infoComp
 	x0, y0   int
@@ -154,6 +155,15 @@ func Abrir(b []byte) (im *Imagen, err error) {
 		return im, im.flujo(b)
 	}
 	cod := im.cajas(b, 0)
+	if p := im.Paleta; p != nil {
+		for d := im.cmap; len(d) >= 4; d = d[4:] {
+			col := -1
+			if d[2] == 1 {
+				col = int(d[3])
+			}
+			p.Comp, p.Col = append(p.Comp, be16(d)), append(p.Col, col)
+		}
+	}
 	if cod == nil {
 		// Sin cajas legibles: se busca el principio del flujo (SOC y SIZ seguidos).
 		for i := 0; i+3 < len(b); i++ {
@@ -196,15 +206,7 @@ func (im *Imagen) cajas(b []byte, hondo int) (cod []byte) {
 		case "pclr":
 			im.paleta(d)
 		case "cmap":
-			if p := im.Paleta; p != nil {
-				for ; len(d) >= 4; d = d[4:] {
-					col := -1
-					if d[2] == 1 {
-						col = int(d[3])
-					}
-					p.Comp, p.Col = append(p.Comp, be16(d)), append(p.Col, col)
-				}
-			}
+			im.cmap = d // puede ir antes que la paleta
 		case "cdef":
 			if len(d) >= 2 {
 				for d = d[2:]; len(d) >= 6; d = d[6:] {

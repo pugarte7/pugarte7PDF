@@ -33,3 +33,19 @@ func TestJPXProfile(t *testing.T) {
 	}
 	photoAs(t, "one that is not understood", "/ColorSpace /DeviceRGB", [][]byte{colr(2, 0, 0, bytes.Repeat([]byte{7}, 200)...)})
 }
+
+// The boxes of the header come in any order.
+func TestJPXPaletteAfterItsMap(t *testing.T) {
+	table := []byte{1, 0, 3, 7, 7, 7}
+	for i := range 256 {
+		table = append(table, byte(i), byte(255-i), 7)
+	}
+	colours, palette, channels := enumerated(16), caja("pclr", table...), caja("cmap", 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 2)
+	draw := func(boxes ...[]byte) []byte {
+		return drawOver(t, 83, [2]string{"/Width 83 /Height 61 /Filter /JPXDecode", string(jp2(leerPrueba(t, "gris.j2k"), boxes...))})
+	}
+	want := draw(colours, palette, channels)
+	if !bytes.Equal(draw(channels, palette, colours), want) {
+		t.Error("the palette after its map is another")
+	}
+}
