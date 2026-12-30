@@ -1444,7 +1444,7 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	}
 	h := it.subinterprete(it.dest, gs, rec)
 	h.colorFijo = false // cada glifo dice con d0 o d1 si pone colores
-	h.enGlifo, h.soloForma, h.soloAlfa = true, it.soloForma, it.soloAlfa
+	h.enGlifo, h.esGlifo, h.soloForma, h.soloAlfa = true, true, it.soloForma, it.soloAlfa
 	if f.recT3 != nil {
 		h.baseFija = &m // sus patrones van en el espacio del glifo
 	}

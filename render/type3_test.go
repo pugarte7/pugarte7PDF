@@ -131,3 +131,16 @@ func TestHiddenType3Text(t *testing.T) {
 		}
 	}
 }
+
+// Outside the description of a glyph d1 means nothing (table 113): the colours after it count.
+func TestStrayD1(t *testing.T) {
+	form := "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Resources << >>"
+	stray := "1000 0 0 0 1000 1000 d1 0 1 0 rg 0 0 1000 1000 re f"
+	for _, content := range []string{stray, "/Form Do", "BT /F1 1000 Tf (A) Tj ET", "/Pattern cs /Cell scn 0 0 1000 1000 re f"} {
+		at := type3Page(t, "/XObject << /Form 7 0 R >> /Pattern << /Cell 8 0 R >>", "", "1000 0 d0 /Form Do", "0 0 1 rg "+content, [2]string{form, stray},
+			[2]string{"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1000 1000] /XStep 1000 /YStep 1000 /Resources << >>", stray})
+		if got := at(500, 500); got != [3]int{0, 255, 0} {
+			t.Errorf("%s: %v, want green", content, got)
+		}
+	}
+}
