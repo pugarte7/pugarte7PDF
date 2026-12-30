@@ -292,12 +292,15 @@ func leerInfoEn(b []byte, i int, info *infoNodo) bool {
 		clave := b[i+1 : j]
 		v := SaltarBlancos(b, j)
 		fin := saltarValor(b, v)
-		if fin < 0 {
+		if fin < 0 || bytes.IndexByte(clave, '#') >= 0 {
 			return false
 		}
 		switch string(clave) {
 		case "Type":
 			t := b[v:fin]
+			if bytes.IndexByte(t, '#') >= 0 {
+				return false
+			}
 			switch string(t) {
 			case "/Page":
 				info.tipo = 'P'
