@@ -31,6 +31,7 @@ type Lienzo struct {
 	// ko: lienzo de un grupo de exclusión, con su fondo inicial baseKO (nil: transparente). Ver grupos.go.
 	ko     bool
 	baseKO []float32
+	forma  []float32 // la de lo que se pinta en él, si es de exclusión y hace falta
 	// bordes: el de una página (o de una banda), donde se cuidan los bordes de los recortes (ver bordes.go).
 	bordes bool
 	// tinta: por filas, lo que recuerdan los píxeles de las marcas menudas que llevan (ver menudas.go). nil, nada. Lo de

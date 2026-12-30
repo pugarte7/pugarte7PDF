@@ -42,8 +42,10 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	gs.recCortado = false // solo cuenta para it, y su recorte puede no estar aquí
 	it.vaciarPend()
 	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos, soloForma: it.soloForma, soloAlfa: it.soloAlfa}
-	if dest == it.dest {
+	if h.vivos = it.vivos; dest == it.dest {
 		h.borde = it.borde
+	} else if dest != nil {
+		h.vivos += octetosPix * dest.R.W() * dest.R.H()
 	}
 	h.txt.tm, h.txt.tlm = Identidad, Identidad
 	h.enGlifo = it.enGlifo
@@ -52,6 +54,12 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	}
 	h.activos, h.trabajo, h.pisados = it.activos, it.trabajo, it.pisados
 	return h
+}
+
+// pintarEn hace que h pinte en l, y apunta lo que ocupa con n lienzos en total como él.
+func (h *Interprete) pintarEn(l *Lienzo, n int) {
+	h.dest = l
+	h.vivos += n * octetosPix * l.R.W() * l.R.H()
 }
 
 // recortarCaja interseca el recorte del intérprete con un rectángulo en su espacio de usuario.
@@ -114,6 +122,32 @@ var plazoTrabajo = 10 * time.Second
 
 // maxFormas: los formularios que da tiempo a ejecutar en plazoTrabajo, tirando por lo alto.
 const maxFormas = 1 << 22
+
+// maxNido: lo que pueden ocupar los lienzos de unos grupos y máscaras dentro de otros. El de cada nivel sigue vivo hasta que acaban los de
+// dentro, y cientos de niveles de una página entera serían GB. A partir de la mitad, y si quedan muchos niveles (minNido), lo que falta se
+// dibuja por franjas, que repiten el contenido.
+var maxNido = 256 << 20
+
+const (
+	minNido    = 8
+	octetosPix = 16 // los de un píxel de un lienzo
+)
+
+// porFranjas llama a dibujar con lim, o con franjas suyas, para dibujar el grupo o la máscara s.
+func (it *Interprete) porFranjas(s *pdf.Stream, lim IRect, dibujar func(lim IRect)) {
+	alto, tope, n := lim.H(), maxNido/2, octetosPix*lim.W()*lim.H()
+	if it.enBandas != nil || it.puntos > 0 {
+		tope /= runtime.NumCPU()
+	}
+	if it.vivos+n > tope {
+		if niveles := it.lienzosDe(s); niveles >= minNido {
+			alto = max(1, min(alto, alto*tope/(n*niveles)))
+		}
+	}
+	for y := lim.Y0; y < lim.Y1; y += alto {
+		dibujar(IRect{lim.X0, y, lim.X1, min(y+alto, lim.Y1)})
+	}
+}
 
 // trabajoPagina: lo gastado en una página (o en una banda), los contenidos que ya se han ejecutado dentro de otros y las máscaras.
 type trabajoPagina struct {
@@ -215,28 +249,37 @@ func (it *Interprete) formulario(s *pdf.Stream) {
 	}
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
 	fondo := !aislado && usos&usoFusion != 0
-	switch {
-	case it.dest.ko:
-		it.grupoEnExclusion(ctm, lim, recursos, contenido.todo(), caja, excluye, usos&usoOpacidad == 0, fondo)
-		return
-	case !aislado && it.gs.Modo == FNormal && (excluye || fondo):
-		it.grupoSobreFondo(ctm, lim, recursos, contenido.todo(), caja, excluye)
-		return
-	case fondo:
-		it.grupoFundido(ctm, lim, recursos, contenido.todo(), caja, excluye)
-		return
-	case conCopia && it.puntos > 0:
-		if it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
+	todo := lim
+	it.porFranjas(s, lim, func(lim IRect) {
+		switch {
+		case it.dest.ko:
+			it.grupoEnExclusion(ctm, lim, recursos, contenido.todo(), caja, excluye, usos&usoOpacidad == 0, fondo)
 			return
-		}
-	case conCopia:
-		if it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
+		case !aislado && it.gs.Modo == FNormal && (excluye || fondo):
+			it.grupoSobreFondo(ctm, lim, recursos, contenido.todo(), caja, excluye)
 			return
+		case fondo:
+			it.grupoFundido(ctm, lim, recursos, contenido.todo(), caja, excluye)
+			return
+		case conCopia && it.puntos > 0:
+			if it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
+				return
+			}
+		case conCopia:
+			if it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
+				return
+			}
 		}
-	}
-	if aislado && !excluye && !it.soloAlfa && !it.soloForma && it.puntos == 0 && it.grupoDoble(ctm, lim, recursos, contenido, caja) {
-		return
-	}
+		if aislado && !excluye && !it.soloAlfa && !it.soloForma && it.puntos == 0 && it.vaAlDoble(todo, recursos) {
+			it.grupoDoble(ctm, lim, recursos, contenido, caja)
+		} else {
+			it.grupoAparte(ctm, lim, recursos, contenido, caja, excluye)
+		}
+	})
+}
+
+// grupoAparte dibuja el grupo en su propio lienzo y lo compone con el alfa, el modo y la máscara actuales.
+func (it *Interprete) grupoAparte(ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64, excluye bool) {
 	g := NuevoLienzo(lim)
 	g.ko = excluye
 	g.serie = it.puntos > 0 && it.dest.serie // cada hilo tiene ya su azulejo
@@ -474,58 +517,60 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 		base = base.Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})
 		lim = IRect{lim.X0 & -f, lim.Y0 & -f, (lim.X1 + f - 1) & -f, (lim.Y1 + f - 1) & -f}
 	}
-	l := &Lienzo{R: IRect{lim.X0 / f, lim.Y0 / f, lim.X1 / f, lim.Y1 / f}}
 	aislado, _ := d.Resolver(d.Dic(g.Dict["Group"])["I"]).(bool)
 	sobreFondo := lum && !aislado // lo de dentro se funde con el fondo, que es opaco (11.5.3)
-	l.P = tomarPix(4*l.R.W()*l.R.H(), !sobreFondo)
-	if sobreFondo {
-		l.Llenar(bc[0], bc[1], bc[2])
-	}
-	// Se dibuja el grupo con un estado limpio, sin la máscara que se está definiendo.
-	gs := estadoInicial(base, nil)
-	h := it.subinterprete(l, gs, it.recursos)
-	h.tomarMemoria()
-	defer h.devolverMemoria()
-	if f > 1 {
-		patrones := it.base().Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})
-		h.baseFija, h.puntos = &patrones, 0
-	}
-	h.gs.Estilo.fino = it.gs.Estilo.fino / float64(f)
-	h.lienzoVacio, h.soloForma, h.soloAlfa, h.colorFijo = !sobreFondo, false, false, false
-	h.formulario(g)
-	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
-	grande := lim
-	lim = l.R
-	cov := &Cobertura{R: lim, A: pedirCov(lim.W() * lim.H())}
-	paralelo(0, lim.H(), lim.W()*lim.H(), func(ya, yb int) {
-		ant, antTr := float32(-1), float32(0) // el último valor y lo que da en /TR: suele haber muchos seguidos iguales
-		for i := ya * lim.W(); i < yb*lim.W(); i++ {
-			p := l.P[4*i : 4*i+4]
-			var v float32
-			if lum {
-				// Grupo compuesto sobre el fondo BC.
-				a := p[3]
-				r := p[0] + bc[0]*(1-a)
-				gg := p[1] + bc[1]*(1-a)
-				b := p[2] + bc[2]*(1-a)
-				v = 0.3*r + 0.59*gg + 0.11*b
-			} else {
-				v = p[3]
-			}
-			if tr != nil {
-				if v != ant {
-					var o [1]float64
-					tr.Eval([]float64{float64(v)}, o[:])
-					ant, antTr = v, float32(recortar(o[0], 0, 1))
-				}
-				v = antTr
-			}
-			cov.A[i] = v
+	r := IRect{lim.X0 / f, lim.Y0 / f, lim.X1 / f, lim.Y1 / f}
+	w := r.W()
+	cov := &Cobertura{R: r, A: pedirCov(w * r.H())}
+	it.porFranjas(g, r, func(franja IRect) {
+		l := &Lienzo{R: franja, P: tomarPix(4*w*franja.H(), !sobreFondo)}
+		if sobreFondo {
+			l.Llenar(bc[0], bc[1], bc[2])
 		}
+		// Se dibuja el grupo con un estado limpio, sin la máscara que se está definiendo.
+		gs := estadoInicial(base, nil)
+		h := it.subinterprete(l, gs, it.recursos)
+		h.tomarMemoria()
+		defer h.devolverMemoria()
+		if f > 1 {
+			patrones := it.base().Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})
+			h.baseFija, h.puntos = &patrones, 0
+		}
+		h.gs.Estilo.fino = it.gs.Estilo.fino / float64(f)
+		h.lienzoVacio, h.soloForma, h.soloAlfa, h.colorFijo = !sobreFondo, false, false, false
+		h.formulario(g)
+		l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
+		out := cov.A[(franja.Y0-r.Y0)*w:]
+		paralelo(0, franja.H(), w*franja.H(), func(ya, yb int) {
+			ant, antTr := float32(-1), float32(0) // el último valor y lo que da en /TR: suele haber muchos seguidos iguales
+			for i := ya * w; i < yb*w; i++ {
+				p := l.P[4*i : 4*i+4]
+				var v float32
+				if lum {
+					// Grupo compuesto sobre el fondo BC.
+					a := p[3]
+					r := p[0] + bc[0]*(1-a)
+					gg := p[1] + bc[1]*(1-a)
+					b := p[2] + bc[2]*(1-a)
+					v = 0.3*r + 0.59*gg + 0.11*b
+				} else {
+					v = p[3]
+				}
+				if tr != nil {
+					if v != ant {
+						var o [1]float64
+						tr.Eval([]float64{float64(v)}, o[:])
+						ant, antTr = v, float32(recortar(o[0], 0, 1))
+					}
+					v = antTr
+				}
+				out[i] = v
+			}
+		})
+		l.Liberar()
 	})
-	l.Liberar()
 	if f > 1 {
-		cov = &Cobertura{R: grande, poca: cov}
+		cov = &Cobertura{R: lim, poca: cov}
 	}
 	return cov
 }

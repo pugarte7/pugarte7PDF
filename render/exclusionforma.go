@@ -85,16 +85,16 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 	masc.retener()
 	it.dest.directo(func(d *Lienzo) {
 		w := lim.W()
-		dibujar := func(h *Interprete, ko bool, base []float32) *Lienzo {
+		dibujar := func(h *Interprete, ko bool, base, forma []float32) *Lienzo {
 			g := NuevoLienzo(lim)
 			copy(g.P, base)
-			g.ko, g.baseKO = ko, base
-			h.dest = g
+			g.ko, g.baseKO, g.forma = ko, base, forma
+			h.pintarEn(g, 3)
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
 			h.vaciarPend()
 			g.vaciarCola()
-			g.baseKO = nil
+			g.baseKO, g.forma = nil, nil
 			return g
 		}
 		var base []float32
@@ -104,13 +104,18 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 				copy(base[4*(y-lim.Y0)*w:][:4*w], d.baseKO[4*((y-d.R.Y0)*d.R.W()+lim.X0-d.R.X0):])
 			}
 		}
-		g := dibujar(h, excluye, base)
+		aparte := !opaco || base != nil // la forma no es el alfa de lo que se ha dibujado
+		var formas []float32            // si también es de exclusión, se saca a la vez
+		if aparte && excluye {
+			formas = tomarPix(w*lim.H(), true)
+		}
+		g := dibujar(h, excluye, base, formas)
 		f, a := g, g // en su alfa, la forma y la opacidad por la forma
-		if !opaco || base != nil {
-			f = dibujar(hf, false, nil)
+		if aparte && !excluye {
+			f = dibujar(hf, false, nil, nil)
 		}
 		if base != nil && modo != FNormal {
-			a = dibujar(ha, excluye, nil)
+			a = dibujar(ha, excluye, nil, nil)
 		}
 		paralelo(lim.Y0, lim.Y1, 2*w*lim.H(), func(ya, yb int) {
 			for y := ya; y < yb; y++ {
@@ -118,6 +123,9 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 				for x := range w {
 					i := 4 * ((y-lim.Y0)*w + x)
 					forma, k := min(f.P[i+3], 1), alfa*masc.en(x+lim.X0, y)
+					if formas != nil {
+						forma = formas[i/4]
+					}
 					if forma <= 0 {
 						continue
 					}
@@ -127,6 +135,7 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 					}
 					s := g.P[i : i+4 : i+4]
 					if base != nil && modo == FNormal {
+						d.sumarForma((y-d.R.Y0)*d.R.W()+lim.X0-d.R.X0+x, fs)
 						for c, b := range base[i:][:4] {
 							dst[4*x+c] = dst[4*x+c]*(1-fs) + b*fs + (s[c]-b)*k
 						}
@@ -146,6 +155,7 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 			}
 		})
 		poolPix.guardar(base)
+		poolPix.guardar(formas)
 		for _, l := range [...]*Lienzo{f, a} {
 			if l != g {
 				l.Liberar()

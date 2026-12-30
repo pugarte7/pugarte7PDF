@@ -99,6 +99,7 @@ type Interprete struct {
 	liso      rellenoLiso // ver juntas.go
 	soloAlfa  bool        // sin modos de fusión: solo importa la opacidad (ver grupoFundido)
 	soloForma bool        // todo opaco, sin modos: solo importa la forma (ver exclusionforma.go)
+	vivos     int         // octetos de los lienzos de los grupos que tiene por encima, y del suyo (ver porFranjas)
 	puntos    int         // si no es cero, la página se dibuja punto a punto, con estos de lado por píxel (ver puntoapunto.go)
 	alDoble   bool        // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
 	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).

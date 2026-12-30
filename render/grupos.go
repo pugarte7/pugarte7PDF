@@ -67,12 +67,20 @@ func (c *Cobertura) aclarar(t float32) {
 	}
 }
 
+// sumarForma apunta que en el píxel i se ha pintado algo con esa forma.
+func (c *Lienzo) sumarForma(i int, f float32) {
+	if c.forma != nil {
+		c.forma[i] += (1 - c.forma[i]) * f
+	}
+}
+
 // excluir pone en el píxel (x, y) el color cs con forma f y opacidad q sobre el fondo inicial del grupo.
 func (c *Lienzo) excluir(x, y int, cs [3]float32, f, q float32, modo Fusion) {
 	if f <= 0 {
 		return
 	}
 	i := 4 * ((y-c.R.Y0)*c.R.W() + (x - c.R.X0))
+	c.sumarForma(i/4, f)
 	var t [4]float32
 	if c.baseKO != nil {
 		copy(t[:], c.baseKO[i:i+4])
@@ -111,7 +119,7 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 			g.ko, g.baseKO = true, tomarPix(len(g.P), false)
 			copy(g.baseKO, g.P)
 		}
-		h.dest = g
+		h.pintarEn(g, 2)
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
 		h.vaciarPend()
@@ -165,7 +173,7 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 			copy(g.baseKO, g.P)
 		}
 		for i, h := range [2]*Interprete{h, ha} {
-			h.dest = [2]*Lienzo{g, a}[i]
+			h.pintarEn([2]*Lienzo{g, a}[i], 3)
 			h.borde, h.baseFija = it.borde, &ctm
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)

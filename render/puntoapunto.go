@@ -51,6 +51,7 @@ type repeticiones struct {
 	d      *pdf.Doc
 	hechas map[*pdf.Stream]veces
 	pagina *veces // las del contenido de la página, si ya se han contado
+	nidos  map[*pdf.Stream]int
 }
 
 func (r *repeticiones) contar(contenido []byte, recursos pdf.Dict) (t veces) {
@@ -90,15 +91,63 @@ func (r *repeticiones) de(s *pdf.Stream, recursos pdf.Dict) veces {
 	return v
 }
 
-// cadaDo llama a f con el nombre de cada « /Nombre Do » de un contenido.
-func cadaDo(b []byte, f func(nombre []byte)) {
+// nido da los lienzos que llega a haber a la vez, uno por cada grupo o máscara (o más), mientras se dibuja s.
+func (r *repeticiones) nido(s *pdf.Stream, recursos pdf.Dict) int {
+	n, ok := r.nidos[s]
+	if ok {
+		return n
+	}
+	d := r.d
+	r.nidos[s] = 0 // si se contiene a sí mismo, no cuenta
+	if suyos := d.Dic(s.Dict["Resources"]); suyos != nil {
+		recursos = suyos
+	}
+	xs, es := d.Dic(recursos["XObject"]), d.Dic(recursos["ExtGState"])
+	if len(xs)+len(es) > 0 && len(s.Raw) <= maxContenidoBandas {
+		b := r.c.contenido(d, s)
+		cadaNombre(b, "Do", func(nombre []byte) {
+			if x := d.Str(xs[pdf.Name(nombre)]); x != nil && d.Nombre(x.Dict["Subtype"]) == "Form" {
+				n = max(n, r.nido(x, recursos))
+			}
+		})
+		cadaNombre(b, "gs", func(nombre []byte) {
+			if g := d.Str(d.Dic(d.Dic(es[pdf.Name(nombre)])["SMask"])["G"]); g != nil {
+				n = max(n, r.nido(g, recursos)+1)
+			}
+		})
+	}
+	if g := d.Dic(s.Dict["Group"]); d.Nombre(g["S"]) == "Transparency" {
+		n++
+		if k, _ := d.Resolver(g["K"]).(bool); k {
+			n++
+		}
+		if r.c.usos(d, recursos)&usoFusion != 0 {
+			n++
+		}
+	}
+	r.nidos[s] = n
+	return n
+}
+
+// lienzosDe es nido de un formulario que dibuja it.
+func (it *Interprete) lienzosDe(s *pdf.Stream) int {
+	c := it.c
+	c.muVeces.Lock()
+	defer c.muVeces.Unlock()
+	return c.repeticiones(it.doc).nido(s, it.recursos)
+}
+
+// cadaDo llama a f con el nombre de cada « /Nombre Do » de un contenido, y cadaNombre, con el de los que tienen detrás ese operador.
+func cadaDo(b []byte, f func(nombre []byte)) { cadaNombre(b, "Do", f) }
+
+func cadaNombre(b []byte, op string, f func(nombre []byte)) {
 	for i := 0; ; {
-		j := bytes.Index(b[i:], []byte("Do"))
+		j := bytes.Index(b[i:], []byte(op))
 		if j < 0 {
 			return
 		}
 		j += i
-		if i = j + 2; i < len(b) && !pdf.EsBlanco(b[i]) && !pdf.EsDelim(b[i]) {
+		if i = j + len(op); i < len(b) && !pdf.EsBlanco(b[i]) && !pdf.EsDelim(b[i]) {
 			continue
 		}
 		for j > 0 && pdf.EsBlanco(b[j-1]) {
@@ -143,7 +192,7 @@ func (it *Interprete) vecesRaiz() veces {
 // repeticiones da las de esta página (con c.muVeces cogido).
 func (c *Caches) repeticiones(d *pdf.Doc) *repeticiones {
 	if c.veces == nil {
-		c.veces = &repeticiones{c: c, d: d, hechas: map[*pdf.Stream]veces{}}
+		c.veces = &repeticiones{c: c, d: d, hechas: map[*pdf.Stream]veces{}, nidos: map[*pdf.Stream]int{}}
 	}
 	return c.veces
 }
