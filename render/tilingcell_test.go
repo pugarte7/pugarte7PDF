@@ -229,3 +229,27 @@ func TestLongThinCells(t *testing.T) {
 		}
 	}
 }
+
+// The /Background of a shading pattern is also outside the /BBox of the shading, which only clips the shading (11.6.7).
+func TestShadingBackgroundOutsideBox(t *testing.T) {
+	const f = "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1 >> /BBox [100 100 400 400] /Background [0 .6 0] /ColorSpace /DeviceRGB"
+	for name, sh := range map[string]string{
+		"axial":  "/ShadingType 2 /Coords [0 0 300 0] " + f,
+		"radial": "/ShadingType 3 /Coords [200 200 0 200 200 90] " + f,
+	} {
+		_, at := drawOf(t, 100, "/Pattern << /P << /PatternType 2 /Shading << "+sh+" >> >> >> /Shading << /S << "+sh+" >> >>",
+			[2]string{"", "1 1 0 rg 0 0 1000 1000 re f /Pattern cs /P scn 0 0 1000 500 re f 1 0 0 1 0 500 cm /S sh"})
+		for _, c := range []struct {
+			what string
+			x, y int
+			want [3]int
+		}{
+			{"the shading", 200, 200, [3]int{255, 0, 0}}, {"what it does not reach", 350, 200, [3]int{0, 153, 0}}, {"outside the box", 700, 200, [3]int{0, 153, 0}},
+			{"outside the box of sh, which has no background", 700, 700, [3]int{255, 255, 0}},
+		} {
+			if got := at(c.x, c.y); got != c.want {
+				t.Errorf("%s, %s: %v, not %v", name, c.what, got, c.want)
+			}
+		}
+	}
+}

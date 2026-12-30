@@ -122,14 +122,14 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color, r IRect) Fuente {
 				f = &fuenteLienzo{l: l}
 			}
 		}
-		if n := sh.Esp.N(); n > 0 && len(sh.Fondo) >= n {
-			// /Background: el color de lo que el sombreado no cubre (solo cuando se usa como patrón).
-			r, g, b := sh.Esp.RGB(sh.Fondo[:n])
-			f = &fuenteConFondo{f: f, r: r, g: g, b: b}
-		}
 		if inv, ok := D.Inversa(); ok && f != nil && len(sh.Caja) >= 4 {
 			f = &fuenteRecortada{f: f, inv: inv, x0: min(sh.Caja[0], sh.Caja[2]), y0: min(sh.Caja[1], sh.Caja[3]),
 				x1: max(sh.Caja[0], sh.Caja[2]), y1: max(sh.Caja[1], sh.Caja[3])}
+		}
+		if n := sh.Esp.N(); n > 0 && len(sh.Fondo) >= n {
+			// /Background: el color de lo que el sombreado no cubre, también fuera de su /BBox (11.6.7; solo cuando se usa como patrón).
+			r, g, b := sh.Esp.RGB(sh.Fondo[:n])
+			f = &fuenteConFondo{f: f, r: r, g: g, b: b}
 		}
 		return f
 	}
