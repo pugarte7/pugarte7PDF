@@ -211,10 +211,10 @@ func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, 
 	}
 	// Los recortes y las máscaras pasan a ser de varios hilos: nadie los vuelve a cambiar.
 	compartirRecorte(s.gs.Rec)
-	s.gs.Mascara.retener()
+	s.gs.Mascara.entera().retener()
 	for i := range s.pila {
 		compartirRecorte(s.pila[i].Rec)
-		s.pila[i].Mascara.retener()
+		s.pila[i].Mascara.entera().retener()
 	}
 	marcaIP(k, "estado")
 	completo := t.w || it.recPend != 0

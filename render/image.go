@@ -259,7 +259,7 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 			return
 		}
 	}
-	it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
 }
 
 // cubre dice si el cuadrado unidad, llevado por m sin girarlo, tapa enteros los píxeles r.

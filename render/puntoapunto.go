@@ -142,7 +142,13 @@ func dibujarPorPuntos(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			it.borde, it.baseFija, it.puntos, it.gs.Estilo.fino = borde, &base, k, float64(k)
 			return it
 		}
-		nuevo().Ejecutar(contenido)
+		it := nuevo()
+		it.tomarMemoria()
+		it.covs = &covsBanda{}
+		it.Ejecutar(contenido)
+		l.vaciarCola()
+		it.soltarMarcos()
+		it.devolverMemoria()
 		l.ponerPapel()
 		if p.Dict["Annots"] != nil {
 			nuevo().anotaciones(p)
@@ -217,6 +223,8 @@ func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recur
 	g := unaVez(it.c, it.c.gruposRem, k, func() *Lienzo {
 		g := NuevoLienzo(IRect{0, 0, W, H})
 		h := it.subinterprete(g, it.estadoGrupo(can, nil), recursos)
+		h.tomarMemoria()
+		defer h.devolverMemoria()
 		h.baseFija = &can
 		h.enCopia = true
 		h.recortarCaja(caja)
@@ -228,42 +236,34 @@ func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recur
 	if zona.Vacio() {
 		return true
 	}
-	mascara := it.mascaraConRecorte()
 	if it.dest.grab == nil && !it.dest.ko {
-		it.dest.componerPuntos(g, inv.Mul(can), it.gs.AlfaR, it.gs.Modo, mascara, zona)
+		it.dest.componerPuntos(g, inv.Mul(can), it.gs.AlfaR, it.gs.Modo, it.filtroPuntos(), zona)
 		return true
 	}
 	tmp := NuevoLienzo(zona)
 	leerPuntos(tmp, g, inv.Mul(can))
-	it.dest.ComponerLienzo(tmp, it.gs.AlfaR, it.gs.Modo, mascara, zona)
+	it.dest.ComponerLienzo(tmp, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), zona)
 	tmp.Liberar()
 	return true
 }
 
 // componerPuntos es leerPuntos y ComponerLienzo a la vez, sin pasar por otro lienzo.
-func (c *Lienzo) componerPuntos(src *Lienzo, m Matriz, alfa float32, modo Fusion, mascara *Cobertura, zona IRect) {
+func (c *Lienzo) componerPuntos(src *Lienzo, m Matriz, alfa float32, modo Fusion, filtro filtroPuntos, zona IRect) {
 	c.vaciarCola()
 	c.ultimo = nil
-	if mascara != nil {
-		zona = zona.Interseca(mascara.R)
-	}
-	if zona.Vacio() {
+	if zona = filtro.en(zona); zona.Vacio() {
 		return
 	}
 	w, sw, sh := zona.W(), src.R.W(), src.R.H()
 	const uno = 1 << 32
 	du, dv := int64(m[0]*uno), int64(m[1]*uno)
-	var unos []float32
-	if mascara == nil {
-		unos = tomarPix(w, false)
-		for i := range unos {
-			unos[i] = 1
-		}
-	}
-	paralelo(zona.Y0, zona.Y1, w*zona.H(), func(ya, yb int) {
+	componer := func(ya, yb int) {
+		filas := filtro.filas()
+		defer filas.soltar()
 		for y := ya; y < yb; y++ {
+			mk, xa, xb := filas.fila(y)
 			u0, v0 := m.Aplicar(float64(zona.X0)+0.5, float64(y)+0.5)
-			xa, xb := tramoDentro(u0, m[0], 0, float64(sw), 0, w)
+			xa, xb = tramoDentro(u0, m[0], 0, float64(sw), xa, xb)
 			xa, xb = tramoDentro(v0, m[1], 0, float64(sh), xa, xb)
 			// En coma fija, los extremos pueden caer una milésima fuera.
 			u, v := int64(u0*uno)+int64(xa)*du, int64(v0*uno)+int64(xa)*dv
@@ -277,18 +277,15 @@ func (c *Lienzo) componerPuntos(src *Lienzo, m Matriz, alfa float32, modo Fusion
 			if xa >= xb {
 				continue
 			}
-			f := filaPuntos{d: &c.P[4*((y-c.R.Y0)*c.R.W()+zona.X0-c.R.X0+xa)], s: &src.P[0], n: xb - xa,
+			f := filaPuntos{d: &c.P[4*((y-c.R.Y0)*c.R.W()+zona.X0-c.R.X0+xa)], s: &src.P[0], mk: &mk[xa], n: xb - xa,
 				u: u, v: v, du: du, dv: dv, sw: sw, alfa: alfa, luz: pesosLuz}
-			if mascara != nil {
-				f.mk = &mascara.A[(y-mascara.R.Y0)*mascara.R.W()+zona.X0-mascara.R.X0+xa]
-			} else {
-				f.mk = &unos[xa]
-			}
 			f.componer(modo)
 		}
-	})
-	if unos != nil {
-		(&Lienzo{P: unos}).Liberar()
+	}
+	if c.serie {
+		componer(zona.Y0, zona.Y1) // los demás hilos ya tienen su azulejo
+	} else {
+		paralelo(zona.Y0, zona.Y1, w*zona.H(), componer)
 	}
 }
 

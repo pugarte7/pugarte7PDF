@@ -1112,7 +1112,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	if it.dest.grab != nil {
 		dest.retenido = true
 	}
-	it.dest.Componer(cov, cov.R, Pintura{Fuente: &fuenteLienzo{dest}, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	it.dest.Componer(cov, cov.R, Pintura{Fuente: &fuenteLienzo{dest}, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
 	dest.Liberar()
 }
 

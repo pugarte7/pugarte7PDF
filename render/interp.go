@@ -223,6 +223,8 @@ type memoriaInterprete struct {
 	bufP   []float64
 	bufOut []Polilinea
 	segs   []float64
+	base   *tramos // ver rectBase
+	temp   *tramos // ver recortarTramos
 }
 
 var poolMemoria = sync.Pool{New: func() any { return new(memoriaInterprete) }}
@@ -231,6 +233,7 @@ var poolMemoria = sync.Pool{New: func() any { return new(memoriaInterprete) }}
 func (it *Interprete) tomarMemoria() {
 	m := poolMemoria.Get().(*memoriaInterprete)
 	it.tr.Ops, it.tr.P, it.tr.bufP, it.tr.bufOut, it.lineas.S = m.ops, m.p, m.bufP, m.bufOut, m.segs
+	it.trBase, it.rBase, it.trTemp = m.base, IRect{X0: math.MinInt}, m.temp
 	*m = memoriaInterprete{}
 	poolMemoria.Put(m)
 }
@@ -242,11 +245,11 @@ const maxMemoria = 4 << 20
 func (it *Interprete) devolverMemoria() {
 	m := poolMemoria.Get().(*memoriaInterprete)
 	*m = memoriaInterprete{}
-	if max(cap(it.tr.Ops), cap(it.tr.P), cap(it.tr.bufP), cap(it.tr.bufOut), cap(it.lineas.S)) <= maxMemoria {
+	if max(cap(it.tr.Ops), cap(it.tr.P), cap(it.tr.bufP), cap(it.tr.bufOut), cap(it.lineas.S), it.trBase.capacidad(), it.trTemp.capacidad()) <= maxMemoria {
 		clear(it.tr.bufOut[:cap(it.tr.bufOut)])
-		*m = memoriaInterprete{it.tr.Ops[:0], it.tr.P[:0], it.tr.bufP[:0], it.tr.bufOut[:0], it.lineas.S[:0]}
+		*m = memoriaInterprete{it.tr.Ops[:0], it.tr.P[:0], it.tr.bufP[:0], it.tr.bufOut[:0], it.lineas.S[:0], it.trBase, it.trTemp}
 	}
-	it.tr, it.lineas = Trazado{}, Lineas{}
+	it.tr, it.lineas, it.trBase, it.trTemp = Trazado{}, Lineas{}, nil, nil
 	poolMemoria.Put(m)
 }
 
@@ -261,6 +264,15 @@ func (it *Interprete) pagadoUnaVez(t time.Time) {
 type covsBanda struct {
 	mu sync.Mutex
 	l  []*Cobertura
+}
+
+// apuntar deja c para devolverla al acabar la banda.
+func (b *covsBanda) apuntar(c *Cobertura) {
+	if b != nil {
+		b.mu.Lock()
+		b.l = append(b.l, c)
+		b.mu.Unlock()
+	}
 }
 
 // soltarMarcos devuelve la cobertura de los recortes de it. Solo cuando ya no queda nada por pintar con
@@ -1497,7 +1509,7 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	} else {
 		f = Solida{col.r, col.g, col.b}
 	}
-	it.dest.Componer(cov, cov.R, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	it.dest.Componer(cov, cov.R, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
 }
 
 // recortar interseca el recorte con el trazado actual.

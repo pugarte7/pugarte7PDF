@@ -40,7 +40,7 @@ func TestComponerPuntos(t *testing.T) {
 			copy(enGo.P, g.P)
 			alfa := [2]float32{1, 0.7}[vez/2%2]
 			otro.ComponerLienzo(s, alfa, modo, m, g.R)
-			g.componerPuntos(s, Identidad, alfa, modo, m, g.R)
+			g.componerPuntos(s, Identidad, alfa, modo, filtroPuntos{masc: m}, g.R)
 			for y := range n {
 				mk := make([]float32, n)
 				for i := range mk {

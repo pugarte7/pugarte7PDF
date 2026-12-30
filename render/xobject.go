@@ -42,6 +42,9 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	}
 	h.txt.tm, h.txt.tlm = Identidad, Identidad
 	h.enGlifo = it.enGlifo
+	if it.puntos > 0 {
+		h.covs = it.covs // en un azulejo, lo de dentro de los grupos acaba también con él
+	}
 	h.activos, h.trabajo, h.pisados = it.activos, it.trabajo, it.pisados
 	return h
 }
@@ -169,6 +172,8 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	}
 	if !esGrupo {
 		h := it.subinterprete(it.dest, gs, recursos)
+		h.tomarMemoria()
+		defer h.devolverMemoria()
 		h.baseFija, h.soloForma, h.soloAlfa = &ctm, it.soloForma, it.soloAlfa
 		h.recortarCaja(caja)
 		if extra != nil {
@@ -218,8 +223,11 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	}
 	g := NuevoLienzo(lim)
 	g.ko = excluye
+	g.serie = it.puntos > 0 && it.dest.serie // cada hilo tiene ya su azulejo
 	gs = it.estadoGrupo(ctm, it.gs.Rec)
 	h := it.subinterprete(g, gs, recursos)
+	h.tomarMemoria()
+	defer h.devolverMemoria()
 	h.borde, h.soloAlfa = it.borde, it.soloAlfa
 	h.baseFija = &ctm
 	h.recortarCaja(caja)
@@ -229,9 +237,9 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	h.ejecutarContenido(contenido)
 	if it.puntos > 0 && it.dest.grab == nil && !it.dest.ko && !g.ko && !g.R.Vacio() {
 		g.vaciarCola()
-		it.dest.componerPuntos(g, Matriz{1, 0, 0, 1, -float64(g.R.X0), -float64(g.R.Y0)}, it.gs.AlfaR, it.gs.Modo, it.gs.Mascara, lim.Interseca(it.dest.R))
+		it.dest.componerPuntos(g, Matriz{1, 0, 0, 1, -float64(g.R.X0), -float64(g.R.Y0)}, it.gs.AlfaR, it.gs.Modo, filtroPuntos{masc: it.gs.Mascara}, lim.Interseca(it.dest.R))
 	} else {
-		it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.gs.Mascara, lim)
+		it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.gs.Mascara.entera(), lim)
 	}
 	g.Liberar()
 }
@@ -340,6 +348,8 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	// Se dibuja el grupo con un estado limpio, sin la máscara que se está definiendo.
 	gs := estadoInicial(base, nil)
 	h := it.subinterprete(l, gs, it.recursos)
+	h.tomarMemoria()
+	defer h.devolverMemoria()
 	if f > 1 {
 		patrones := it.base().Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})
 		h.baseFija, h.puntos = &patrones, 0
@@ -350,7 +360,8 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
 	grande := lim
 	lim = l.R
-	cov := &Cobertura{R: lim, A: make([]float32, lim.W()*lim.H())}
+	cov := &Cobertura{R: lim, A: pedirCov(lim.W() * lim.H())}
+	it.covs.apuntar(cov)
 	paralelo(0, lim.H(), lim.W()*lim.H(), func(ya, yb int) {
 		ant, antTr := float32(-1), float32(0) // el último valor y lo que da en /TR: suele haber muchos seguidos iguales
 		for i := ya * lim.W(); i < yb*lim.W(); i++ {
@@ -379,7 +390,7 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	})
 	l.Liberar()
 	if f > 1 {
-		cov = cov.ampliar(f, grande)
+		cov = &Cobertura{R: grande, poca: cov}
 	}
 	return cov
 }
@@ -683,6 +694,7 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 // componer de una vez algo dibujado sin recortar.
 func (it *Interprete) mascaraConRecorte() *Cobertura {
 	rc := it.gs.Rec
+	it.gs.Mascara.entera()
 	if rc.esRect() {
 		return it.gs.Mascara
 	}

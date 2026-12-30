@@ -30,6 +30,18 @@ type pasoTramos struct {
 	cruces      crucesPorX
 }
 
+// capacidad: los elementos que caben en las listas de t.
+func (t *tramos) capacidad() int {
+	if t == nil {
+		return 0
+	}
+	n := max(cap(t.ini), cap(t.iv))
+	if t.paso != nil {
+		n = max(n, cap(t.paso.cruces.x))
+	}
+	return n
+}
+
 func (t *tramos) fila(sy int) []float64 {
 	if sy < t.sy0 || sy >= t.sy1 {
 		return nil
@@ -650,10 +662,8 @@ func (rc *Recorte) cobertura() *Cobertura {
 		rc.Cov = rc.tramos().cobertura(rc.R)
 		if rc.Cov == nil {
 			rc.Cov = &Cobertura{R: IRect{}}
-		} else if it := rc.dueño; it != nil && it.covs != nil {
-			it.covs.mu.Lock()
-			it.covs.l = append(it.covs.l, rc.Cov)
-			it.covs.mu.Unlock()
+		} else if it := rc.dueño; it != nil {
+			it.covs.apuntar(rc.Cov)
 		}
 	}
 	if rc.Cov == nil && rc.marco != nil {

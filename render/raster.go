@@ -21,6 +21,17 @@ type Cobertura struct {
 	rec *Cobertura
 	// llenas, si no es nil: por cada fila, un tramo [x0, x1) cubierto entero.
 	llenas [][2]int32
+	// poca, si no es nil: la misma con menos puntos, uno por cada puntosMascara² de esta. A está sin hacer hasta que
+	// alguien pide entera.
+	poca *Cobertura
+}
+
+// entera da c con todos sus puntos.
+func (c *Cobertura) entera() *Cobertura {
+	if c != nil && c.poca != nil {
+		c.A, c.poca = c.poca.ampliar(puntosMascara, c.R).A, nil
+	}
+	return c
 }
 
 func (c *Cobertura) retener() {

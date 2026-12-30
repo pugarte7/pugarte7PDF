@@ -57,7 +57,7 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 	h := it.subinterprete(nil, it.estadoGrupo(ctm, it.gs.Rec), recursos)
 	h.borde = it.borde
 	h.baseFija = &ctm
-	alfa, masc := it.gs.AlfaR, it.gs.Mascara
+	alfa, masc := it.gs.AlfaR, it.gs.Mascara.entera()
 	masc.retener()
 	it.dest.directo(func(d *Lienzo) {
 		g := &Lienzo{R: lim, P: tomarPix(4*lim.W()*lim.H(), false)}
@@ -111,7 +111,7 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 	}
 	h, ha := it.subinterprete(nil, it.estadoGrupo(ctm, it.gs.Rec), recursos), it.subinterprete(nil, it.estadoGrupo(ctm, it.gs.Rec), recursos)
 	ha.soloAlfa = true
-	alfa, modo, masc := it.gs.AlfaR, it.gs.Modo, it.gs.Mascara
+	alfa, modo, masc := it.gs.AlfaR, it.gs.Modo, it.gs.Mascara.entera()
 	masc.retener()
 	it.dest.directo(func(d *Lienzo) {
 		g, a := NuevoLienzo(lim), NuevoLienzo(lim)

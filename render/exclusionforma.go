@@ -19,7 +19,7 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 		return h
 	}
 	h, hf := preparar(false), preparar(true)
-	alfa, modo, masc := it.gs.AlfaR, it.gs.Modo, it.gs.Mascara
+	alfa, modo, masc := it.gs.AlfaR, it.gs.Modo, it.gs.Mascara.entera()
 	masc.retener()
 	conFondo := !aislado && modo == FNormal
 	it.dest.directo(func(d *Lienzo) {
