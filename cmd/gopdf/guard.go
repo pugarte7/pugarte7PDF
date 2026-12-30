@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/pprof"
+	"strconv"
 	"sync/atomic"
 	"time"
 )
@@ -27,6 +29,9 @@ type guard struct {
 func newGuard(size int64) *guard {
 	g := &guard{time: maxTime + time.Duration(size/perSecond)*time.Second}
 	g.start(map[string]any{"paso": "abrir"})
+	if mb, err := strconv.Atoi(os.Getenv("GOPDF_MAXMB")); err == nil { // to profile what the guard cuts
+		maxMemory = uint64(mb) << 20
+	}
 	go g.watch()
 	return g
 }
@@ -52,6 +57,7 @@ func (g *guard) watch() {
 				step[k] = v
 			}
 			evento(step)
+			pprof.StopCPUProfile()
 			os.Exit(1)
 		}
 	}
