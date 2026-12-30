@@ -546,7 +546,11 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		} else {
 			w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
-			dec = nil // solo cuenta en una /ImageMask (7.4.9)
+			// Fuera de una /ImageMask no cuenta (7.4.9), salvo en las tintas: un JPX las guarda como grises, al revés, y los PDF de verdad
+			// les dan la vuelta con él.
+			if _, tintas := esp.(*esSeparacion); !tintas {
+				dec = nil
+			}
 			r = bytes.NewReader(jp.px)
 			enMemoria = jp.px
 		}

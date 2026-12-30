@@ -48,6 +48,22 @@ func TestJPXDecodeEntryIsIgnored(t *testing.T) {
 	}
 }
 
+// A JPX has no colour space for tints: they are stored as grey, where 0 is black, and it is /Decode that turns them over. Real files
+// need it, and every reader does it.
+func TestJPXDecodeOfTints(t *testing.T) {
+	b := leerPrueba(t, "gris.j2k")
+	const space = "/ColorSpace [%s /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [%s] /C1 [%s] /N 1 >>] %s"
+	for _, name := range []string{"/Separation /Spot", "/DeviceN [/Spot]"} {
+		for _, side := range []int{83, 20} {
+			got := drawJPX(t, 83, 61, side, fmt.Sprintf(space, name, "0 0 0 0", ".8 .2 0 0", "/Decode [1 0]"), b)
+			want := drawJPX(t, 83, 61, side, fmt.Sprintf(space, name, ".8 .2 0 0", "0 0 0 0", ""), b)
+			if n := far(got, want); n > 1 {
+				t.Errorf("%s at %d: %d", name, side, n)
+			}
+		}
+	}
+}
+
 // Indices have no mean: a reduced image takes the mean of their colours. stripes.j2k has two columns of 0 and two of 2.
 func TestReducedJPXIndices(t *testing.T) {
 	b := fixture(t, "stripes.j2k")
