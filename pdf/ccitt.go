@@ -134,6 +134,8 @@ type lectorCCITT struct {
 	fila     []byte
 	pend     []byte
 	hechas   int
+	conEOL   bool // la fila anterior empezaba por un EOL
+	dudosa   bool // y estaba dañada, o depende de una que lo estaba
 	agotado  bool // los datos se acabaron o son malos: el resto de filas sale en blanco
 	fin      bool
 }
@@ -175,6 +177,14 @@ func NuevoLectorCCITT(r io.Reader, p Dict, d *Doc, ancho, alto int) (io.Reader, 
 	if ancho <= 0 {
 		ancho = z.cols
 	}
+	// Si los datos empiezan por un EOL lo llevan todas las filas, lo diga /EndOfLine o no. T.6 no los tiene: ahí hacen falta las
+	// dos cosas.
+	if primero := z.finDeLinea(); z.k < 0 {
+		z.eol = z.eol && primero
+	} else {
+		z.eol = z.eol || primero
+	}
+	z.bit = 0
 	z.salida = (ancho + 7) / 8
 	z.fila = make([]byte, (max(ancho, z.cols)+7)/8)
 	z.pend = z.fila[:0]
@@ -296,7 +306,11 @@ func (z *lectorCCITT) finDeBloque() bool {
 			return false
 		}
 	}
-	return z.bitEn(b+11) == 1
+	b += 11
+	for i := 0; z.alinear && i < 7 && z.bitEn(b) == 0; i++ {
+		b++ // también el segundo puede ir alineado
+	}
+	return z.bitEn(b) == 1
 }
 
 // añadir agrega un cambio de color en x (dos cambios en el mismo sitio se anulan).
@@ -423,11 +437,16 @@ func (z *lectorCCITT) decodificarFila() error {
 	if z.finDeBloque() {
 		return io.EOF
 	}
-	// Sin EOL, con /EncodedByteAlign cada fila empieza en byte. Con EOL, sus ceros de relleno ya alinean.
-	if z.alinear && !z.eol {
-		z.bit = (z.bit + 7) &^ 7
+	// Con /EncodedByteAlign la fila empieza en byte. Su EOL se busca antes solo si los datos los llevan: los ceros de alinear y
+	// los de un código también parecen uno.
+	antes := z.conEOL
+	z.conEOL = z.eol && z.finDeLinea()
+	if !z.conEOL {
+		if z.alinear {
+			z.bit = (z.bit + 7) &^ 7
+		}
+		z.conEOL = z.finDeLinea()
 	}
-	z.finDeLinea()
 	if z.bit >= z.nbits {
 		return io.EOF
 	}
@@ -436,10 +455,60 @@ func (z *lectorCCITT) decodificarFila() error {
 		dosD = z.ver(1) == 0
 		z.bit++
 	}
+	ini, err := z.bit, error(nil)
 	if dosD {
-		return z.fila2D()
+		err = z.fila2D()
+	} else {
+		err = z.fila1D()
 	}
-	return z.fila1D()
+	if z.k < 0 {
+		return err
+	}
+	if err == nil && antes && z.conEOL && !z.sigueEOL() {
+		// Cada fila lleva su EOL y esta no acaba donde el siguiente: le sobran píxeles o, si parte de una dudosa, está mal.
+		if !dosD || !z.dudosa {
+			z.irAEOL(z.bit)
+		} else {
+			err = errCCITT
+		}
+	}
+	if err != errCCITT || !z.irAEOL(ini) {
+		z.dudosa = z.dudosa && dosD
+		return err
+	}
+	// Dañada: se repite la anterior o, si tampoco es de fiar, va en blanco, y se sigue por el EOL (tabla 11,
+	// DamagedRowsBeforeError).
+	z.cur = z.cur[:0]
+	if !z.dudosa {
+		z.cur = append(z.cur, z.ref...)
+	}
+	z.dudosa = true
+	return nil
+}
+
+// sigueEOL dice si aquí viene un EOL, con ceros de relleno delante o sin ellos, o ya no hay nada más que ceros.
+func (z *lectorCCITT) sigueEOL() bool {
+	b := z.bit
+	for b < z.nbits && z.bitEn(b) == 0 {
+		b++
+	}
+	return b-z.bit >= 11 || b >= z.nbits
+}
+
+// irAEOL va al primer EOL que hay desde el bit b; si no hay ninguno, se queda donde está.
+func (z *lectorCCITT) irAEOL(b int) bool {
+	for ceros := 0; b < z.nbits; b++ {
+		if z.bitEn(b) == 0 {
+			ceros++
+			continue
+		}
+		if ceros >= 11 {
+			z.bit = b - 11
+			return true
+		}
+		ceros = 0
+	}
+	return false
 }
 
 // empaquetar pasa z.cur a bits: blanco 1 y negro 0 salvo con /BlackIs1.

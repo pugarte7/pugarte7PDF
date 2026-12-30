@@ -12,7 +12,7 @@ import (
 	"gopdf/pdf"
 )
 
-// El índice de los rangos de códigos dice lo mismo que mirarlos uno a uno.
+// El índice de los rangos de códigos dice lo mismo que mirarlos uno a uno (9.7.6.3).
 func TestIndiceEspacios(t *testing.T) {
 	g := rand.New(rand.NewSource(4))
 	for range 200 {
@@ -30,20 +30,26 @@ func TestIndiceEspacios(t *testing.T) {
 		}
 		ix := indexarEspacios(l)
 		for range 300 {
-			n, v, si := 1+g.Intn(4), uint32(0), false
-			for range n {
-				v = v<<8 | uint32(g.Intn(6))
+			s := make([]byte, 1+g.Intn(6))
+			for i := range s {
+				s[i] = byte(g.Intn(6))
 			}
+			// iguales: los octetos del principio que admite el mejor rango; entero, si son todos los de su código.
+			n, iguales, entero := 5, -1, false
 			for _, e := range l {
-				d := e.n == n
-				for k := range n {
-					x := v >> (8 * k) & 255
-					d = d && x >= e.lo>>(8*k)&255 && x <= e.hi>>(8*k)&255
+				k := 0
+				for ; k < e.n && k < len(s); k++ {
+					if d := 8 * (e.n - 1 - k); uint32(s[k]) < e.lo>>d&255 || uint32(s[k]) > e.hi>>d&255 {
+						break
+					}
 				}
-				si = si || d
+				si := k == e.n
+				if si && !entero || si == entero && (si || k == iguales) && e.n < n || !si && !entero && k > iguales {
+					n, iguales, entero = e.n, k, si
+				}
 			}
-			if ix.tiene(n, v) != si {
-				t.Fatalf("%d octetos, %x: %v", n, v, !si)
+			if m, si := ix.largo(s); m != n || si != entero {
+				t.Fatalf("%x: %d octetos, %v; quiero %d, %v (%v)", s, m, si, n, entero, l)
 			}
 		}
 	}

@@ -160,7 +160,9 @@ func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {
 	if s == nil {
 		return nil, errors.New("stream nulo")
 	}
-	s = d.soloFlate(s)
+	if tope >= s.Tope() { // si no, mejor leer de cada filtro lo justo
+		s = d.soloFlate(s)
+	}
 	// Atajos: un único FlateDecode sin predictor, con el inflador propio, o un ASCII85Decode grande, entre los núcleos.
 	if fs, ps := d.filtros(s); len(fs) == 1 {
 		switch fs[0] {

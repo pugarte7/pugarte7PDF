@@ -15,7 +15,7 @@ type texto struct {
 	logTiras                  uint
 	simbolos                  []*mapa
 	largoID                   int
-	ids                       *tabla
+	ids                       *tabla // con Huffman; si no hay, todos los códigos son de largoID bits
 	defecto                   bool
 	op                        operador
 	esquina                   int // 0 abajo izquierda, 1 arriba izquierda, 2 abajo derecha, 3 arriba derecha
@@ -69,10 +69,13 @@ func (p *texto) decodificar(q *deco, m *mapa, t *arit, l *lector, cx *ctxTexto, 
 				}
 			}
 			var id int
-			if p.huff {
-				id = p.ids.valor(l)
-			} else {
+			switch {
+			case !p.huff:
 				id = t.identidad(cx.id, p.largoID)
+			case p.ids == nil:
+				id = int(l.bits(p.largoID))
+			default:
+				id = p.ids.valor(l)
 			}
 			if id >= len(p.simbolos) || p.simbolos[id] == nil {
 				panic(errMal)
@@ -217,11 +220,6 @@ func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) []*mapa {
 			if p.huff {
 				r.fs, r.ds, r.dt, r.rsize = normas[6], normas[8], normas[11], normas[1]
 				r.rdw, r.rdh, r.rdx, r.rdy = normas[15], normas[15], normas[15], normas[15]
-				ls := make([]linea, fin)
-				for i := range ls {
-					ls[i] = linea{largo: largoID, base: i}
-				}
-				r.ids = nuevaTabla(ls)
 			}
 			m := nuevoMapa(ancho, alto)
 			r.decodificar(q, m, t, l, cx, cxR)

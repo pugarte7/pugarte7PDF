@@ -96,12 +96,16 @@ func TestLeerAUnicode(t *testing.T) {
 		"2 beginbfrange <0010> <0012> <0061> <0020> <0021> [<0078> <0079>] endbfrange")}
 	m := leerAUnicode(&pdf.Doc{}, s, &cmap{identico: true})
 	for c, r := range map[int]rune{3: 'A', 4: 0x1F600, 0x10: 'a', 0x12: 'c', 0x20: 'x', 0x21: 'y'} {
-		if m[c] != r {
-			t.Errorf("%#x: %q, y es %q", c, m[c], r)
+		if m.runa(c) != r {
+			t.Errorf("%#x: %q, y es %q", c, m.runa(c), r)
 		}
 	}
-	if len(m) != 7 {
-		t.Errorf("%d códigos: %v", len(m), m)
+	n := 0
+	for _, e := range m {
+		n += int(e.hi-e.lo) + 1
+	}
+	if n != 7 {
+		t.Errorf("%d códigos: %v", n, m)
 	}
 }
 

@@ -2,6 +2,7 @@ package jbig2
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math/rand"
 	"os"
@@ -575,7 +576,7 @@ func ponerIDs(e *escritor, n int, desigual bool) *tabla {
 
 func TestDecodificar(t *testing.T) {
 	for _, c := range casos() {
-		im, err := Decodificar(c.pagina, c.globales, 0)
+		im, err := Decodificar(c.pagina, c.globales, 0, 0)
 		if err != nil {
 			t.Errorf("%s: %v", c.nombre, err)
 		}
@@ -587,7 +588,12 @@ func TestDecodificar(t *testing.T) {
 			continue
 		}
 		mal := 0
-		m := &mapa{im.W, im.H, im.Paso, im.B}
+		m := &mapa{im.W, im.H, im.Paso / 8, nil}
+		for y := range im.H {
+			for k := range m.paso {
+				m.b = append(m.b, binary.BigEndian.Uint64(im.Fila(y)[8*k:]))
+			}
+		}
 		for i := range im.W * im.H {
 			if m.punto(i%im.W, i/im.W) != c.quiero.punto(i%im.W, i/im.W) {
 				mal++
@@ -657,7 +663,7 @@ func TestRotos(t *testing.T) {
 				p = p[:r.Intn(len(p))]
 			}
 			ini := time.Now()
-			Decodificar(p, g, 200)
+			Decodificar(p, g, 0, 200)
 			if d := time.Since(ini); d > 8*time.Second {
 				t.Errorf("%s, cambio %d: %v", c.nombre, k, d)
 			}

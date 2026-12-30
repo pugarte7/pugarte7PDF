@@ -6,9 +6,9 @@ import (
 	"io"
 )
 
-// leerJBIG2 decodifica una imagen JBIG2Decode (ISO 32000 7.4.7) y la da como si fuera cruda: un bit por muestra, con el
-// negro a 0, h filas de w muestras. Lo que la página no cubra queda blanco.
-func leerJBIG2(d *pdf.Doc, s *pdf.Stream, w, h int) []byte {
+// leerJBIG2 decodifica una imagen JBIG2Decode (ISO 32000 7.4.7) de w x h muestras. Da solo lo que ocupa su página, que
+// /Width y /Height pueden decir lo que quieran, con el negro a 1: así lo que la página no cubre, blanco, son ceros.
+func leerJBIG2(d *pdf.Doc, s *pdf.Stream, w, h int) *filasBits {
 	r, err := d.Lector(s)
 	if err != nil {
 		return nil
@@ -22,25 +22,34 @@ func leerJBIG2(d *pdf.Doc, s *pdf.Stream, w, h int) []byte {
 			}
 		}
 	}
-	im, err := jbig2.Decodificar(raw, comunes, h)
+	im, err := jbig2.Decodificar(raw, comunes, w, h)
 	if err != nil {
 		return nil
 	}
-	paso := (w + 7) / 8
-	o := make([]byte, paso*h)
-	for y := range h {
-		f := o[y*paso : (y+1)*paso]
-		var g []uint64
-		if y < im.H {
-			g = im.B[y*im.Paso : (y+1)*im.Paso]
-		}
-		for i := range f {
-			var v byte
-			if k := i >> 3; k < len(g) {
-				v = byte(g[k] >> (56 - 8*uint(i&7)))
-			}
-			f[i] = ^v
-		}
+	return &filasBits{w: min(w, im.W), h: min(h, im.H), ceros: true, de: im.Fila, ocupa: im.Octetos}
+}
+
+// asomar deja solo lo que cae en v.
+func (f *filasBits) asomar(v ventana) {
+	de := f.de
+	f.w, f.h = min(max(f.w-v.x0, 0), v.x1-v.x0), min(max(f.h-v.y0, 0), v.y1-v.y0)
+	if f.w == 0 {
+		f.h = 0
 	}
-	return o
+	f.de = func(y int) []byte { return de(y + v.y0)[v.x0/8:] }
+}
+
+// crudas da las filas enteras, de paso octetos, como en una imagen sin comprimir: con el negro a 0.
+func (f *filasBits) crudas(paso int) *filasImagen {
+	return &filasImagen{n: 1, paso: paso, nueva: func() func(int, []byte) {
+		return func(y int, dst []byte) {
+			clear(dst)
+			if y < f.h {
+				copy(dst, f.fila(y))
+			}
+			for i := range dst {
+				dst[i] = ^dst[i]
+			}
+		}
+	}}
 }
