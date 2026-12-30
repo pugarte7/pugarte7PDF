@@ -78,7 +78,7 @@ type Lineas struct {
 	// en paralelo, sin copiarlos a S). Solo los lee el rasterizador; quien encola mira NSegs.
 	Trozos [][]float64
 	// Memoria de trabajo de circulo (aparte: no hace falta ponerla a cero en cada llamada).
-	tmp    *[128]float64
+	tmp    *[2*maxLados + 8]float64
 	limpio []float64 // memoria de trabajo de trazarPoli
 	// directa: si no es nil, los segmentos se suman ahí en vez de añadirse (ver trazarDirecto).
 	directa *areasDirectas

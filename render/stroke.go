@@ -469,9 +469,6 @@ func poligono(l *Lineas, m Matriz, p []float64) {
 	}
 	// Los vértices se transforman según se usan (sin arrays en la pila, que habría que poner a cero en
 	// cada llamada; da lo mismo: la misma cuenta para cada vértice).
-	if n > 64 {
-		n = 64
-	}
 	if area >= 0 {
 		x0, y0 := m.Aplicar(p[0], p[1])
 		xa, ya := x0, y0
@@ -497,17 +494,22 @@ func poligono(l *Lineas, m Matriz, p []float64) {
 	}
 }
 
-func circulo(l *Lineas, m Matriz, cx, cy, r, esc float64) {
-	rd := r * esc
-	n := 8
-	if rd > 2 {
-		n = int(min(60, math.Ceil(math.Pi/math.Acos(max(-1, 1-0.1/rd)))))
-		if n < 8 {
-			n = 8
-		}
+// maxLados: lados de un círculo, como mucho. Llega para que uno de 1100 píxeles de radio se separe del de verdad una
+// décima de píxel.
+const maxLados = 240
+
+// ladosCirculo: en cuántos lados se parte un círculo de radio rd píxeles.
+func ladosCirculo(rd float64) int {
+	if rd <= 2 {
+		return 8
 	}
+	return max(8, int(min(maxLados, math.Ceil(math.Pi/math.Acos(max(-1, 1-0.1/rd))))))
+}
+
+func circulo(l *Lineas, m Matriz, cx, cy, r, esc float64) {
+	n := ladosCirculo(r * esc)
 	if l.tmp == nil {
-		l.tmp = new([128]float64)
+		l.tmp = new([2*maxLados + 8]float64)
 	}
 	p := l.tmp
 	for k := 0; k < n; k++ {
@@ -516,6 +518,33 @@ func circulo(l *Lineas, m Matriz, cx, cy, r, esc float64) {
 		p[2*k+1] = cy + r*math.Sin(a)
 	}
 	poligono(l, m, p[:2*n])
+}
+
+// porcion pinta la parte de un círculo que hay al girar de (ax, ay) a (bx, by), vistos desde su centro, por el lado que
+// diga signo. Es una unión redonda (tabla 55): el círculo entero asomaría por detrás si el trazo empieza o acaba junto
+// a la esquina.
+func porcion(l *Lineas, m Matriz, cx, cy, ax, ay, bx, by, signo, r, esc float64) {
+	giro := math.Atan2(math.Abs(ax*by-ay*bx), ax*bx+ay*by)
+	n := int(math.Ceil(giro / (2 * math.Pi) * float64(ladosCirculo(r*esc))))
+	if l.tmp == nil {
+		l.tmp = new([2*maxLados + 8]float64)
+	}
+	p := append(l.tmp[:0], cx, cy, cx+ax, cy+ay)
+	if n > 1 {
+		sen, cos := math.Sincos(signo * giro / float64(n))
+		for x, y := ax, ay; n > 1; n-- {
+			x, y = x*cos-y*sen, x*sen+y*cos
+			p = append(p, cx+x, cy+y)
+		}
+	}
+	poligono(l, m, append(p, cx+bx, cy+by))
+}
+
+// remate pinta el medio círculo del extremo (x, y) de un trazo que viene de (dx, dy).
+func remate(l *Lineas, m Matriz, x, y, dx, dy, hw, esc float64) {
+	dx, dy = x-dx, y-dy
+	k := hw / math.Hypot(dx, dy)
+	porcion(l, m, x, y, -dy*k, dx*k, dy*k, -dx*k, -1, hw, esc)
 }
 
 // radioPunto: radio (en píxeles) a partir del cual el punto de un trazo de longitud cero es un círculo de
@@ -626,17 +655,17 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 		if math.Abs(cruz) < 1e-12 && d0x*d1x+d0y*d1y > 0 {
 			return
 		}
+		// Lado exterior.
+		s := 1.0
+		if cruz > 0 {
+			s = -1
+		}
+		n0x, n0y := -d0y*hw*s, d0x*hw*s
+		n1x, n1y := -d1y*hw*s, d1x*hw*s
 		switch e.Join {
 		case 1:
-			circulo(l, m, px, py, hw, esc)
+			porcion(l, m, px, py, n0x, n0y, n1x, n1y, -s, hw, esc)
 		default:
-			// Lado exterior.
-			s := 1.0
-			if cruz > 0 {
-				s = -1
-			}
-			n0x, n0y := -d0y*hw*s, d0x*hw*s
-			n1x, n1y := -d1y*hw*s, d1x*hw*s
 			if e.Join == 0 {
 				cosT := d0x*d1x + d0y*d1y
 				// razón de inglete = 1/sin(theta/2), con theta el ángulo entre los segmentos
@@ -667,8 +696,8 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 			join(k)
 		}
 		if e.Cap == 1 {
-			circulo(l, m, pts[0], pts[1], hw, esc)
-			circulo(l, m, pts[2*n-2], pts[2*n-1], hw, esc)
+			remate(l, m, pts[0], pts[1], pts[2], pts[3], hw, esc)
+			remate(l, m, pts[2*n-2], pts[2*n-1], pts[2*n-4], pts[2*n-3], hw, esc)
 		}
 	}
 }
