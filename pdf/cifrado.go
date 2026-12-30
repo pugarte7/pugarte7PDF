@@ -284,40 +284,42 @@ func (c *cifrado) bytes(b []byte, n, g int, m metodoCifrado) []byte {
 	return out
 }
 
-// objeto descifra las cadenas y el stream del objeto o, que es el n g.
-func (c *cifrado) objeto(o any, n, g int) any {
+// objeto descifra las cadenas y el stream del objeto o, que es el n g. sinStms: ver longitud.
+func (c *cifrado) objeto(d *Doc, o any, n, g int, sinStms bool) any {
 	switch v := o.(type) {
 	case String:
 		return String(c.bytes([]byte(v), n, g, c.str))
 	case Array:
 		for i := range v {
-			v[i] = c.objeto(v[i], n, g)
+			v[i] = c.objeto(d, v[i], n, g, sinStms)
 		}
 	case Dict:
 		for k := range v {
-			v[k] = c.objeto(v[k], n, g)
+			v[k] = c.objeto(d, v[k], n, g, sinStms)
 		}
 	case *Stream:
 		t, _ := v.Dict["Type"].(Name)
 		if t == "XRef" {
 			return v
 		}
-		c.objeto(v.Dict, n, g)
+		c.objeto(d, v.Dict, n, g, sinStms)
 		m := c.stm
 		if t == "Metadata" && c.metaEnClaro {
 			m = cifNinguno
 		}
-		// Un filtro /Crypt propio manda sobre el del documento.
-		f, prm := v.Dict["Filter"], v.Dict["DecodeParms"]
+		// Un filtro /Crypt propio manda sobre el del documento. Lo que vaya por referencia se lee como un /Length: por Resolver,
+		// un filtro que lleva al propio stream no acabaría.
+		valor := func(o any) any { return d.longitud(o, sinStms) }
+		f, prm := valor(v.Dict["Filter"]), valor(v.Dict["DecodeParms"])
 		if a, ok := f.(Array); ok && len(a) > 0 {
-			f = a[0]
+			f = valor(a[0])
 			if p, ok := prm.(Array); ok && len(p) > 0 {
-				prm = p[0]
+				prm = valor(p[0])
 			}
 		}
 		if f == Name("Crypt") {
 			p, _ := prm.(Dict)
-			nm, _ := p["Name"].(Name)
+			nm, _ := valor(p["Name"]).(Name)
 			m = c.filtroCF[nm]
 		}
 		v.Raw = c.bytes(v.Raw, n, g, m)

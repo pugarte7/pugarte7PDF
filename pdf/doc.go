@@ -642,7 +642,7 @@ func (d *Doc) leerDirecto(n int, sinStms bool) any {
 		s.Ref = Ref{n, 0}
 	}
 	if d.cif != nil && n != d.cif.num {
-		o = d.cif.objeto(o, n, gen)
+		o = d.cif.objeto(d, o, n, gen, sinStms)
 	}
 	return o
 }
