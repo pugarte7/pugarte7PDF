@@ -178,7 +178,7 @@ func (d *Doc) leerXref() error {
 	}
 	vistos := map[int]bool{}
 	pos := o
-	for n := 0; n < 1000; n++ {
+	for {
 		if vistos[pos] {
 			d.sinTabla = true
 			break

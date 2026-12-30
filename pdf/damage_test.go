@@ -55,3 +55,15 @@ func TestPredictorShortRow(t *testing.T) {
 		}
 	}
 }
+
+// A file can have been updated any number of times.
+func TestThousandsOfUpdates(t *testing.T) {
+	f := newFile().page(150, "")
+	x := f.table("", 1, 2, 3)
+	for range 3000 {
+		x = f.table(fmt.Sprintf("/Prev %d", x))
+	}
+	if w := widthOf(t, f.end(x)); w != 150 {
+		t.Errorf("a page %v wide, want 150", w)
+	}
+}
