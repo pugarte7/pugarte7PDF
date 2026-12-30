@@ -85,7 +85,7 @@ func (l *lectorFuncion) deDatos(o, k any) *funcionLeida {
 		}
 		v.f = leerMuestreada(d, st, dom, rng)
 		if m, ok := v.f.(*funcMuestreada); ok {
-			v.datos = 8 * len(m.muestras)
+			v.datos = len(m.datos)
 		}
 		return v
 	}, func(v *funcionLeida) { c.marcar(&v.usada) })
@@ -281,67 +281,83 @@ type funcMuestreada struct {
 	tam                []int
 	bps                int
 	n                  int
-	muestras           []float64
+	datos              []byte // tal cual: pueden ser muchos menos de los que dice tam, o unos cuantos megas
+	maxv               float64
 }
+
+// maxMuestras: valores de la tabla de una función.
+const maxMuestras = 1 << 26
 
 func leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) Funcion {
 	dic := st.Dict
-	tam := []int{}
-	for _, v := range d.Nums(dic["Size"]) {
-		tam = append(tam, int(v))
-	}
 	m := len(dom) / 2
 	n := len(rng) / 2
+	tam := []int{}
+	for _, v := range numsHasta(d, dic["Size"], m) {
+		tam = append(tam, int(v))
+	}
 	if m == 0 || n == 0 || len(tam) < m {
 		return nil
 	}
 	bps, _ := pdf.Int(d.Resolver(dic["BitsPerSample"]))
-	if bps <= 0 {
+	switch bps {
+	case 1, 2, 4, 8, 12, 16, 24, 32:
+	default:
 		return nil
 	}
-	enc := d.Nums(dic["Encode"])
+	enc := numsHasta(d, dic["Encode"], 2*m)
 	if len(enc) < 2*m {
 		enc = nil
-		for _, t := range tam[:m] {
+		for _, t := range tam {
 			enc = append(enc, 0, float64(t-1))
 		}
 	}
-	dec := d.Nums(dic["Decode"])
+	dec := numsHasta(d, dic["Decode"], 2*n)
 	if len(dec) < 2*n {
 		dec = rng
 	}
-	datos, err := pdf.DecodificarAcotado(st, d)
-	if err != nil {
-		return nil
-	}
 	total := n
-	for _, t := range tam[:m] {
-		if t <= 0 {
+	for _, t := range tam {
+		if t <= 0 || t > maxMuestras/total {
 			return nil
 		}
 		total *= t
-		if total > 1<<26 {
-			return nil
-		}
 	}
-	mu := make([]float64, total)
-	maxv := math.Pow(2, float64(bps)) - 1
-	pos := 0
-	for i := 0; i < total; i++ {
-		var v uint64
-		for b := 0; b < bps; b++ {
-			byteI := pos >> 3
-			bit := uint64(0)
-			if byteI < len(datos) {
-				bit = uint64(datos[byteI]>>(7-uint(pos&7))) & 1
-			}
-			v = v<<1 | bit
-			pos++
-		}
-		mu[i] = float64(v) / maxv
+	largo := (total*bps + 7) / 8
+	datos, err := pdf.DecodificarHasta(st, d, min(largo, st.Tope()))
+	if err != nil {
+		return nil
 	}
-	return &funcMuestreada{dom: dom, rng: rng, enc: enc, dec: dec, tam: tam[:m], bps: bps, n: n, muestras: mu}
+	return &funcMuestreada{dom: dom, rng: rng, enc: enc, dec: dec, tam: tam, bps: bps, n: n,
+		datos: datos[:min(len(datos), largo)], maxv: float64(uint64(1)<<bps - 1)}
 }
+
+// muestra da la i, de 0 a 1. Lo que falta en los datos vale 0.
+func (f *funcMuestreada) muestra(i int) float64 {
+	if f.bps == 8 && i < len(f.datos) {
+		return deOcteto[f.datos[i]]
+	}
+	return f.muestraBits(i)
+}
+
+func (f *funcMuestreada) muestraBits(i int) float64 {
+	pos, fin := i*f.bps, (i+1)*f.bps
+	var v uint64
+	for k := pos >> 3; k < (fin+7)>>3; k++ {
+		v <<= 8
+		if k < len(f.datos) {
+			v |= uint64(f.datos[k])
+		}
+	}
+	return float64(v>>(-fin&7)&(1<<f.bps-1)) / f.maxv
+}
+
+var deOcteto = func() (t [256]float64) {
+	for i := range t {
+		t[i] = float64(i) / 255
+	}
+	return
+}()
 
 func (f *funcMuestreada) NumSalidas() int { return f.n }
 func (f *funcMuestreada) Eval(in, out []float64) {
@@ -390,7 +406,7 @@ func (f *funcMuestreada) Eval(in, out []float64) {
 			continue
 		}
 		for j := 0; j < f.n && j < len(out); j++ {
-			out[j] += peso * f.muestras[off*f.n+j]
+			out[j] += peso * f.muestra(off*f.n+j)
 		}
 	}
 	for j := 0; j < f.n && j < len(out); j++ {
@@ -444,7 +460,7 @@ func (f *funcMuestreada) evalSimplex(in, out []float64) {
 			sig = ejes[k].frac
 		}
 		for j := range n {
-			out[j] += (ant - sig) * f.muestras[off*f.n+j]
+			out[j] += (ant - sig) * f.muestra(off*f.n+j)
 		}
 		if k < len(ejes) {
 			off += ejes[k].paso
