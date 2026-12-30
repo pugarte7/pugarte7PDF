@@ -40,6 +40,9 @@ type Caches struct {
 
 	estadoCapas *estadoCapas
 
+	muInflado sync.Mutex
+	inflado   atomic.Int64 // lo gastado de maxInflado en esta página
+
 	pag    uint32 // páginas empezadas (ver nuevaPagina)
 	vez    uint32 // usos de las entradas (ver marcar)
 	nuevos int    // octetos guardados desde que se miró si sobraban (ver guardado)
@@ -211,6 +214,7 @@ func (c *Caches) guardado(v any) {
 // nuevaPagina se llama al empezar a dibujar una página: si las cachés pasan de maxBytesCaches suelta lo que hace más
 // páginas que no se usa. Lo de la página anterior se queda siempre: es lo que hace falta al volver a dibujarla (zoom).
 func (c *Caches) nuevaPagina() {
+	c.inflado.Store(0)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	peso := map[uint32]int{}
@@ -235,6 +239,31 @@ func (c *Caches) nuevaPagina() {
 		}
 	}
 	c.pag++
+}
+
+// maxInflado: lo que se lee en cada página de los streams que se comprimen más de vecesInflado veces, además de eso y de
+// sobraInflado. Ninguno de verdad llega ahí, y con un tope para cada uno cien bombas de 1 KB cuestan cien veces lo que una.
+var maxInflado = 256 << 20
+
+const (
+	vecesInflado = 100
+	sobraInflado = 64 << 10
+)
+
+// inflar da los datos de s, hasta tope octetos, a quien los lee enteros: una malla, un perfil, una función.
+func (c *Caches) inflar(d *pdf.Doc, s *pdf.Stream, tope int) ([]byte, error) {
+	suyo := min(tope, sobraInflado+vecesInflado*len(s.Raw))
+	b, err := pdf.DecodificarHasta(s, d, suyo)
+	if err != nil || len(b) < suyo || suyo == tope {
+		return b, err
+	}
+	c.muInflado.Lock() // las que se pasan, de una en una: cada una puede ocupar cien megas
+	defer c.muInflado.Unlock()
+	if queda := maxInflado - int(c.inflado.Load()); queda > 0 {
+		b, err = pdf.DecodificarHasta(s, d, min(tope, suyo+queda))
+		c.inflado.Add(int64(max(0, len(b)-suyo)))
+	}
+	return b, err
 }
 
 func NuevasCaches() *Caches {

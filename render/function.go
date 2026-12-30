@@ -78,12 +78,12 @@ func (l *lectorFuncion) deDatos(o, k any) *funcionLeida {
 		v := &funcionLeida{juntas: 1, niveles: 1}
 		dom, rng := numsHasta(d, st.Dict["Domain"], maxNumerosFuncion), numsHasta(d, st.Dict["Range"], maxNumerosFuncion)
 		if tipo == 4 {
-			if b, err := pdf.DecodificarAcotado(st, d); err == nil {
+			if b, err := c.inflar(d, st, st.Tope()); err == nil {
 				v.f = CompilarPS(b, dom, rng)
 			}
 			return v
 		}
-		v.f = leerMuestreada(d, st, dom, rng)
+		v.f = c.leerMuestreada(d, st, dom, rng)
 		if m, ok := v.f.(*funcMuestreada); ok {
 			v.datos = len(m.datos)
 		}
@@ -378,7 +378,7 @@ type funcMuestreada struct {
 // maxMuestras: valores de la tabla de una función.
 const maxMuestras = 1 << 26
 
-func leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) Funcion {
+func (c *Caches) leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) Funcion {
 	dic := st.Dict
 	m := len(dom) / 2
 	n := len(rng) / 2
@@ -414,7 +414,7 @@ func leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) Funcion {
 		total *= t
 	}
 	largo := (total*bps + 7) / 8
-	datos, err := pdf.DecodificarHasta(st, d, min(largo, st.Tope()))
+	datos, err := c.inflar(d, st, min(largo, st.Tope()))
 	if err != nil {
 		return nil
 	}

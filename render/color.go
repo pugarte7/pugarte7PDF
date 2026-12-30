@@ -514,7 +514,7 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 // conPerfil da el espacio con que se pinta un ICCBased: el del perfil s o, si no se entiende, el alternativo o el de dispositivo.
 func (l *lectorEspacio) conPerfil(s *pdf.Stream, prof int) EspacioColor {
 	n, _ := pdf.Int(l.d.Resolver(s.Dict["N"]))
-	if e := espacioICC(l.d, s, n); e != nil {
+	if e := l.c.espacioICC(l.d, s, n); e != nil {
 		return e
 	}
 	if alt := s.Dict["Alternate"]; alt != nil {

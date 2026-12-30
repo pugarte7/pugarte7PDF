@@ -89,7 +89,7 @@ func TestSampledFunctionMemory(t *testing.T) {
 	st := &pdf.Stream{Raw: []byte{255, 51, 0, 102}, Dict: pdf.Dict{"BitsPerSample": 8, "Size": pdf.Array{1 << 22}}}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	f := leerMuestreada(&pdf.Doc{}, st, []float64{0, 1<<22 - 1}, []float64{0, 1})
+	f := NuevasCaches().leerMuestreada(&pdf.Doc{}, st, []float64{0, 1<<22 - 1}, []float64{0, 1})
 	runtime.ReadMemStats(&after)
 	if f == nil {
 		t.Fatal("not read")
@@ -111,7 +111,7 @@ func TestBitsPerSample(t *testing.T) {
 	rand.New(rand.NewSource(1)).Read(data)
 	for bits := range 40 {
 		st := &pdf.Stream{Raw: data[:61], Dict: pdf.Dict{"BitsPerSample": bits, "Size": pdf.Array{7, 3}}}
-		f := leerMuestreada(&pdf.Doc{}, st, []float64{0, 6, 0, 2}, []float64{0, 1, 0, 1})
+		f := NuevasCaches().leerMuestreada(&pdf.Doc{}, st, []float64{0, 6, 0, 2}, []float64{0, 1, 0, 1})
 		if valid := slices.Contains([]int{1, 2, 4, 8, 12, 16, 24, 32}, bits); (f != nil) != valid {
 			t.Fatalf("%d bits: valid %v", bits, f != nil)
 		}
@@ -134,7 +134,7 @@ func TestBitsPerSample(t *testing.T) {
 		}
 	}
 	for _, bits := range []int{-8, 64, 1 << 31, math.MaxInt} {
-		if leerMuestreada(&pdf.Doc{}, &pdf.Stream{Raw: data, Dict: pdf.Dict{"BitsPerSample": bits, "Size": pdf.Array{2}}}, []float64{0, 1}, []float64{0, 1}) != nil {
+		if NuevasCaches().leerMuestreada(&pdf.Doc{}, &pdf.Stream{Raw: data, Dict: pdf.Dict{"BitsPerSample": bits, "Size": pdf.Array{2}}}, []float64{0, 1}, []float64{0, 1}) != nil {
 			t.Errorf("%d bits: valid", bits)
 		}
 	}

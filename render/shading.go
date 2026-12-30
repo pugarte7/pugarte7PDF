@@ -573,7 +573,7 @@ type mallaClave struct {
 func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Lienzo {
 	d := it.doc
 	t0 := time.Now()
-	datos, err := pdf.DecodificarAcotado(sh.St, d)
+	datos, err := it.c.inflar(d, sh.St, sh.St.Tope())
 	if err != nil {
 		return nil
 	}

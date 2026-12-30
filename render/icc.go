@@ -181,13 +181,13 @@ func (e *esICC) convertirFila(p []float32) {
 }
 
 // espacioICC lee el perfil de s, con n componentes. nil si no se entiende: entonces vale el espacio alternativo.
-func espacioICC(d *pdf.Doc, s *pdf.Stream, n int) EspacioColor {
+func (c *Caches) espacioICC(d *pdf.Doc, s *pdf.Stream, n int) EspacioColor {
 	if v, ok := d.Aparte.Load(s); ok {
 		e, _ := v.(EspacioColor)
 		return e
 	}
 	var e EspacioColor
-	if b, _ := pdf.DecodificarAcotado(s, d); len(b) > 132 {
+	if b, _ := c.inflar(d, s, s.Tope()); len(b) > 132 {
 		if p := leerICC(b, n); p != nil {
 			e = p.simple()
 		}
