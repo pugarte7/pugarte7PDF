@@ -18,6 +18,7 @@ type estadoCapas struct {
 	baseApagada bool
 	estados     map[pdf.Ref]bool // si se ven
 	vistos      sync.Map         // pdf.Ref -> bool: visibilidad ya decidida
+	expresiones sync.Map         // pdf.Ref -> bool: valor de una expresión (/VE) ya calculada
 	pasos       atomic.Int64     // nodos mirados en total
 }
 
@@ -111,7 +112,7 @@ func (it *Interprete) visibleOC(o any) bool {
 	if e.pasos.Load() > 64*maxPasosOC {
 		quedan = 32
 	}
-	v := it.visibleOCProf(o, 0, &quedan) || quedan <= 0
+	v := it.visibleOCProf(o, &quedan) || quedan <= 0
 	e.pasos.Add(int64(maxPasosOC - quedan))
 	if esRef {
 		e.vistos.Store(r, v)
@@ -119,12 +120,12 @@ func (it *Interprete) visibleOC(o any) bool {
 	return v
 }
 
-// maxPasosOC: cuántos nodos se miran para decidir una visibilidad. Una expresión que se contiene a sí misma varias
-// veces crece sin fin aunque la profundidad esté acotada; pasado el tope no se entiende, y se ve.
+// maxPasosOC: cuántos nodos se miran para decidir una visibilidad, y por tanto también lo hondo que se llega. Una
+// expresión que se contiene a sí misma no acaba nunca; pasado el tope no se entiende, y se ve.
 const maxPasosOC = 1 << 16
 
-func (it *Interprete) visibleOCProf(o any, prof int, quedan *int) bool {
-	if *quedan--; prof > 32 || *quedan <= 0 {
+func (it *Interprete) visibleOCProf(o any, quedan *int) bool {
+	if *quedan--; *quedan <= 0 {
 		return true
 	}
 	d := it.doc
@@ -141,7 +142,7 @@ func (it *Interprete) visibleOCProf(o any, prof int, quedan *int) bool {
 		return true
 	case "OCMD":
 		if ve := d.Arr(dic["VE"]); len(ve) > 0 {
-			return it.expresionOC(ve, prof+1, quedan)
+			return it.expresionOC(dic["VE"], quedan)
 		}
 		var grupos []any
 		switch g := dic["OCGs"].(type) {
@@ -159,7 +160,7 @@ func (it *Interprete) visibleOCProf(o any, prof int, quedan *int) bool {
 			if x := d.Dic(g); x == nil || !paraVer(d, x) {
 				continue // los nulos y los borrados no cuentan (tabla 99)
 			}
-			if it.visibleOCProf(g, prof+1, quedan) {
+			if it.visibleOCProf(g, quedan) {
 				algunoOn = true
 			} else {
 				algunoOff = true
@@ -182,41 +183,45 @@ func (it *Interprete) visibleOCProf(o any, prof int, quedan *int) bool {
 	return true
 }
 
-// expresionOC evalúa una expresión de visibilidad (/VE): [/And ...], [/Or ...], [/Not x], con OCG como hojas.
-func (it *Interprete) expresionOC(ve pdf.Array, prof int, quedan *int) bool {
-	if *quedan--; prof > 32 || *quedan <= 0 || len(ve) == 0 {
+// expresionOC evalúa una expresión de visibilidad (/VE): [/And ...], [/Or ...], [/Not x], con OCG como hojas. El valor de
+// las que son objetos aparte se recuerda: varias pueden usar la misma, y esas a su vez otras.
+func (it *Interprete) expresionOC(o any, quedan *int) bool {
+	d := it.doc
+	ve, esLista := d.Resolver(o).(pdf.Array)
+	if !esLista {
+		return it.visibleOCProf(o, quedan)
+	}
+	r, esRef := o.(pdf.Ref)
+	e := it.c.capas(d)
+	if esRef {
+		if v, ok := e.expresiones.Load(r); ok {
+			return v.(bool)
+		}
+	}
+	if *quedan--; *quedan <= 0 || len(ve) == 0 {
 		return true
 	}
-	d := it.doc
-	val := func(o any) bool {
-		if a, ok := d.Resolver(o).(pdf.Array); ok {
-			return it.expresionOC(a, prof+1, quedan)
-		}
-		return it.visibleOCProf(o, prof+1, quedan)
-	}
-	args := ve[1:]
+	v := true
 	switch d.Nombre(ve[0]) {
 	case "Not":
-		if len(args) == 0 {
-			return true
-		}
-		return !val(args[0])
+		v = len(ve) == 1 || !it.expresionOC(ve[1], quedan)
 	case "And":
-		for _, a := range args {
-			if !val(a) {
-				return false
+		for _, a := range ve[1:] {
+			if v = it.expresionOC(a, quedan); !v || *quedan <= 0 {
+				break
 			}
 		}
-		return true
 	case "Or":
-		for _, a := range args {
-			if val(a) {
-				return true
+		for _, a := range ve[1:] {
+			if v = it.expresionOC(a, quedan); v || *quedan <= 0 {
+				break
 			}
 		}
-		return len(args) == 0
 	}
-	return true
+	if esRef && *quedan > 0 {
+		e.expresiones.Store(r, v)
+	}
+	return v
 }
 
 // marcaContenido trata BMC, BDC y EMC: lleva la cuenta de las secciones /OC ocultas abiertas.

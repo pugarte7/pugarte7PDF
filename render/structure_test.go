@@ -101,6 +101,49 @@ func TestOptionalContentRules(t *testing.T) {
 	}
 }
 
+// Visibility expressions nest without a limit of their own, and may share their parts.
+func TestVisibilityExpressions(t *testing.T) {
+	const links = 60 // each one asks twice for the next
+	not := func(n int) string { return strings.Repeat("[/Not ", n) + "5 0 R" + strings.Repeat("]", n) }
+	cases := []struct {
+		name, rule string
+		seen       bool
+	}{
+		{"even", not(40), false},
+		{"odd", not(41), true},
+		{"chain to a shown group", "6 0 R", true},
+		{"chain to a hidden group", fmt.Sprintf("%d 0 R", 6+links+1), false},
+		{"holds itself", fmt.Sprintf("%d 0 R", 6+2*links+2), true},
+	}
+	var content, props strings.Builder
+	for i, c := range cases {
+		fmt.Fprintf(&content, "/OC /P%d BDC 1 0 0 rg %d 0 10 10 re f EMC\n", i, 10*i)
+		fmt.Fprintf(&props, "/P%d << /Type /OCMD /VE %s >> ", i, c.rule)
+	}
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d 10] /Contents 4 0 R /Resources << /Properties << %s >> >> >>", 10*len(cases), props.String()),
+		streamObj("", content.String()),
+		"<< /Type /OCG /Name (off) >>",
+	}
+	for _, end := range []string{"[/Not 5 0 R]", "[/Or 5 0 R]"} {
+		for range links {
+			next := len(objs) + 2
+			objs = append(objs, fmt.Sprintf("[/%s %d 0 R %d 0 R]", []string{"Or", "And"}[next%2], next, next))
+		}
+		objs = append(objs, end)
+	}
+	self := len(objs) + 1
+	objs = append(objs, "[/And"+strings.Repeat(fmt.Sprintf(" %d 0 R", self), 5000)+"]")
+	at := drawn(t, rawDoc(t, objs...), 10*len(cases), 10)
+	for i, c := range cases {
+		if got := at(10*i+5, 5) == red; got != c.seen {
+			t.Errorf("%s: seen %v", c.name, got)
+		}
+	}
+}
+
 // An appearance that must not turn with the page hangs, upright, from the upper left corner of its rectangle.
 func TestAnnotationFlags(t *testing.T) {
 	appearance := form("/BBox [0 0 40 20]", "1 0 0 rg 0 0 20 20 re f 0 1 0 rg 20 0 20 20 re f") // red on the left, green on the right
