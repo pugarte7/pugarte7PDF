@@ -233,8 +233,10 @@ func (s *scan) skipData(b, dic []byte, k int) int {
 				n, _, _ = leerEntero(b, SaltarBlancos(b, SaltarBlancos(b, h)+3))
 			}
 		}
-		// The data start after one or two end of line characters.
-		for e := k; e <= k+2 && n >= 0 && n <= len(b)-e; e++ {
+		for _, e := range []int{k, k + 1, inicioDatos(b, k)} { // some lengths count the end of line
+			if n < 0 || n > len(b)-e {
+				break
+			}
 			z := SaltarBlancos(b, e+n)
 			if bytes.HasPrefix(b[z:], []byte("endstream")) || bytes.HasPrefix(b[z:], []byte("endobj")) {
 				return z
@@ -255,7 +257,7 @@ func (s *scan) skipData(b, dic []byte, k int) int {
 			if open--; open == 0 {
 				return p - 3
 			}
-		} else if i < len(b) && (b[i] == '\r' || b[i] == '\n') && bytes.HasSuffix(bytes.TrimRight(b[max(k, p-8):p], "\r\n "), []byte(">>")) {
+		} else if inicioDatos(b, i) > i && bytes.HasSuffix(bytes.TrimRight(b[max(k, p-8):p], "\r\n "), []byte(">>")) {
 			open++
 		}
 	}
