@@ -53,3 +53,59 @@ func TestCitedSymbols(t *testing.T) {
 		}
 	}
 }
+
+// The other things a dictionary asks for grow with what it really holds.
+func TestDictionaryLimits(t *testing.T) {
+	// Each symbol is made of two others, with Huffman codes.
+	const n = 3000
+	dot := nuevoMapa(1, 1)
+	dot.llenar()
+	pair := nuevoMapa(2, 1)
+	pair.llenar()
+	size := largoCod(n + 1)
+	ids := make([]linea, n+1)
+	for i := range ids {
+		ids[i] = linea{largo: size, base: i}
+	}
+	e := nuevoEmisor(true, size)
+	e.tabs = map[string]*tabla{"dh": normas[4], "dw": normas[2], "ex": normas[1], "ai": normas[1], "fs": normas[6], "ds": normas[8], "dt": normas[11]}
+	e.ids = nuevaTabla(ids)
+	symbols := make([]nuevoSim, n)
+	for i := range symbols {
+		symbols[i] = nuevoSim{m: pair, junta: []puesto{{}, {x: 1}}}
+	}
+	e.diccionario(&diccionario{huff: true, agrega: true, entrada: []*mapa{dot}}, symbols, todosSi(n+1), false)
+	joined := &fichero{}
+	joined.pagina(1, 64, 64, false, 0)
+	joined.dictionary(2, nil, 0, 1)
+	joined.segmento(3, 0, []int{2}, append(u32(u32(conAT(u16(nil, 3), []at{{-1, -1}, {-1, -1}}), n+1), n), e.datos()...))
+	e = nuevoEmisor(false, size)
+	e.texto(&texto{simbolos: slices.Repeat([]*mapa{pair}, n+1), esquina: 1}, []puesto{{id: n, x: 20, y: 30}})
+	joined.segmento(4, 6, []int{3}, append(u32(u16(cabRegion(64, 64, 0, 0, opO), 1<<4), 1), e.datos()...))
+
+	// Millions of new symbols that never come.
+	declared := &fichero{}
+	declared.pagina(1, 64, 64, true, 0)
+	for i := range 100 {
+		declared.segmento(2+i, 0, nil, append(u32(u32(conAT(conAT(u16(nil, 2), plantillas[0].ats), []at{{-1, -1}, {-1, -1}}), 1<<22), 1<<22), 0xFF, 0xAC))
+	}
+	// Contexts to go on with, of dictionaries that have not used them.
+	kept := &fichero{}
+	kept.pagina(1, 64, 64, true, 0)
+	for i := range 1000 {
+		kept.segmento(2+i, 0, nil, append(u32(u32(conAT(u16(nil, 1<<9), plantillas[0].ats), 0), 0), 0xFF, 0xAC))
+	}
+	for _, c := range []struct {
+		name string
+		data []byte
+		want uint64
+	}{{"joined", joined.b, 3 << (63 - 21)}, {"declared", declared.b, ^uint64(0)}, {"kept", kept.b, ^uint64(0)}} {
+		var im *Imagen
+		if n := spent(func() { im, _ = Decodificar(c.data, nil, 64) }); n > 20 {
+			t.Errorf("%s: %d MB for %d bytes", c.name, n, len(c.data))
+		}
+		if im == nil || im.B[30] != c.want {
+			t.Errorf("%s: wrong picture", c.name)
+		}
+	}
+}

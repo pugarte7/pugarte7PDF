@@ -405,6 +405,13 @@ func (q *deco) simbolosDe(s *segmento) []*mapa {
 	return ms
 }
 
+// contextos da n contextos que empiezan como los de c.
+func contextos(c []uint8, n int) []uint8 {
+	o := make([]uint8, n)
+	copy(o, c)
+	return o
+}
+
 func (q *deco) simbolos(s *segmento, l *lector) {
 	f := l.u16()
 	p := diccionario{huff: f&1 != 0, agrega: f&2 != 0, pl: f >> 10 & 3, plR: f >> 12 & 1}
@@ -424,23 +431,25 @@ func (q *deco) simbolos(s *segmento, l *lector) {
 	if p.nuevos > 1<<22 {
 		panic(errMal)
 	}
+	q.gastar(porSimbolo * p.nuevos)
 	p.entrada = q.simbolosDe(s)
 	h := &hecho{dicc: true}
 	if f&0x100 != 0 { // los contextos siguen donde los dejó el último diccionario
 		for _, k := range s.refs {
 			if a := q.hechos[k]; a != nil && a.dicc {
-				h.cxG, h.cxR = bytes.Clone(a.cxG), bytes.Clone(a.cxR)
+				h.cxG, h.cxR = a.cxG, a.cxR
 			}
 		}
 	}
-	if h.cxG == nil {
-		h.cxG = make([]uint8, 1<<16)
-	}
-	if h.cxR == nil {
-		h.cxR = make([]uint8, 1<<13)
+	guarda := f&0x200 != 0
+	if p.nuevos > 0 { // sin símbolos nuevos no se usan
+		h.cxG, h.cxR = contextos(h.cxG, 1<<16), contextos(h.cxR, 1<<13)
+		if guarda {
+			q.gastar(1 << 18)
+		}
 	}
 	h.simbolos = p.decodificar(q, l.resto(), h.cxG, h.cxR)
-	if f&0x200 == 0 {
+	if !guarda {
 		h.cxG, h.cxR = nil, nil
 	}
 	q.hechos[s.num] = h
