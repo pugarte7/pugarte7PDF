@@ -23,10 +23,11 @@ func docContenido(t *testing.T, c string) (*pdf.Doc, *pdf.Pagina) {
 // Un rango que no son códigos de la fuente, y extremos que desbordan: ni se recorren ni estropean lo demás.
 func TestRangosInmensos(t *testing.T) {
 	w := pdf.Array{math.MinInt64 / 2, math.MaxInt64 / 2, 500}
-	m := map[int]float64{}
-	leerAnchosCID(&pdf.Doc{}, w, m)
-	if len(m) != maxCID+1 || m[0] != 500 || m[maxCID] != 500 {
-		t.Errorf("%d anchos", len(m))
+	m := cidWidths(&pdf.Doc{}, w)
+	for _, cid := range []int{0, 1, maxCID} {
+		if v, _ := m.get(cid); v != 500 {
+			t.Errorf("CID %d: %v", cid, v)
+		}
 	}
 }
 
