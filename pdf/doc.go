@@ -41,6 +41,7 @@ type Doc struct {
 	// segundo desde todos los hilos.
 	repetidos [256]atomic.Pointer[objRepetido]
 	stms      map[int]*objStm
+	enStms    int // lo que ocupan, descomprimidos
 	mapeo     bool
 	enCurso   sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
 	cif       *cifrado       // nil si no está cifrado
@@ -708,9 +709,18 @@ func (d *Doc) objStream(n int) *objStm {
 	st.once.Do(func() {
 		quedan := maxRefsStm
 		st.cargar(d, n, nil, &quedan)
+		d.mu.Lock()
+		if d.enStms += len(st.datos); d.enStms > maxEnStms {
+			d.stms, d.enStms = map[int]*objStm{n: st}, len(st.datos)
+		}
+		d.mu.Unlock()
 	})
 	return st
 }
+
+// maxEnStms: lo que se guarda de los object streams descomprimidos. Cada objeto leído ya tiene su sitio, y al stream que
+// haga falta otra vez se le vuelve a descomprimir.
+var maxEnStms = 256 << 20
 
 // maxStmsAnidados: object streams que hay que leer para poder leer otro, como mucho.
 const maxStmsAnidados = 4
@@ -784,24 +794,46 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 	copia := *s
 	s = &copia
 	s.Dict = dic
-	datos, err := DecodificarAcotado(s, d)
-	if err != nil {
-		st.err = err
-		return
-	}
 	first, _ := Int(dic["First"])
 	cuantos, hayN := Int(dic["N"])
 	if !hayN {
 		// Sin saber cuántos hay: los que quepan antes del primer objeto (cada uno, al menos "n p ").
 		cuantos = max(first, 0)/4 + 1
 	}
-	if cuantos < 0 || cuantos > 1<<24 || first < 0 || first > len(datos) {
+	if cuantos < 0 || cuantos > 1<<24 || first < 0 {
 		st.err = errors.New("object stream inválido")
 		return
 	}
+	// Uno de pocos KB puede dar cientos de MB: se descomprime a pasos, y se deja donde acaba su último objeto.
+	for tope := max(1<<20, 16*len(s.Raw)); ; tope *= 16 {
+		tope = min(tope, s.Tope())
+		datos, err := DecodificarHasta(s, d, tope)
+		if err != nil {
+			st.err = err
+			return
+		}
+		entero := st.leerIndice(datos, first, cuantos, hayN)
+		if len(datos) < tope || tope == s.Tope() {
+			break
+		}
+		// Con algo más: el último puede ser una referencia, y skipValue solo pasa su primer número.
+		if ult := int(slices.Max(append(st.offs, 0))); entero && ult > 0 {
+			if fin, ok := skipValue(datos, ult); ok && fin+64 <= len(datos) {
+				st.datos = slices.Clone(datos[:fin+64])
+				break
+			}
+		}
+	}
+	if first > len(st.datos) {
+		st.err = errors.New("object stream inválido")
+	}
+}
+
+// leerIndice lee de datos, lo que hay descomprimido, qué objetos lleva y dónde. Dice si están todos.
+func (st *objStm) leerIndice(datos []byte, first, cuantos int, hayN bool) bool {
 	st.datos = datos
-	st.offs = make([]int32, 0, cuantos)
-	st.nums = make([]int32, 0, cuantos)
+	st.offs = make([]int32, 0, min(cuantos, len(datos)/4+1))
+	st.nums = make([]int32, 0, cap(st.offs))
 	i := 0
 	for k := 0; k < cuantos; k++ {
 		if !hayN && SaltarBlancos(datos, i) >= first {
@@ -811,7 +843,7 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 		if !ok {
 			a, j1, ok := LeerNumero(datos, SaltarBlancos(datos, i))
 			if !ok {
-				break
+				return false
 			}
 			na, _ = Int(a)
 			j = j1
@@ -820,7 +852,7 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 		if !ok {
 			b, j3, ok := LeerNumero(datos, SaltarBlancos(datos, j))
 			if !ok {
-				break
+				return false
 			}
 			nb, _ = Int(b)
 			j2 = j3
@@ -829,7 +861,11 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 		st.nums = append(st.nums, int32(na))
 		st.offs = append(st.offs, int32(first+nb))
 	}
+	return true
 }
+
+// maxPrecarga: con más que esto, los object streams se descomprimen según hacen falta, y no se quedan.
+const maxPrecarga = 1 << 30
 
 // PrecargarObjStms descomprime en paralelo todos los object streams del documento. Sirve cuando hay que
 // recorrer muchos objetos repartidos por ellos (árboles de páginas enormes).
@@ -856,26 +892,32 @@ func (d *Doc) precargar() {
 	}
 	close(trabajos)
 	nodos := make([]nodoIdx, len(d.xref))
+	// Acceso directo: cada entrada de un objeto comprimido apuntará a su posición dentro de los datos descomprimidos
+	// (tipo 4), sin cerrojo ni búsqueda.
+	dir := make([]*objStm, len(d.xref))
+	var ocupan atomic.Int64
 	for w := 0; w < runtime.NumCPU(); w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for n := range trabajos {
+				if ocupan.Load() > maxPrecarga {
+					continue
+				}
 				// Cada stream se indexa nada más descomprimirlo, mientras sigue en la caché.
-				indexarStm(d.objStream(n), nodos)
+				st := d.objStream(n)
+				if indexarStm(st, nodos); st.err == nil {
+					dir[n] = st
+				}
+				ocupan.Add(int64(len(st.datos)))
 			}
 		}()
 	}
 	wg.Wait()
-	d.nodos = nodos
-	// Acceso directo: cada entrada de un objeto comprimido apunta ya a su posición dentro de los datos
-	// descomprimidos (tipo 4), sin cerrojo ni búsqueda.
-	dir := make([]*objStm, len(d.xref))
-	for _, n := range lista {
-		if st := d.stms[n]; st != nil && st.err == nil {
-			dir[n] = st
-		}
+	if ocupan.Load() > maxPrecarga {
+		return
 	}
+	d.nodos = nodos
 	// Cada entrada es independiente: la tabla (millones de entradas) se reparte entre los hilos.
 	nh := runtime.NumCPU()
 	for h := 0; h < nh; h++ {
