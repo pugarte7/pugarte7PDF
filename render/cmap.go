@@ -9,13 +9,14 @@ import (
 
 // cmap: de los bytes de una cadena a los CID de una fuente Type0 (9.7.5).
 type cmap struct {
-	espacios []espacioCod
-	porLargo *indiceEspacios
-	rangos   []rangoCID // ordenados por (n, lo)
-	vertical bool
-	identico bool    // códigos de dos bytes que ya son el CID
-	uni      decoUni // CMap predefinido que lleva a caracteres (ver fuenteasia.go); da baseUni + r
-	media    int     // ver cidMedia
+	espacios  []espacioCod
+	porLargo  *indiceEspacios
+	rangos    []rangoCID // ordenados por (n, lo)
+	padre     *cmap      // de dónde salen los códigos que no están en rangos
+	forma     int        // si no es 0, los códigos son caracteres (ver character) y van a padre en UTF-32
+	coleccion string     // de Adobe, la de sus CID, si se sabe
+	vertical  bool
+	identico  bool // códigos de dos bytes que ya son el CID
 }
 
 type espacioCod struct {
@@ -26,8 +27,14 @@ type espacioCod struct {
 type rangoCID struct {
 	n      int
 	lo, hi uint32
-	cid    int
+	cid    int // -1: sin CID, aunque padre lo tenga
 }
+
+// baseUni: los códigos de una fuente Type0 a partir de este son caracteres (r + baseUni) que su colección no tiene, y no CID.
+const baseUni = 1 << 24
+
+// dosBytes: los códigos de Identity-H, y de un CMap que no los dice.
+var dosBytes = []espacioCod{{2, 0, 0xFFFF}}
 
 // leerCMap lee /Encoding de una fuente Type0: un nombre predefinido o un CMap incrustado. De los predefinidos
 // los que no se conocen se leen como Identity.
@@ -35,15 +42,17 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	s, ok := d.Resolver(o).(*pdf.Stream)
 	if !ok {
 		n := string(d.Nombre(o))
-		c := &cmap{vertical: n == "V" || strings.HasSuffix(n, "-V"), uni: decodificadorCMap(n), media: cidMedia(n)}
-		c.identico = c.uni == nil
-		return c
+		if c := predefinedCMap(n); c != nil {
+			return c
+		}
+		return &cmap{espacios: dosBytes, porLargo: indexarEspacios(dosBytes), rangos: []rangoCID{{2, 0, 0xFFFF, 0}}, identico: true,
+			vertical: strings.HasSuffix(n, "-V")}
 	}
 	c := &cmap{}
 	if u := s.Dict["UseCMap"]; u != nil && prof < 8 {
-		*c = *leerCMap(d, u, prof+1)
-		c.espacios = append([]espacioCod(nil), c.espacios...)
-		c.rangos = append([]rangoCID(nil), c.rangos...)
+		c.padre = leerCMap(d, u, prof+1)
+		c.espacios = append(c.espacios, c.padre.espacios...)
+		c.coleccion, c.vertical = c.padre.coleccion, c.padre.vertical
 	}
 	if v, ok := pdf.Int(d.Resolver(s.Dict["WMode"])); ok {
 		c.vertical = v == 1
@@ -51,6 +60,9 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	b, _ := pdf.DecodificarAcotado(s, d)
 	c.leer(b)
 	c.rangos = sinSolapes(c.rangos)
+	if len(c.espacios) == 0 {
+		c.espacios = dosBytes
+	}
 	c.porLargo = indexarEspacios(c.espacios)
 	return c
 }
@@ -184,7 +196,7 @@ func (c *cmap) leer(b []byte) {
 				c.vertical = n == 1
 				nombre = ""
 			}
-			if len(c.rangos) < maxRangos {
+			if len(c.rangos) < maxRangos && n >= 0 {
 				switch {
 				case seccion == "rango" && len(cad) == 2 && len(cad[0]) == len(cad[1]):
 					c.rangos = append(c.rangos, rangoCID{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[1]), n})
@@ -219,27 +231,8 @@ func (c *cmap) leer(b []byte) {
 
 // siguiente lee un código al principio de s: su CID y cuántos bytes ocupa.
 func (c *cmap) siguiente(s []byte) (cid, n int) {
-	if c.uni != nil {
-		for n := 1; n <= min(len(s), 4) && len(c.rangos) > 0; n++ { // lo que cambie un CMap propio que parte de este
-			if g, ok := c.buscar(n, numeroHex(string(s[:n]))); ok {
-				return g, n
-			}
-		}
-		r, n := c.uni(s)
-		return baseUni + int(r), max(n, 1)
-	}
-	if len(c.espacios) == 0 {
-		if len(s) < 2 {
-			return 0, len(s)
-		}
-		v := uint32(s[0])<<8 | uint32(s[1])
-		if g, ok := c.buscar(2, v); ok {
-			return g, 2
-		}
-		if c.identico {
-			return int(v), 2
-		}
-		return 0, 2
+	if c.identico && len(s) > 1 {
+		return int(s[0])<<8 | int(s[1]), 2
 	}
 	var v uint32
 	for n = 1; n <= 4 && n <= len(s); n++ {
@@ -248,8 +241,8 @@ func (c *cmap) siguiente(s []byte) (cid, n int) {
 			if g, ok := c.buscar(n, v); ok {
 				return g, n
 			}
-			if c.identico && n == 2 {
-				return int(v), n
+			if r, ok := c.caracter(n, v); ok {
+				return baseUni + int(r), n
 			}
 			return 0, n
 		}
@@ -308,14 +301,34 @@ func (ix *indiceEspacios) tiene(n int, v uint32) bool {
 	return ok
 }
 
+// buscar da el CID del código v, de n bytes.
 func (c *cmap) buscar(n int, v uint32) (int, bool) {
-	r := c.rangos
-	k := sort.Search(len(r), func(i int) bool { return r[i].n > n || r[i].n == n && r[i].lo > v })
-	if k == 0 {
-		return 0, false
+	for ; c != nil; c = c.padre {
+		if c.forma != 0 {
+			var ok bool
+			if v, ok = character(c.forma, n, v); !ok {
+				return 0, false
+			}
+			n = 4
+		}
+		r := c.rangos
+		k := sort.Search(len(r), func(i int) bool { return r[i].n > n || r[i].n == n && r[i].lo > v })
+		if k == 0 {
+			continue
+		}
+		if e := &r[k-1]; e.n == n && v <= e.hi {
+			return e.cid + int(v-e.lo), e.cid >= 0
+		}
 	}
-	if e := &r[k-1]; e.n == n && v <= e.hi {
-		return e.cid + int(v-e.lo), true
+	return 0, false
+}
+
+// caracter da el del código v, de n bytes, si este CMap o de los que sale va por caracteres.
+func (c *cmap) caracter(n int, v uint32) (uint32, bool) {
+	for ; c != nil; c = c.padre {
+		if c.forma != 0 {
+			return character(c.forma, n, v)
+		}
 	}
 	return 0, false
 }

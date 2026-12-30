@@ -86,9 +86,8 @@ func TestCIDBig5(t *testing.T) {
 		big5 string
 		cid  int
 	}{{"\xa4\xa4", 661}, {"\xad\xb6", 2091}, {"\xc5\xe9", 5911}, {"\xb9\xcf", 4001}} {
-		r, _ := decodificadorCMap("ETen-B5-H")([]byte(c.big5))
-		if got := cidBig5(r); got != c.cid {
-			t.Error(fmt.Sprintf("%x", c.big5), string(r), got, "no", c.cid)
+		if got, _ := predefinedCMap("ETen-B5-H").siguiente([]byte(c.big5)); got != c.cid {
+			t.Error(fmt.Sprintf("%x", c.big5), got, "no", c.cid)
 		}
 	}
 }

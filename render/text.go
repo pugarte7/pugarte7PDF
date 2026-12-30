@@ -77,9 +77,9 @@ type Tipo struct {
 	porNombre map[string]sfnt.GlyphIndex // ver glifoPorNombre
 	post      []byte                     // la tabla post, si se tiene
 	mismoGid  bool                       // sustituida por la del mismo nombre: sin /ToUnicode, los CID son sus glifos
-	asia      *fuenteAsia                // para pasar de carácter a CID (ver fuenteasia.go)
+	coleccion string                     // Type0 sin incrustar: la de sus CID (ver prepararAsia)
+	asia      *fuenteAsia                // la del sistema con los caracteres de esa colección
 	deAsia    bool                       // sin incrustar: prog es el de asia
-	media     int                        // ver cidMedia
 	propia    bool                       // sustituta con su propia codificación (Symbol, ZapfDingbats)
 	falta     float64                    // ancho de los códigos que no están en /Widths (/MissingWidth)
 	// Type3
@@ -235,14 +235,12 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 				f.identGid = true
 			}
 		}
-		if cid != nil {
-			f.prepararAsia(d, cid, base)
-		}
+		f.prepararAsia(d, cid, base)
 		if f.sf == nil && f.prog == nil {
 			f.sustituir(d, fd, base)
 			f.identGid = false
 			f.aUnic = leerAUnicode(d, fd["ToUnicode"], f.cm)
-			f.mismoGid = d.Nombre(cid["Subtype"]) == "CIDFontType2" && f.sf != nil && abrirSis(nombreLlano(base)) != nil
+			f.mismoGid = collectionCMaps[f.coleccion] == nil && d.Nombre(cid["Subtype"]) == "CIDFontType2" && f.sf != nil && abrirSis(nombreLlano(base)) != nil
 			if !f.mismoGid {
 				f.cidGid = nil
 			}
@@ -756,6 +754,9 @@ func (f *Tipo) ancho(code int) float64 {
 
 // glifoDe devuelve el contorno del código en unidades de texto.
 func (f *Tipo) glifoDe(code int) *glifo {
+	if code >= baseUni && !f.deAsia && !f.susti {
+		code = f.cidDe(code) // incrustada: sus glifos van por CID
+	}
 	// Las bandas preguntan a la vez por cada letra: lo de siempre, sin cerrojo.
 	sitio := &f.rapidos[uint(code)%uint(len(f.rapidos))]
 	if r := sitio.Load(); r != nil && r.code == code {
@@ -769,23 +770,11 @@ func (f *Tipo) glifoDe(code int) *glifo {
 		return g
 	}
 	g = &glifo{tr: &Trazado{}}
-	pedido := code
-	if code >= baseUni && !f.deAsia && !f.susti {
-		code = f.cidDe(code) // incrustada: sus glifos van por CID
-	}
 	if f.prog != nil {
 		gid := 0
-		recta := false // el glifo ya es el de escritura vertical
 		switch {
-		case f.deAsia && code >= baseUni:
-			r := rune(code - baseUni)
-			if v := formasVerticales[r]; v != 0 && f.cm.vertical {
-				gid = buscarCmap(f.asia.cmaps.unicode, uint32(v))
-				recta = gid != 0
-			}
-			if gid == 0 {
-				gid = buscarCmap(f.asia.cmaps.unicode, uint32(r))
-			}
+		case f.deAsia:
+			gid = f.glifoAsia(code)
 		case f.tipo == 1 && f.cidGid != nil && !f.prog.esCID:
 			if code < len(f.cidGid) {
 				gid = int(f.cidGid[code])
@@ -798,12 +787,8 @@ func (f *Tipo) glifoDe(code int) *glifo {
 		if gid != 0 || f.tipo == 1 && !f.deAsia { // en una Type0 incrustada, .notdef también se dibuja
 			var w float64
 			g.tr, w = f.prog.contorno(gid)
-			if f.deAsia && f.cm.vertical {
-				if girados[rune(pedido-baseUni)] && !recta {
-					g.tr = transformarTrazado(g.tr, Matriz{0, -1, 1, 0, w/2000 - 0.38, w/2000 + 0.38})
-				}
-			} else if pide := f.ancho(pedido); f.deAsia && w > 0 && pide > 0 && pide != w {
-				g.tr = transformarTrazado(g.tr, Matriz{recortar(pide/w, 0.5, 2), 0, 0, 1, 0, 0})
+			if pide := f.ancho(code); f.deAsia && !f.cm.vertical && pide > 0 && pide < w { // no se ensancha: su CID ya tiene el que le toca
+				g.tr = transformarTrazado(g.tr, Matriz{max(pide/w, 0.5), 0, 0, 1, 0, 0})
 			}
 		}
 	} else if f.sf != nil {
@@ -820,12 +805,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			gid = sfnt.GlyphIndex(code)
 		case f.tipo == 1:
 			var buf sfnt.Buffer
-			r := rune(code)
-			if code >= baseUni {
-				r -= baseUni
-			} else if f.aUnic != nil {
-				r = f.aUnic[code]
-			}
+			r := f.runaDe(code)
 			if gid, _ = f.sf.GlyphIndex(&buf, r); gid == 0 && r > 0x7F {
 				// Lo que no tiene la sustituta (chino, coreano...), de una que lo tiene casi todo.
 				if u := abrirSis("arialunicode"); u != nil {
