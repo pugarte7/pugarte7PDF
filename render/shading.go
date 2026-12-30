@@ -450,32 +450,34 @@ func (g *fuenteGradiente) parametro(u, v float64) (float64, bool) {
 		}
 		return t, true
 	}
-	// Radial: buscar el mayor s con |p - c(s)| = r(s), r(s) >= 0.
+	// Radial: buscar el mayor s con |p - c(s)| = r(s), r(s) >= 0. Es a·s² - 2b·s + c = 0.
 	x0, y0, r0, x1, y1, r1 := g.c[0], g.c[1], g.c[2], g.c[3], g.c[4], g.c[5]
 	cdx, cdy, dr := x1-x0, y1-y0, r1-r0
 	pdx, pdy := u-x0, v-y0
-	a := cdx*cdx + cdy*cdy - dr*dr
+	cd2, dr2 := cdx*cdx+cdy*cdy, dr*dr
+	a := cd2 - dr2
 	b := pdx*cdx + pdy*cdy + r0*dr
 	c := pdx*pdx + pdy*pdy - r0*r0
+	if math.Abs(a) <= 1e-10*(cd2+dr2) {
+		a = 0 // los círculos se tocan por dentro: lo que queda es el redondeo de las coordenadas
+	}
+	disc := b*b - a*c
+	if disc < 0 {
+		return 0, false
+	}
+	// Sin restar números casi iguales. Con a = 0 solo hay una.
 	var cand [2]float64
 	nc := 0
-	if math.Abs(a) < 1e-12 {
-		if b != 0 {
-			cand[0] = c / (2 * b)
-			nc = 1
-		}
-	} else {
-		disc := b*b - a*c
-		if disc < 0 {
-			return 0, false
-		}
-		sq := math.Sqrt(disc)
-		s1, s2 := (b+sq)/a, (b-sq)/a
-		if s1 < s2 {
-			s1, s2 = s2, s1
-		}
-		cand[0], cand[1] = s1, s2
-		nc = 2
+	q := b + math.Copysign(math.Sqrt(disc), b)
+	if a != 0 {
+		cand[0], nc = q/a, 1
+	}
+	if q != 0 {
+		cand[nc] = c / q
+		nc++
+	}
+	if nc == 2 && cand[0] < cand[1] {
+		cand[0], cand[1] = cand[1], cand[0]
 	}
 	for k := 0; k < nc; k++ {
 		s := cand[k]
