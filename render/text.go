@@ -30,6 +30,7 @@ type EstadoTexto struct {
 	Tr                 int
 	Fuente             *Tipo
 	Tam                float64
+	SinTK              bool // /TK false: sus glifos se transparentan unos a otros (ver textknockout.go)
 }
 
 type textoActivo struct {
@@ -85,6 +86,7 @@ type Tipo struct {
 	procs  map[int]*pdf.Stream
 	matriz Matriz
 	recT3  pdf.Dict
+	cajaT3 Rect // su /FontBBox
 	mu     sync.Mutex
 	glifos map[int]*glifo
 	tabla  atomic.Pointer[[256]letraDiminuta] // ver tablaSimple
@@ -251,6 +253,9 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			f.matriz = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 		}
 		f.recT3 = d.Dic(fd["Resources"])
+		if v := d.Nums(fd["FontBBox"]); len(v) == 4 {
+			f.cajaT3 = Rect{min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])}
+		}
 		f.procs = map[int]*pdf.Stream{}
 		procs := d.Dic(fd["CharProcs"])
 		nombres := codificacion(d, fd)
@@ -1102,6 +1107,7 @@ func (it *Interprete) mostrar(s []byte) {
 		}
 	}
 	modo := ts.Tr
+	it.heldState = nil
 	invisible := modo == 3
 	for k, code := range codes {
 		w0 := f.ancho(code) / 1000
@@ -1208,6 +1214,7 @@ func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte) bool {
 	}
 	ta.tm = Matriz{1, 0, 0, 1, avance, 0}.Mul(ta.tm)
 	if !it.soloEstado {
+		it.heldState = nil
 		for i := range hs {
 			it.pintarHilera(&hs[i], &m)
 		}
@@ -1218,12 +1225,8 @@ func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte) bool {
 // pintarHilera pinta la caja de unas letras diminutas, que m lleva a píxeles.
 func (it *Interprete) pintarHilera(h *hileraDiminuta, m *Matriz) {
 	y0, y1 := h.y0/h.tinta, h.y1/h.tinta
-	var q [8]float64
-	q[0], q[1] = m.Aplicar(h.x0, y0)
-	q[2], q[3] = m.Aplicar(h.x1, y0)
-	q[4], q[5] = m.Aplicar(h.x1, y1)
-	q[6], q[7] = m.Aplicar(h.x0, y1)
-	caja := Rect{min(q[0], q[2], q[4], q[6]), min(q[1], q[3], q[5], q[7]), max(q[0], q[2], q[4], q[6]), max(q[1], q[3], q[5], q[7])}
+	q := quadOf(Rect{h.x0, y0, h.x1, y1}, m)
+	caja := quadBox(&q)
 	if it.apunte != nil {
 		it.apunte.nota(caja)
 	}
@@ -1231,17 +1234,28 @@ func (it *Interprete) pintarHilera(h *hileraDiminuta, m *Matriz) {
 	if caja.Pixeles().Interseca(lim).Vacio() {
 		return
 	}
-	col, alfa := &it.gs.Relleno, it.gs.AlfaR*float32(min(h.tinta/((h.x1-h.x0)*(y1-y0)), 1))
-	if it.diminutoPintable(col) && it.pintarDiminuto(q[:], col, alfa) {
+	if it.holds(it.gs.AlfaR) {
+		h, m := *h, *m
+		it.hold(heldGlyph{quad: q, draw: func(p *Interprete) { p.pintarHilera(&h, &m) }})
+		return
+	}
+	alfa := it.gs.AlfaR * float32(min(h.tinta/((h.x1-h.x0)*(y1-y0)), 1))
+	if it.diminutoPintable(&it.gs.Relleno) && it.pintarDiminuto(q[:], &it.gs.Relleno, alfa) {
 		return
 	}
 	l := it.lineas.Reiniciar()
 	LineasRelleno([]Polilinea{{P: q[:]}}, l)
-	if s, rec, ok := it.pinturaEnCola(col, cajaLineas(l), false); ok && it.dest.encolarLineas(l, lim, modoNoNulo, s, alfa, rec) {
+	it.rellenarLineas(l, lim, alfa)
+}
+
+// rellenarLineas pinta con el color de relleno lo que encierran unas líneas. Como los rellenos: con pintura lisa van a la cola y no
+// obligan a pintar lo encolado.
+func (it *Interprete) rellenarLineas(l *Lineas, lim IRect, alfa float32) {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, alfa, rec) {
 		return
 	}
 	if cov := Rasterizar(l, lim, false); cov != nil {
-		it.pintar(it.conRecorte(cov), col, alfa)
+		it.pintar(it.conRecorte(cov), &it.gs.Relleno, alfa)
 	}
 }
 
@@ -1301,7 +1315,16 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	}
 	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && !it.soloEstado
 	trazo := (modo == 1 || modo == 2 || modo == 5 || modo == 6) && !it.soloEstado
-	if trazo && relleno && it.trazoTransparente() {
+	if !trazo {
+		if relleno && it.holds(it.gs.AlfaR) {
+			it.hold(heldGlyph{quad: quadOf(tr.Caja(Identidad), &m), tr: tr, m: m})
+			relleno = false
+		}
+	} else if it.holds(it.gs.AlfaT) || relleno && it.holds(it.gs.AlfaR) {
+		it.hold(heldGlyph{quad: quadOf(caja, &Identidad), draw: func(h *Interprete) { h.pintarGlifo(tr, m, modo&3, &h.txt) }})
+		relleno, trazo = false, false
+	}
+	if trazo && relleno && it.trazoTransparente() && !it.dest.ko { // ahí ya lo quita el lienzo
 		it.trazandoGlifo(tr, m, func() { it.hueco = it.coberturaTrazo() })
 	}
 	if relleno && it.hueco == nil {
@@ -1320,17 +1343,11 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		ps, it.tr.bufP = tr.aplanarOps(tr.Ops, tr.P, m, tolGlifo(m), it.tr.bufOut[:0], it.tr.bufP[:0])
 		it.tr.bufOut = ps
 		LineasRelleno(ps, l)
-		if it.hueco != nil {
-			if cov := Rasterizar(l, lim, false); cov != nil {
-				quitar(cov, it.hueco)
-				it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
-			}
-			// Como los rellenos: con pintura lisa el glifo va a la cola y no obliga a pintar lo encolado.
-		} else if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, it.gs.AlfaR, rec) {
-			// encolado
+		if it.hueco == nil {
+			it.rellenarLineas(l, lim, it.gs.AlfaR)
 		} else if cov := Rasterizar(l, lim, false); cov != nil {
-			cov = it.conRecorte(cov)
-			it.pintar(cov, &it.gs.Relleno, it.gs.AlfaR)
+			quitar(cov, it.hueco)
+			it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
 		}
 	}
 	it.hueco = nil
@@ -1384,6 +1401,20 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 		}
 		return
 	}
+	if it.holds(min(it.gs.AlfaR, it.gs.AlfaT)) {
+		if caja := f.t3Box(b); !caja.Vacio() {
+			tm := it.txt.tm
+			it.hold(heldGlyph{quad: quadOf(caja, &m), objects: true, draw: func(h *Interprete) {
+				h.txt.tm = tm
+				h.glifoT3(f, code, tam)
+			}})
+			if it.apunte != nil {
+				it.apunte.todo()
+			}
+			return
+		}
+		it.releaseGlyphs()
+	}
 	gs := it.gs
 	gs.CTM = m
 	rec := f.recT3
@@ -1413,7 +1444,7 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	}
 	h := it.subinterprete(it.dest, gs, rec)
 	h.colorFijo = false // cada glifo dice con d0 o d1 si pone colores
-	h.enGlifo = true
+	h.enGlifo, h.soloForma, h.soloAlfa = true, it.soloForma, it.soloAlfa
 	if !medir {
 		h.Ejecutar(b)
 		return

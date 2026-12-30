@@ -1205,6 +1205,7 @@ func abreviaturaEspacio(o any) any {
 // imagenEnLinea lee BI ... ID datos EI y la dibuja. Devuelve la posición tras EI.
 func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	it.pintarFondo() // no pasa por operador
+	it.releaseGlyphs()
 	it.vaciarPend()
 	it.dest.vaciarCola()
 	dic := pdf.Dict{}

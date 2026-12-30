@@ -117,6 +117,11 @@ type Interprete struct {
 
 	hueco *Cobertura // lo que el relleno en curso no debe pintar, porque lo tapará su trazo (ver rellenarYTrazar)
 
+	// held: los glifos que esperan al final del objeto de texto; heldState, el estado de los de la cadena en curso (ver
+	// textknockout.go).
+	held      []heldGlyph
+	heldState *Estado
+
 	lienzoVacio bool    // el destino no tiene nada pintado todavía (ver formulario)
 	lineas      Lineas  // búfer de segmentos que se reutiliza entre trazados
 	trBase      *tramos // ver rectBase
@@ -471,6 +476,7 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 		it.mirarHora()
 		n = 0
 	}
+	it.releaseGlyphs()
 	it.vaciarPend()
 	it.vaciarColaPropia()
 }
@@ -719,6 +725,9 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 func (it *Interprete) operador(op []byte, ops []operando) {
 	if espiaOperador != nil {
 		espiaOperador(op, ops)
+	}
+	if len(it.held) > 0 && !keepsHolding(op) {
+		it.releaseGlyphs()
 	}
 	gs := &it.gs
 	// Atajo para operadores con k números (hasta 6): a es el primero. Van en un búfer del intérprete, que
@@ -1681,6 +1690,10 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 				gs.Mascara = nil
 			} else if sm := d.Dic(v); sm != nil {
 				gs.Mascara = it.mascaraSuave(sm)
+			}
+		case "TK":
+			if tk, ok := d.Resolver(v).(bool); ok {
+				gs.Texto.SinTK = !tk
 			}
 		case "Font":
 			arr := d.Arr(v)
