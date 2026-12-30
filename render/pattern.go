@@ -56,6 +56,7 @@ type teselaClave struct {
 	s          *pdf.Stream
 	a, b, c, d int64
 	r, g, bb   int32
+	fino       float64    // ver finoCelda
 	exacta     Matriz     // ver claveExacta
 	color      [3]float32 // lo mismo
 }
@@ -222,7 +223,7 @@ func celdasCerca(a, b, origen float64) (float64, float64) {
 
 // teselaPatron dibuja (o recupera) una celda del patrón.
 func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs, ys, sx, sy float64) *tesela {
-	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3]), exacta: it.claveExacta(Matriz{D[0], D[1], D[2], D[3]})}
+	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3]), fino: it.gs.Estilo.fino, exacta: it.claveExacta(Matriz{D[0], D[1], D[2], D[3]})}
 	pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"]))
 	if pt == 2 {
 		k.r, k.g, k.bb = int32(col.r*1e4), int32(col.g*1e4), int32(col.b*1e4)
@@ -246,6 +247,29 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 	return copiaBandas(it, it.c.teselas, k, func() *tesela {
 		return it.dibujarTesela(p, col, pt, bx0, by0, xs, ys, sx, sy)
 	}, func(t *tesela) { it.c.marcar(&t.usada) })
+}
+
+// celda da el intérprete que dibuja en dest, con la matriz ctm, una celda de p.
+func (it *Interprete) celda(p *Patron, col *Color, pt int, dest *Lienzo, ctm Matriz, rec *Recorte) *Interprete {
+	gs := estadoInicial(ctm, rec)
+	gs.Estilo.fino = it.finoCelda(p, ctm)
+	if pt == 2 {
+		gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
+		gs.Relleno.actualizar()
+		gs.Trazo = gs.Relleno
+	}
+	h := it.subinterprete(dest, gs, p.Recursos)
+	h.baseFija = &ctm
+	return h
+}
+
+// finoCelda: lo que mide una línea de ancho 0 en una celda dibujada con ctm. En una tesela, tantos texeles como un píxel.
+func (it *Interprete) finoCelda(p *Patron, ctm Matriz) float64 {
+	f := max(it.gs.Estilo.fino, 1)
+	if k := math.Sqrt(math.Abs(ctm.Det() / p.M.Mul(p.Base).Det())); k < 1<<20 {
+		f *= k
+	}
+	return f
 }
 
 // medidaTesela da el tamaño de la tesela de una celda de sx x sy píxeles y la matriz que lleva el patrón a ella.
@@ -272,15 +296,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 	}
 	for i := i0; i < i1; i++ {
 		for j := j0; j < j1; j++ {
-			ctm := Matriz{1, 0, 0, 1, i * xs, j * ys}.Mul(T)
-			gs := estadoInicial(ctm, nil)
-			if pt == 2 {
-				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
-				gs.Relleno.actualizar()
-				gs.Trazo = gs.Relleno
-			}
-			h := it.subinterprete(l, gs, p.Recursos)
-			h.baseFija = &ctm
+			h := it.celda(p, col, pt, l, Matriz{1, 0, 0, 1, i * xs, j * ys}.Mul(T), nil)
 			h.enCopia = true
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
@@ -1086,15 +1102,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	}
 	for i := i0; i <= i1; i++ {
 		for j := j0; j <= j1; j++ {
-			ctm := Matriz{1, 0, 0, 1, float64(i) * xs, float64(j) * ys}.Mul(D)
-			gs := estadoInicial(ctm, rec)
-			if pt == 2 {
-				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
-				gs.Relleno.actualizar()
-				gs.Trazo = gs.Relleno
-			}
-			h := it.subinterprete(dest, gs, p.Recursos)
-			h.baseFija = &ctm
+			h := it.celda(p, col, pt, dest, Matriz{1, 0, 0, 1, float64(i) * xs, float64(j) * ys}.Mul(D), rec)
 			h.recortarCaja(caja)
 			if h.limite().Vacio() {
 				continue
