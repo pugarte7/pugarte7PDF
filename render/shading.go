@@ -71,15 +71,25 @@ func (it *Interprete) sombreado(nombre pdf.Name) {
 		return
 	}
 	lim := it.limite()
+	var cov *Cobertura
 	if len(sh.Caja) >= 4 {
-		r := Rect{min(sh.Caja[0], sh.Caja[2]), min(sh.Caja[1], sh.Caja[3]), max(sh.Caja[0], sh.Caja[2]), max(sh.Caja[1], sh.Caja[3])}
-		lim = lim.Interseca(r.Transformar(it.gs.CTM).Pixeles())
+		r, m := Rect{min(sh.Caja[0], sh.Caja[2]), min(sh.Caja[1], sh.Caja[3]), max(sh.Caja[0], sh.Caja[2]), max(sh.Caja[1], sh.Caja[3])}, it.gs.CTM
+		lim = lim.Interseca(r.Transformar(m).Pixeles())
+		w, h := r.X1-r.X0, r.Y1-r.Y0
+		if recta := min(math.Abs(m[1])*w+math.Abs(m[2])*h, math.Abs(m[0])*w+math.Abs(m[3])*h); !(recta < 0.01) && !lim.Vacio() {
+			// Girada: no llega a todos los píxeles del rectángulo que la contiene.
+			l := NuevasLineas()
+			l.caja(r, m)
+			if cov = it.conRecorte(Rasterizar(l, lim, false)); cov == nil {
+				return
+			}
+			lim = cov.R
+		}
 	}
 	if lim.Vacio() {
 		return
 	}
-	var cov *Cobertura
-	if !it.gs.Rec.esRect() {
+	if cov == nil && !it.gs.Rec.esRect() {
 		cov = it.gs.Rec.cobertura().comoMascara()
 	}
 	it.pintarSombreado(sh, it.gs.CTM, lim, cov, it.gs.AlfaR, false)
