@@ -448,7 +448,7 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 			if nombre == "DeviceN" {
 				tintas = d.Arr(v[1])
 			}
-			e := &esSeparacion{n: max(len(tintas), 1), alt: l.leer(v[2], prof+1), f: LeerFuncion(d, v[3]), ninguno: len(tintas) > 0}
+			e := &esSeparacion{n: max(len(tintas), 1), alt: l.leer(v[2], prof+1), f: l.c.funcion(d, v[3]), ninguno: len(tintas) > 0}
 			for _, t := range tintas {
 				e.ninguno = e.ninguno && d.Nombre(t) == "None"
 			}

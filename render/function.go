@@ -14,55 +14,143 @@ type Funcion interface {
 	NumSalidas() int
 }
 
-// LeerFuncion construye la función de un objeto PDF (diccionario, stream o array de funciones).
-func LeerFuncion(d *pdf.Doc, o any) Funcion {
-	quedan := maxFunciones
-	return leerFuncion(d, o, 0, &quedan)
+// funcionLeida es una función ya leída (nil si no vale) con lo que cuenta para los topes.
+type funcionLeida struct {
+	usada
+	f       Funcion
+	juntas  int // funciones que junta, ella incluida
+	niveles int
+	datos   int // octetos de sus muestras
 }
 
-// maxFunciones: funciones que puede juntar una, sumando todos los niveles. Una cosida o una lista puede contenerse a sí
-// misma, o repetir la misma muchas veces en cada nivel.
-const maxFunciones = 1 << 14
+func (v *funcionLeida) uso() usada   { return v.usada }
+func (v *funcionLeida) octetos() int { return v.datos }
 
-func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
-	if *quedan--; prof > 16 || *quedan < 0 {
+const (
+	// maxFunciones: las que puede juntar una, sumando todos los niveles. Una cosida o una lista puede contenerse a sí misma,
+	// o repetir la misma muchas veces en cada nivel.
+	maxFunciones = 1 << 14
+	// maxNivelesFuncion: unas dentro de otras.
+	maxNivelesFuncion = 17
+	// maxNumerosFuncion: los que se leen de cada lista que describe sus entradas o sus salidas.
+	maxNumerosFuncion = 1 << 12
+)
+
+// lectorFuncion lee una función (diccionario, stream o array de funciones) y las que lleva dentro, cada una una sola vez.
+type lectorFuncion struct {
+	c        *Caches
+	d        *pdf.Doc
+	abiertas []any // las que se están leyendo, de fuera adentro
+	hondo    bool  // se ha pasado de maxNivelesFuncion
+}
+
+func (l *lectorFuncion) leer(o any) *funcionLeida {
+	nada := &funcionLeida{juntas: 1, niveles: 1}
+	o = l.d.Resolver(o)
+	k, ok := claveObj(o)
+	if !ok {
+		return nada
+	}
+	v := l.deDatos(o, k)
+	if v == nil {
+		v = l.compuesta(o, k)
+	}
+	if v != nil && len(l.abiertas)+v.niveles > maxNivelesFuncion {
+		l.hondo = true
+		return nada
+	}
+	return v
+}
+
+// deDatos lee una de muestras o un programa, que no llevan otras dentro. Pueden ser grandes: las lee un solo hilo. nil si es
+// de otro tipo.
+func (l *lectorFuncion) deDatos(o, k any) *funcionLeida {
+	d, c := l.d, l.c
+	st, ok := o.(*pdf.Stream)
+	if !ok {
 		return nil
 	}
-	o = d.Resolver(o)
-	if arr, ok := o.(pdf.Array); ok {
-		fs := make([]Funcion, 0, len(arr))
-		for _, x := range arr {
-			f := leerFuncion(d, x, prof+1, quedan)
-			if f == nil {
+	tipo, _ := pdf.Int(d.Resolver(st.Dict["FunctionType"]))
+	if tipo != 0 && tipo != 4 {
+		return nil
+	}
+	return unaVez(c, c.funciones, k, func() *funcionLeida {
+		v := &funcionLeida{juntas: 1, niveles: 1}
+		dom, rng := numsHasta(d, st.Dict["Domain"], maxNumerosFuncion), numsHasta(d, st.Dict["Range"], maxNumerosFuncion)
+		if tipo == 4 {
+			if b, err := pdf.DecodificarAcotado(st, d); err == nil {
+				v.f = CompilarPS(b, dom, rng)
+			}
+			return v
+		}
+		v.f = leerMuestreada(d, st, dom, rng)
+		if m, ok := v.f.(*funcMuestreada); ok {
+			v.datos = 8 * len(m.muestras)
+		}
+		return v
+	}, func(v *funcionLeida) { c.marcar(&v.usada) })
+}
+
+// compuesta lee una de las demás.
+func (l *lectorFuncion) compuesta(o, k any) *funcionLeida {
+	c := l.c
+	c.mu.Lock()
+	v := c.funciones[k]
+	if v != nil {
+		c.marcar(&v.usada)
+	}
+	c.mu.Unlock()
+	if v != nil {
+		return v
+	}
+	v = &funcionLeida{juntas: 1, niveles: 1}
+	if len(l.abiertas) >= maxNivelesFuncion || slices.Contains(l.abiertas, k) {
+		return v
+	}
+	l.abiertas = append(l.abiertas, k)
+	v = l.leerCompuesta(o)
+	l.abiertas = l.abiertas[:len(l.abiertas)-1]
+	if l.hondo {
+		return v // puede que valga con menos niveles por encima
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if otra := c.funciones[k]; otra != nil {
+		return otra // la ha leído a la vez otro hilo: que todos usen la misma
+	}
+	c.marcar(&v.usada)
+	c.funciones[k] = v
+	return v
+}
+
+func (l *lectorFuncion) leerCompuesta(o any) *funcionLeida {
+	d := l.d
+	v := &funcionLeida{juntas: 1, niveles: 1}
+	dentro := func(os pdf.Array) []Funcion {
+		fs := make([]Funcion, 0, min(len(os), maxFunciones))
+		for _, x := range os {
+			g := l.leer(x)
+			v.juntas += g.juntas
+			v.niveles = max(v.niveles, 1+g.niveles)
+			if g.f == nil || v.juntas > maxFunciones {
 				return nil
 			}
-			fs = append(fs, f)
+			fs = append(fs, g.f)
 		}
-		return &funcArray{fs}
+		return fs
 	}
-	var dic pdf.Dict
-	var st *pdf.Stream
-	switch v := o.(type) {
-	case pdf.Dict:
-		dic = v
-	case *pdf.Stream:
-		dic = v.Dict
-		st = v
-	default:
-		return nil
-	}
-	tipo, _ := pdf.Int(d.Resolver(dic["FunctionType"]))
-	dom := d.Nums(dic["Domain"])
-	rng := d.Nums(dic["Range"])
-	switch tipo {
-	case 0:
-		if st == nil {
-			return nil
+	if a, ok := o.(pdf.Array); ok {
+		if fs := dentro(a); fs != nil {
+			v.f = &funcArray{fs}
 		}
-		return leerMuestreada(d, st, dom, rng)
+		return v
+	}
+	dic := d.Dic(o)
+	dom, rng := numsHasta(d, dic["Domain"], 2), numsHasta(d, dic["Range"], maxNumerosFuncion)
+	switch tipo, _ := pdf.Int(d.Resolver(dic["FunctionType"])); tipo {
 	case 2:
-		c0 := d.Nums(dic["C0"])
-		c1 := d.Nums(dic["C1"])
+		c0 := numsHasta(d, dic["C0"], maxNumerosFuncion)
+		c1 := numsHasta(d, dic["C1"], maxNumerosFuncion)
 		if len(c0) == 0 {
 			c0 = []float64{0}
 		}
@@ -70,31 +158,19 @@ func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
 			c1 = []float64{1}
 		}
 		n, _ := d.Num(dic["N"])
-		return &funcExp{dom: dom, rng: rng, c0: c0, c1: c1, n: n}
+		v.f = &funcExp{dom: dom, rng: rng, c0: c0, c1: c1, n: n}
 	case 3:
-		fs := []Funcion{}
-		for _, x := range d.Arr(dic["Functions"]) {
-			f := leerFuncion(d, x, prof+1, quedan)
-			if f == nil {
-				return nil
-			}
-			fs = append(fs, f)
+		if fs := dentro(d.Arr(dic["Functions"])); len(fs) > 0 {
+			v.f = &funcCosida{dom: dom, rng: rng, fs: fs, limites: numsHasta(d, dic["Bounds"], len(fs)-1), enc: numsHasta(d, dic["Encode"], 2*len(fs))}
 		}
-		if len(fs) == 0 {
-			return nil
-		}
-		return &funcCosida{dom: dom, rng: rng, fs: fs, limites: d.Nums(dic["Bounds"]), enc: d.Nums(dic["Encode"])}
-	case 4:
-		if st == nil {
-			return nil
-		}
-		b, err := pdf.DecodificarAcotado(st, d)
-		if err != nil {
-			return nil
-		}
-		return CompilarPS(b, dom, rng)
 	}
-	return nil
+	return v
+}
+
+// numsHasta da los n primeros números de una lista. Puede tener un millón, y ser la misma en miles de objetos.
+func numsHasta(d *pdf.Doc, o any, n int) []float64 {
+	a := d.Arr(o)
+	return d.Nums(a[:min(len(a), n)])
 }
 
 type funcArray struct{ fs []Funcion }

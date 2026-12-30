@@ -15,7 +15,7 @@ import (
 type Caches struct {
 	mu         sync.Mutex
 	contenidos map[*pdf.Stream]*contenidoDec
-	funciones  map[any]Funcion
+	funciones  map[any]*funcionLeida
 	espacios   map[claveEspacio]EspacioColor
 	// SeDevuelve dice que quien llama a DibujarPagina le devuelve cada imagen con DevolverSalida cuando acaba con ella:
 	// la memoria sirve para la página siguiente, y no tiene que ser del montón de Go.
@@ -140,6 +140,21 @@ func (c *Caches) cadaEntrada(ver func(v guardable, quitar func())) {
 	entradas(c.grupos, ver)
 	entradas(c.gruposRem, ver)
 	entradas(c.mallas, ver)
+	for k, v := range c.funciones {
+		ver(v, func() {
+			delete(c.funciones, k)
+			if v.datos > 0 {
+				c.olvidarFuncion()
+			}
+		})
+	}
+}
+
+// olvidarFuncion quita lo que puede llevar dentro una función que se suelta y cuesta poco volver a hacer.
+func (c *Caches) olvidarFuncion() {
+	clear(c.espacios)
+	clear(c.degradados)
+	maps.DeleteFunc(c.funciones, func(_ any, v *funcionLeida) bool { return v.niveles > 1 })
 }
 
 func entradas[K comparable, V guardable](m map[K]V, ver func(v guardable, quitar func())) {
@@ -221,7 +236,7 @@ func (c *Caches) nuevaPagina() {
 func NuevasCaches() *Caches {
 	return &Caches{
 		contenidos: map[*pdf.Stream]*contenidoDec{},
-		funciones:  map[any]Funcion{},
+		funciones:  map[any]*funcionLeida{},
 		espacios:   map[claveEspacio]EspacioColor{},
 		fuentes:    map[any]*Tipo{},
 		imagenes:   map[imgClave]*imagenDec{},
@@ -321,23 +336,10 @@ type idObjeto struct {
 	n int
 }
 
+// funcion lee una función (diccionario, stream o array de funciones); nil si no vale.
 func (c *Caches) funcion(d *pdf.Doc, o any) Funcion {
-	k, ok := claveObj(o)
-	if ok {
-		c.mu.Lock()
-		f, hay := c.funciones[k]
-		c.mu.Unlock()
-		if hay {
-			return f
-		}
-	}
-	f := LeerFuncion(d, o)
-	if ok {
-		c.mu.Lock()
-		c.funciones[k] = f
-		c.mu.Unlock()
-	}
-	return f
+	l := lectorFuncion{c: c, d: d}
+	return l.leer(o).f
 }
 
 // claveEspacio: un espacio de color escrito como array, y lo que los recursos ponen en lugar de los de dispositivo.
