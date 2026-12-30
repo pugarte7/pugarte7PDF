@@ -1,6 +1,8 @@
 package render
 
 import (
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -11,16 +13,16 @@ import (
 // de un XObject— solo se pinta si su grupo (OCG) o su diccionario de pertenencia (OCMD) está visible según
 // la configuración por defecto del documento (/OCProperties /D).
 
-// estadoCapas: grupos con estado distinto del de base.
+// estadoCapas: el estado de los grupos que no tienen el de base.
 type estadoCapas struct {
 	baseApagada bool
-	distintos   map[pdf.Ref]bool
-	vistos      sync.Map     // pdf.Ref -> bool: visibilidad ya decidida
-	pasos       atomic.Int64 // nodos mirados en total
+	estados     map[pdf.Ref]bool // si se ven
+	vistos      sync.Map         // pdf.Ref -> bool: visibilidad ya decidida
+	pasos       atomic.Int64     // nodos mirados en total
 }
 
 func leerEstadoCapas(d *pdf.Doc) *estadoCapas {
-	e := &estadoCapas{distintos: map[pdf.Ref]bool{}}
+	e := &estadoCapas{estados: map[pdf.Ref]bool{}}
 	cat := d.Catalogo()
 	if cat == nil {
 		return e
@@ -36,10 +38,38 @@ func leerEstadoCapas(d *pdf.Doc) *estadoCapas {
 	}
 	for _, o := range d.Arr(def[pdf.Name(lista)]) {
 		if r, ok := o.(pdf.Ref); ok {
-			e.distintos[r] = true
+			e.estados[r] = e.baseApagada
 		}
 	}
+	// Al abrir el documento para verlo, los grupos de /AS cambian al estado que recomienda su /Usage (8.11.4.5). De las
+	// categorías solo se sabe mirar View: el aumento, el idioma y quién lee no son de la página.
+	pedidos := map[pdf.Ref]bool{}
+	for _, o := range d.Arr(def["AS"]) {
+		u := d.Dic(o)
+		if d.Nombre(u["Event"]) != "View" || !diceNombre(d, u["Category"], "View") {
+			continue
+		}
+		for _, g := range d.Arr(u["OCGs"]) {
+			r, ok := g.(pdf.Ref)
+			if !ok {
+				continue
+			}
+			pide := d.Nombre(d.Dic(d.Dic(d.Dic(g)["Usage"])["View"])["ViewState"])
+			if antes, hay := pedidos[r]; pide == "ON" || pide == "OFF" {
+				pedidos[r] = pide == "ON" && (antes || !hay)
+			}
+		}
+	}
+	maps.Copy(e.estados, pedidos)
 	return e
+}
+
+// diceNombre: o es el nombre n o una lista que lo tiene.
+func diceNombre(d *pdf.Doc, o any, n pdf.Name) bool {
+	if l, ok := d.Resolver(o).(pdf.Array); ok {
+		return slices.ContainsFunc(l, func(x any) bool { return d.Nombre(x) == n })
+	}
+	return d.Nombre(o) == n
 }
 
 // capas devuelve el estado de las capas del documento (se lee una vez).
@@ -52,9 +82,19 @@ func (c *Caches) capas(d *pdf.Doc) *estadoCapas {
 	return c.estadoCapas
 }
 
+// paraVer: el OCG g cuenta al ver el documento. La configuración es para eso (View), y un grupo que solo sirve para otra
+// cosa no tiene efecto (8.11.2.3).
+func paraVer(d *pdf.Doc, g pdf.Dict) bool {
+	in := d.Resolver(g["Intent"])
+	return in == nil || diceNombre(d, in, "View") || diceNombre(d, in, "All")
+}
+
 // grupoVisible: estado de un OCG por su referencia.
 func (e *estadoCapas) grupoVisible(r pdf.Ref) bool {
-	return e.baseApagada == e.distintos[r]
+	if v, ok := e.estados[r]; ok {
+		return v
+	}
+	return !e.baseApagada
 }
 
 // visibleOC dice si se ve el contenido con /OC o (una referencia o un diccionario, OCG u OCMD). Lo que no
@@ -96,7 +136,7 @@ func (it *Interprete) visibleOCProf(o any, prof int, quedan *int) bool {
 	switch d.Nombre(dic["Type"]) {
 	case "OCG":
 		if r, ok := o.(pdf.Ref); ok {
-			return e.grupoVisible(r)
+			return !paraVer(d, dic) || e.grupoVisible(r)
 		}
 		return true
 	case "OCMD":
@@ -114,16 +154,19 @@ func (it *Interprete) visibleOCProf(o any, prof int, quedan *int) bool {
 		case pdf.Array:
 			grupos = g
 		}
-		if len(grupos) == 0 {
-			return true
-		}
 		algunoOn, algunoOff := false, false
 		for _, g := range grupos {
+			if x := d.Dic(g); x == nil || !paraVer(d, x) {
+				continue // los nulos y los borrados no cuentan (tabla 99)
+			}
 			if it.visibleOCProf(g, prof+1, quedan) {
 				algunoOn = true
 			} else {
 				algunoOff = true
 			}
+		}
+		if !algunoOn && !algunoOff {
+			return true
 		}
 		switch d.Nombre(dic["P"]) {
 		case "AllOn":

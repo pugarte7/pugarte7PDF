@@ -1,32 +1,46 @@
 package render
 
-import "gopdf/pdf"
+import (
+	"slices"
+	"strings"
+
+	"gopdf/pdf"
+)
 
 // Anotaciones (ISO 32000-1, 12.5): apuntes a mano, sellos, subrayados, campos de formulario... Se dibujan con
 // su apariencia normal (/AP /N), encima del contenido y en el orden de /Annots. A las de marcado que no traen
 // apariencia se les hace una (ver aparienciaPropia); las demás no se dibujan.
 
-// Bits de /F que las quitan de la pantalla (tabla 165).
+// Bits de /F (tabla 165).
 const (
-	anotOculta   = 1 << 1 // Hidden
-	anotSinVista = 1 << 5 // NoView: solo se imprime
+	anotInvisible = 1 << 0 // Invisible: no se ve si no se sabe de qué tipo es
+	anotOculta    = 1 << 1 // Hidden
+	anotSinGirar  = 1 << 4 // NoRotate: derecha aunque la página esté girada
+	anotSinVista  = 1 << 5 // NoView: solo se imprime
 )
+
+// tiposAnotacion: los de la tabla 169.
+var tiposAnotacion = strings.Fields("Text Link FreeText Line Square Circle Polygon PolyLine Highlight Underline Squiggly StrikeOut Stamp Caret Ink Popup " +
+	"FileAttachment Sound Movie Widget Screen PrinterMark TrapNet Watermark 3D Redact")
 
 // anotaciones dibuja las de la página. it, recién creado sobre el lienzo de la página, con su CTM.
 func (it *Interprete) anotaciones(p *pdf.Pagina) {
 	for _, o := range it.doc.Arr(p.Dict["Annots"]) {
 		if a := it.doc.Dic(o); a != nil {
-			it.anotacion(a)
+			it.anotacion(a, rotacion(p))
 		}
 	}
 }
 
-func (it *Interprete) anotacion(a pdf.Dict) {
+// anotacion dibuja una en una página girada giro grados.
+func (it *Interprete) anotacion(a pdf.Dict, giro int) {
 	d := it.doc
-	if f, _ := pdf.Int(d.Resolver(a["F"])); f&(anotOculta|anotSinVista) != 0 {
+	f, _ := pdf.Int(d.Resolver(a["F"]))
+	tipo := d.Nombre(a["Subtype"])
+	if f&(anotOculta|anotSinVista) != 0 || f&anotInvisible != 0 && !slices.Contains(tiposAnotacion, string(tipo)) {
 		return
 	}
-	if d.Nombre(a["Subtype"]) == "Popup" { // la ventana de una nota: solo existe abierta, en un lector interactivo
+	if tipo == "Popup" { // la ventana de una nota: solo existe abierta, en un lector interactivo
 		return
 	}
 	if oc := a["OC"]; oc != nil && !it.visibleOC(oc) {
@@ -45,15 +59,25 @@ func (it *Interprete) anotacion(a pdf.Dict) {
 	if oc := s.Dict["OC"]; oc != nil && !it.visibleOC(oc) {
 		return
 	}
-	m, ok := matrizApariencia(d.Nums(a["Rect"]), d.Nums(s.Dict["BBox"]), d.Nums(s.Dict["Matrix"]))
+	rect := d.Nums(a["Rect"])
+	m, ok := matrizApariencia(rect, d.Nums(s.Dict["BBox"]), d.Nums(s.Dict["Matrix"]))
 	if !ok {
 		return
+	}
+	// Una nota (Text) se porta como si llevase siempre NoRotate (12.5.6.4). Lo que no se mueve es la esquina de arriba a la
+	// izquierda de su /Rect.
+	if giro != 0 && (f&anotSinGirar != 0 || tipo == "Text") {
+		r := norm([4]float64(rect[:4]))
+		m = m.Mul(Matriz{1, 0, 0, 1, -r[0], -r[3]}).Mul(cuartosDeGiro[giro/90]).Mul(Matriz{1, 0, 0, 1, r[0], r[3]})
 	}
 	previo := it.gs.CTM
 	it.gs.CTM = m.Mul(previo)
 	it.formulario(s, nil)
 	it.gs.CTM = previo
 }
+
+// cuartosDeGiro: 0, 90, 180 y 270 grados en contra de las agujas del reloj, exactos.
+var cuartosDeGiro = [4]Matriz{Identidad, {0, 1, -1, 0, 0, 0}, {-1, 0, 0, -1, 0, 0}, {0, -1, 1, 0, 0, 0}}
 
 // apariencia da el formulario de /AP /N; si tiene varios estados (una casilla marcada o no), el de /AS.
 func apariencia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
