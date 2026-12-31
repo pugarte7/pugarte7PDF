@@ -252,7 +252,7 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 	nseg := l.NSegs()
 	costeSegs := nseg * 8
 	if mirar {
-		costeSegs = nseg * 128
+		costeSegs = nseg * max(128, 4*segsPorFila(listas, h))
 	}
 	trabajo := costeSegs + w*h
 	nw := runtime.NumCPU()
@@ -334,6 +334,23 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 	wg.Wait()
 	cov.Fil = fil
 	return cov
+}
+
+// segsPorFila dice cuántos segmentos hay en una fila de las h, por término medio, si son muchos: lo que se mira por cada uno.
+func segsPorFila(listas [][]float64, h int) int {
+	n, alto := 0, 0.0
+	for _, S := range listas {
+		n += len(S) / 4
+	}
+	if n < 1<<10 || n >= 1<<16 {
+		return 0
+	}
+	for _, S := range listas {
+		for k := 0; k+3 < len(S); k += 4 {
+			alto += math.Abs(S[k+3] - S[k+1])
+		}
+	}
+	return int(min(alto/float64(h), float64(n)))
 }
 
 // rasterizarClasificado es el reparto por franjas para muchos segmentos: en vez de que cada franja
