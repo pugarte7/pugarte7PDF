@@ -179,8 +179,9 @@ func (t *trozoPS) guardar(items []psItem) []psItem {
 }
 
 const (
-	maxLineasPS = 4096 // líneas distintas que se recuerdan
-	maxPilaPS   = 1000 // números en la pila; la norma pide 100
+	maxLineasPS  = 4096  // líneas distintas que se recuerdan
+	maxNivelesPS = 10000 // bloques unos dentro de otros: se recorren con llamadas, y de quedarse sin pila Go no vuelve
+	maxPilaPS    = 1000  // números en la pila; la norma pide 100
 )
 
 // analizarPS lee el programa. Devuelve el cuerpo del bloque exterior.
@@ -259,6 +260,9 @@ func analizarPS(b []byte) ([]psItem, bool) {
 			if !empezado {
 				empezado = true
 				continue
+			}
+			if len(inicios) == maxNivelesPS {
+				return nil, false
 			}
 			inicios = append(inicios, len(plano))
 			continue
@@ -413,7 +417,7 @@ func (f *interpretePS) Eval(in, out []float64) {
 	for k := 0; k*2+1 < len(f.dom) && k < len(in); k++ {
 		pila = append(pila, valorPS{v: recortar(in[k], f.dom[2*k], f.dom[2*k+1])})
 	}
-	pila = ejecutarPS(f.prog, pila, 0)
+	pila = ejecutarPS(f.prog, pila)
 	n := f.nOut
 	base := len(pila) - n
 	for k := 0; k < n && k < len(out); k++ {
@@ -428,10 +432,7 @@ func (f *interpretePS) Eval(in, out []float64) {
 	}
 }
 
-func ejecutarPS(prog []psItem, pila []valorPS, prof int) []valorPS {
-	if prof > 100 {
-		return pila
-	}
+func ejecutarPS(prog []psItem, pila []valorPS) []valorPS {
 	pop := func() valorPS {
 		if len(pila) == 0 {
 			return valorPS{}
@@ -455,15 +456,15 @@ func ejecutarPS(prog []psItem, pila []valorPS, prof int) []valorPS {
 			if k+1 < len(prog) && prog[k+1].op == psIf {
 				c := pop()
 				if c.v != 0 {
-					pila = ejecutarPS(it.bloque, pila, prof+1)
+					pila = ejecutarPS(it.bloque, pila)
 				}
 				k++
 			} else if k+2 < len(prog) && prog[k+1].op == psBloque && prog[k+2].op == psIfelse {
 				c := pop()
 				if c.v != 0 {
-					pila = ejecutarPS(it.bloque, pila, prof+1)
+					pila = ejecutarPS(it.bloque, pila)
 				} else {
-					pila = ejecutarPS(prog[k+1].bloque, pila, prof+1)
+					pila = ejecutarPS(prog[k+1].bloque, pila)
 				}
 				k += 2
 			}

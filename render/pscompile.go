@@ -561,6 +561,28 @@ func (c *constructorPS) plantilla(nIn int, conocidas map[uint64]*plantillaPS) (*
 		reg[id] = d
 		return d
 	}
+	if len(c.nodos) > 1<<14 {
+		// Un cuerpo muy largo: cada nodo después de sus operandos, que tienen números menores, para que las llamadas no se
+		// encadenen.
+		usados := make([]bool, len(c.nodos))
+		for _, id := range c.pila {
+			usados[id] = true
+		}
+		for id := len(c.nodos) - 1; id >= nIn; id-- {
+			if n := c.nodos[id]; usados[id] {
+				for _, o := range [3]int32{n.a, n.b, n.c} {
+					if o >= 0 {
+						usados[o] = true
+					}
+				}
+			}
+		}
+		for id, usado := range usados {
+			if usado {
+				visitar(int32(id))
+			}
+		}
+	}
 	salidas := c.salidas[:0]
 	tiposOut := c.tiposOut[:0]
 	for _, id := range c.pila {
