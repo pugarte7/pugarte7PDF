@@ -882,7 +882,8 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			gs.Rec.compartido = true
 		}
 		it.pila = append(it.pila, *gs)
-		it.pila[len(it.pila)-1].recPropio = marcado || gs.recCortado
+		e := &it.pila[len(it.pila)-1]
+		e.recPropio, e.recCortado = marcado || gs.recCortado, false // hasta su Q, el recorte es de los dos
 		gs.recCortado = false
 		// (Los guiones se comparten: nadie cambia una lista ya puesta, d y gs ponen otra.)
 	case "Q": // una de más no hace nada

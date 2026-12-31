@@ -247,6 +247,7 @@ var waysCases = []struct{ name, content string }{
 	{"group and then another clip", "100 100 m 900 200 l 500 900 l h W n q /X5 Do /X8 Do Q 300 100 m 600 900 l 100 500 l h W n 0 g 0 0 200 200 re f"},
 	{"group and then a clip in a frame", "100.5 100.5 700 700 re W n q .9 .2 -.2 .9 200 100 cm /X5 Do Q 300 100 m 600 900 l 100 500 l h W n"},
 	{"cells and then another colour", "/P2 scn 329 89 m 853 512 l 721 939 l f 0 .3 .8 rg"},
+	{"nested states and a clip", "100 100 m 900 200 l 500 900 l h W n 0 0 q q Q 300 100 m 600 900 l 100 500 l h W n Q .5 g 0 0 1000 1000 re f"},
 }
 
 func TestSameInAllWays(t *testing.T) {
