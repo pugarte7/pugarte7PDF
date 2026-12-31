@@ -305,7 +305,7 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 		tr.Rect(0, 0, 1, 1)
 		l := NuevasLineas()
 		LineasRelleno(tr.Aplanar(borde, tolAplanado), l)
-		cov = it.conRecorte(Rasterizar(l, lim, false))
+		cov = it.conRecorte(Rasterizar(l, lim, false), false)
 		if cov == nil {
 			return
 		}

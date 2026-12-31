@@ -299,7 +299,7 @@ func (rc *Recorte) usado() bool {
 // olvidarCov: el recorte se va a estrechar en el sitio. Lo que ya se ha pintado con él, si algo, se hizo con la cobertura
 // de ahora, que queda como la de un recorte de fuera.
 func (rc *Recorte) olvidarCov() {
-	rc.igual = nil
+	rc.igual, rc.forma = nil, nil
 	if c := rc.lista.Load(); c != nil && c.fb != nil {
 		v := &Recorte{R: rc.R, padre: rc.padre}
 		v.lista.Store(c)

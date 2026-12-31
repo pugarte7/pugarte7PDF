@@ -44,6 +44,8 @@ type Recorte struct {
 	igual  *Recorte // el marco del que es copia, mientras no se estreche: tienen la misma cobertura
 	padre  *Recorte // el recorte dentro del que se hizo este, si no era un rectángulo de píxeles enteros (ver bordes.go)
 	previo *Recorte // este mismo, como lo hizo y lo usó otro trozo del contenido (ver enlazar)
+	// El polígono convexo que es, si lo es: el recorte son los píxeles enteros que lo limitan y él (ver clipoutline.go).
+	forma *clipOutline
 }
 
 // Color de relleno o de trazo.
@@ -1192,6 +1194,8 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if tiempos {
 		t1 = time.Now()
 	}
+	forma := it.gs.Rec.outline(toca)
+	dentro := forma != nil && forma.fit(ps, it.tr.Caja(it.gs.CTM))
 	modo := modoNoNulo
 	var solape chan bool // nil: no es geometría fina
 	seSolapa := false
@@ -1229,7 +1233,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 			it.antesDeLiso(ps, lim, rec)
 			it.liso.vale = false
 		}
-		if it.dest.encolarLineas(l, lim, modo, col, it.gs.AlfaR, rec) {
+		if it.dest.encolarLineas(l, lim, modo|marca(dentroRec, dentro), col, it.gs.AlfaR, rec) {
 			it.trasLiso(ps, col)
 			return
 		}
@@ -1254,7 +1258,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if tiempos {
 		t3 = time.Now()
 	}
-	final := it.conRecorte(cov)
+	final := it.conRecorte(cov, dentro)
 	it.pintar(final, &it.gs.Relleno, it.gs.AlfaR)
 	if tiempos && len(it.tr.P) > 1<<16 {
 		fmt.Fprintf(os.Stderr, "  relleno %d puntos: aplanar %v líneas %v raster %v pintar %v\n", len(it.tr.P)/2, t1.Sub(t0), t2.Sub(t1), t3.Sub(t2), time.Since(t3))
@@ -1451,8 +1455,11 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t1 = time.Now()
 	}
-	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l).Interseca(lim), tinta < 1); ok {
-		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
+	pix := cajaLineas(l).Interseca(lim)
+	forma := it.gs.Rec.outline(pix)
+	dentro := forma != nil && forma.hasBox(l.Caja())
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, pix, tinta < 1); ok {
+		if it.dest.encolarLineasT(l, lim, modoNoNulo|marca(dentroRec, dentro), col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
 		}
 	} else {
@@ -1465,7 +1472,7 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t2 = time.Now()
 	}
-	final := it.conRecorte(cov)
+	final := it.conRecorte(cov, dentro)
 	it.pintar(final, &it.gs.Trazo, it.gs.AlfaT*float32(tinta))
 	if tiempos && len(it.tr.P) > 1<<16 {
 		fmt.Fprintf(os.Stderr, "  trazo %d puntos: contorno %v raster %v pintar %v\n", len(it.tr.P)/2, t1.Sub(t0), t2.Sub(t1), time.Since(t2))
@@ -1608,34 +1615,48 @@ func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 	return true
 }
 
-// conRecorte multiplica una cobertura por el recorte actual (la cobertura ya está dentro de su caja).
-func (it *Interprete) conRecorte(cov *Cobertura) *Cobertura {
+// conRecorte multiplica una cobertura por el recorte actual (la cobertura ya está dentro de su caja). Si lo que cubre cae
+// dentro de él, no le quita nada (ver clipoutline.go).
+func (it *Interprete) conRecorte(cov *Cobertura, dentro bool) *Cobertura {
 	rc := it.gs.Rec
 	// (Al aplicar lo apuntado, ver Recorte.ops, su caja puede encoger: lo que quede fuera de ella no está libre.)
 	if cov == nil || rc.libre(cov.R) && (rc.esRect() || cov.R.Interseca(rc.R) == cov.R) {
 		return cov
 	}
 	r := rc.cobertura()
-	if cov = multiplicar(cov, r); cov != nil {
+	if dentro {
+		cov = cov.recortada(r.R)
+	} else {
+		cov = multiplicar(cov, r)
+	}
+	if cov != nil {
 		cov.rec = r
 	}
 	return cov
 }
 
-// multiplicar devuelve a*b sobre la intersección de sus cajas (a se modifica).
-func multiplicar(a, b *Cobertura) *Cobertura {
-	r := a.R.Interseca(b.R)
-	if r.Vacio() {
+// recortada da a en los píxeles r; nil si no tiene ninguno.
+func (a *Cobertura) recortada(r IRect) *Cobertura {
+	if r = r.Interseca(a.R); r.Vacio() {
 		return nil
 	}
-	if r != a.R {
-		// Recorta a a r.
-		n := &Cobertura{R: r, A: make([]float32, r.W()*r.H())}
-		for y := r.Y0; y < r.Y1; y++ {
-			copy(n.A[(y-r.Y0)*r.W():(y-r.Y0+1)*r.W()], a.A[(y-a.R.Y0)*a.R.W()+(r.X0-a.R.X0):])
-		}
-		a = n
+	if r == a.R {
+		return a
 	}
+	n := &Cobertura{R: r, A: make([]float32, r.W()*r.H())}
+	for y := r.Y0; y < r.Y1; y++ {
+		copy(n.A[(y-r.Y0)*r.W():(y-r.Y0+1)*r.W()], a.A[(y-a.R.Y0)*a.R.W()+(r.X0-a.R.X0):])
+	}
+	return n
+}
+
+// multiplicar devuelve a*b sobre la intersección de sus cajas (a se modifica).
+func multiplicar(a, b *Cobertura) *Cobertura {
+	a = a.recortada(b.R)
+	if a == nil {
+		return nil
+	}
+	r := a.R
 	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
 		for y := ya; y < yb; y++ {
 			fa := a.A[(y-r.Y0)*r.W() : (y-r.Y0+1)*r.W()]
@@ -1698,7 +1719,7 @@ func (it *Interprete) recortar(parImpar bool) {
 	if rc := it.gs.Rec; it.gs.recCortado && (rc.tr != nil || rc.marco != nil) {
 		it.recorteCortado = true
 		// En secuencia se estrecharía en el sitio, pero aún lo tiene algo grabado (o es de otro trozo): se estrecha otro igual.
-		it.gs.Rec = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, padre: rc}
+		it.gs.Rec = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, padre: rc, forma: rc.forma}
 		if p := it.pend; p != nil && p.rc == rc {
 			p.rc = it.gs.Rec
 		}
@@ -1725,6 +1746,9 @@ func (it *Interprete) recortar(parImpar bool) {
 		if it.recortarMarco(q, lim) {
 			return
 		}
+	}
+	if it.clipThin(lim) {
+		return
 	}
 	it.sinMarco()
 	if tiempos {

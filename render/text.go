@@ -1299,7 +1299,7 @@ func (it *Interprete) rellenarLineas(l *Lineas, lim IRect, alfa float32) {
 		return
 	}
 	if cov := Rasterizar(l, lim, false); cov != nil {
-		it.pintar(it.conRecorte(cov), &it.gs.Relleno, alfa)
+		it.pintar(it.conRecorte(cov, false), &it.gs.Relleno, alfa)
 	}
 }
 
@@ -1397,7 +1397,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int) {
 			it.rellenarLineas(l, lim, it.gs.AlfaR)
 		} else if cov := Rasterizar(l, lim, false); cov != nil {
 			it.quitarHueco(cov)
-			it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
+			it.pintar(it.conRecorte(cov, false), &it.gs.Relleno, it.gs.AlfaR)
 		}
 	}
 	it.hueco = nil
