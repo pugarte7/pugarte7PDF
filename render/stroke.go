@@ -121,8 +121,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			for _, p := range ps {
 				q.cut(&c, p.P, nil, l, nil)
 			}
-			if len(ps) == 1 && e.Cap == 0 {
-				l.mirar = l.pisa || antes != Identidad || !sinVolver(ps[0], hw)
+			// Los guiones de una recta no se pisan, si no se juntan los remates.
+			if len(ps) == 1 && len(ps[0].P) == 4 && (e.Cap == 0 || slices.Min(e.Guiones) >= 2*hw) {
+				l.mirar = false
 			}
 			return tinta
 		}
@@ -185,6 +186,7 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	}
 	if len(ps) == 1 {
 		l.mirar = l.pisa || !sinVolver(ps[0], hw)
+		l.una = !l.pisa
 	}
 	return tinta
 }

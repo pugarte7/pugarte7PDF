@@ -935,7 +935,7 @@ const tolAplanado = 0.03
 func (it *Interprete) lineasRelleno() *Lineas {
 	l, ps := NuevasLineas(), it.tr.Aplanar(it.gs.CTM, tolAplanado)
 	LineasRelleno(ps, l)
-	l.mirar = !goesAroundOnce(ps)
+	l.mirar = !goesAroundOnce(ps, true)
 	return l
 }
 
@@ -1060,7 +1060,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	}
 	l := it.lineas.Reiniciar()
 	LineasRelleno(ps, l)
-	l.mirar = solape == nil && !goesAroundOnce(ps)
+	l.mirar = solape == nil && !goesAroundOnce(ps, false)
 	if solape != nil {
 		if seSolapa = <-solape; seSolapa {
 			modo = modoDensidad
@@ -1084,6 +1084,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	} else {
 		it.dest.vaciarCola()
 	}
+	l.mirar = l.mirar && !goesAroundOnce(ps, true)
 	cov := RasterizarModo(l, lim, modo)
 	if seSolapa && cov != nil {
 		corregirSolapes(ps, cov)
