@@ -140,7 +140,9 @@ func (l *lectorFuncion) leerCompuesta(o any) *funcionLeida {
 		return fs
 	}
 	if a, ok := o.(pdf.Array); ok {
-		if fs := dentro(a); fs != nil {
+		if fs := dentro(a); len(fs) == 1 {
+			v.f = fs[0] // con todas sus salidas
+		} else if len(fs) > 1 {
 			v.f = &funcArray{fs}
 		}
 		return v

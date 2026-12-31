@@ -67,3 +67,11 @@ func TestShadingWithoutFunction(t *testing.T) {
 		}
 	}
 }
+
+// A list with a single function that gives all the components is that function, as in other readers: the standard says nothing.
+func TestListOfOneFunction(t *testing.T) {
+	want := [3]int{255, 51, 102}
+	if direct, _ := shadingWith(t, "[<< /FunctionType 2 /Domain [0 1] /C0 [1 .2 .4] /C1 [1 .2 .4] /N 1 >>]"); !pareceA(direct, want) {
+		t.Errorf("%v instead of %v", direct, want)
+	}
+}
