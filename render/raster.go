@@ -100,7 +100,9 @@ type Lineas struct {
 	// las piezas que caen fuera: cada una es un polígono cerrado, así que dentro no cambian nada.
 	ver *Rect
 	// pisa: el contorno de un trazo se pisa en alguna esquina (ver bordesTrazo).
-	pisa bool
+	pisa   bool
+	planas []float64 // los segmentos horizontales, que no van en S, mientras son pocos (ver apart)
+	una    bool      // es un solo contorno, que da una vuelta como mucho si no se cruza: el de un polígono, o el de un trazo que no se pisa en las esquinas
 	// mirar: puede dar más de una vuelta a algún punto, o unas en un sentido y otras en el otro (ver windings.go).
 	mirar bool
 	// guiones: si no es nil, no hay más que lo que sale de cortarlos, dentro de la caja (ver dashes.go).
@@ -131,6 +133,9 @@ func NuevasLineas() *Lineas {
 func (l *Lineas) Add(x0, y0, x1, y1 float64) {
 	if y0 == y1 {
 		// Las horizontales no aportan área, pero sí caja (para trazos finos da igual).
+		if len(l.planas) < 4*maxApart {
+			l.planas = append(l.planas, x0, y0, x1, y1)
+		}
 		return
 	}
 	if math.IsNaN(x0+y0+x1+y1) || math.IsInf(x0+y0+x1+y1, 0) {
@@ -145,11 +150,11 @@ func (l *Lineas) Add(x0, y0, x1, y1 float64) {
 
 // Reiniciar vacía las líneas conservando la memoria.
 func (l *Lineas) Reiniciar() *Lineas {
-	l.S = l.S[:0]
+	l.S, l.planas = l.S[:0], l.planas[:0]
 	clear(l.Trozos)
 	l.Trozos = l.Trozos[:0]
 	l.MinX, l.MinY, l.MaxX, l.MaxY = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
-	l.ver, l.pisa, l.mirar, l.guiones = nil, false, false, nil
+	l.ver, l.pisa, l.una, l.mirar, l.guiones = nil, false, false, false, nil
 	return l
 }
 
@@ -241,24 +246,28 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 	}
 	w, h := r.W(), r.H()
 	cov := &Cobertura{R: r, A: pedirCov(w * h)}
-	mirar := l.mirar && modo != modoDensidad
+	mirar := l.mirar && modo != modoDensidad && !(l.una && l.apart())
 	// Para máscaras grandes repartimos por franjas horizontales.
 	listas := l.listas()
 	nseg := l.NSegs()
-	trabajo := nseg*8 + w*h
+	costeSegs := nseg * 8
+	if mirar {
+		costeSegs = nseg * 128
+	}
+	trabajo := costeSegs + w*h
 	nw := runtime.NumCPU()
 	// Lo que cuesta acumular es proporcional al perímetro en celdas, no a la caja: una línea diagonal fina
 	// tiene una caja enorme y casi nada que hacer.
 	perim := 0.0
-	if trabajo >= 1<<20 && h >= 64 && nseg*8 < 1<<20 {
-		// (con nseg·8 >= 2^20 el perímetro no cambia la decisión)
+	if trabajo >= 1<<20 && h >= 64 && costeSegs < 1<<20 {
+		// (con costeSegs >= 2^20 el perímetro no cambia la decisión)
 		for _, S := range listas {
 			for k := 0; k+3 < len(S); k += 4 {
 				perim += math.Abs(S[k+2]-S[k]) + math.Abs(S[k+3]-S[k+1])
 			}
 		}
 	}
-	if trabajo < 1<<20 || h < 64 || nw == 1 || float64(nseg)*8+perim*4 < 1<<20 {
+	if trabajo < 1<<20 || h < 64 || nw == 1 || float64(costeSegs)+perim*4 < 1<<20 {
 		acc := pedirAcc((w + 2) * h)
 		rng := rangosVacios(h)
 		for _, S := range listas {

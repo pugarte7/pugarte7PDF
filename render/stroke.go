@@ -121,8 +121,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			for _, p := range ps {
 				q.cut(&c, p.P, nil, l, nil)
 			}
-			if len(ps) == 1 && e.Cap == 0 {
-				l.mirar = l.pisa || antes != Identidad || !sinVolver(ps[0], hw)
+			// Los guiones de una recta no se pisan, si no se juntan los remates.
+			if p := soloUno(ps); p != nil && len(p.P) == 4 && !p.Cerrada && (e.Cap == 0 || slices.Min(e.Guiones) >= 2*hw) {
+				l.mirar = false
 			}
 			return tinta
 		}
@@ -183,10 +184,27 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	for _, p := range ps {
 		trazarPoli(p, hw, e, m, l, fino, escPluma)
 	}
-	if len(ps) == 1 {
-		l.mirar = l.pisa || !sinVolver(ps[0], hw)
+	if p := soloUno(ps); p != nil {
+		l.mirar = l.pisa || !sinVolver(*p, hw)
+		l.una = !l.pisa
 	}
 	return tinta
+}
+
+// soloUno da el único subtrazado de ps que se pinta, o nil si no es uno. Tras cerrar uno queda empezado otro, de un punto, que no
+// pinta nada.
+func soloUno(ps []Polilinea) *Polilinea {
+	var uno *Polilinea
+	for i := range ps {
+		if len(ps[i].P) == 2 && !ps[i].Cerrada {
+			continue
+		}
+		if uno != nil {
+			return nil
+		}
+		uno = &ps[i]
+	}
+	return uno
 }
 
 // totalGuiones es lo que mide un patrón entero, o 0 si no lo es (8.4.3.6): entonces la línea es continua.
