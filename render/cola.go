@@ -31,7 +31,7 @@ type elemCola struct {
 	grupo int32
 	col   Solida
 	alfa  float32
-	modo  uint8 // con mirarVueltas, si hay que mirarlas
+	modo  uint8 // con mirarVueltas y unContorno
 	tipo  uint8
 	rec   uint16 // recorte por el que se multiplica su cobertura: cola.recs[rec-1]; 0, ninguno (solo elemSegs, elemFuturo, elemCeldas y elemJunta)
 }
@@ -50,8 +50,13 @@ const (
 	elemJunta           // el lado que comparten dos rellenos (ver juntas.go)
 )
 
-// mirarVueltas se suma al modo de un elemento con Lineas.mirar.
-const mirarVueltas = 0x80
+// Se suman al modo de un elemento: mirarVueltas si tiene Lineas.mirar, y unContorno si además no hace falta mientras no se crucen
+// sus segmentos (ver Lineas.apart), que llevan detrás los horizontales.
+const (
+	mirarVueltas = 0x80
+	unContorno   = 0x40
+	soloModo     = unContorno - 1
+)
 
 // cajaCola es un IRect en 16 bytes.
 type cajaCola struct{ x0, y0, x1, y1 int32 }
@@ -276,12 +281,16 @@ func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa
 	q.segs = append(conSitio(q.segs, len(l.S)), l.S...)
 	if l.mirar {
 		modo |= mirarVueltas
+		if n := len(l.S) + len(l.planas); l.una && n < 4*maxApart {
+			modo |= unContorno
+			q.segs = append(q.segs, l.planas...)
+		}
 	}
 	grupo := int32(-1)
 	if tinta && !sinGrupos {
 		grupo = int32(len(q.elems))
 		if n := len(q.elems); n > 0 {
-			if p := &q.elems[n-1]; p.grupo >= 0 && p.col == col && (p.modo^uint8(modo))&^mirarVueltas == 0 && p.rec == nr {
+			if p := &q.elems[n-1]; p.grupo >= 0 && p.col == col && (p.modo^uint8(modo))&soloModo == 0 && p.rec == nr {
 				grupo = p.grupo
 			}
 		}
@@ -1217,11 +1226,11 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			segs = segs[e.s0:e.s1]
 		}
 		acumular(segs, acc, rng, ox, oy, w, hh, 0, hh)
-		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo&^mirarVueltas))
-		if e.modo&mirarVueltas != 0 {
+		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo&soloModo))
+		if e.modo&mirarVueltas != 0 && (e.modo&unContorno == 0 || !apart(segs)) {
 			t.vueltas.start(ox, oy, w, 0, hh)
 			t.vueltas.add(segs)
-			t.vueltas.finish(rng, cov, e.modo&^mirarVueltas == modoParImpar)
+			t.vueltas.finish(rng, cov, e.modo&soloModo == modoParImpar)
 		}
 		if e.grupo >= 0 {
 			// Miembro de un grupo: su cobertura se suma a la del grupo, que se compone de una vez al acabar.

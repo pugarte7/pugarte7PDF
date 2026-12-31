@@ -102,7 +102,7 @@ type Lineas struct {
 	// pisa: el contorno de un trazo se pisa en alguna esquina (ver bordesTrazo).
 	pisa   bool
 	planas []float64 // los segmentos horizontales, que no van en S, mientras son pocos (ver apart)
-	una    bool      // es el contorno de un solo trazo, que no se pisa en las esquinas
+	una    bool      // es un solo contorno, que da una vuelta como mucho si no se cruza: el de un polígono, o el de un trazo que no se pisa en las esquinas
 	// mirar: puede dar más de una vuelta a algún punto, o unas en un sentido y otras en el otro (ver windings.go).
 	mirar bool
 	// guiones: si no es nil, no hay más que lo que sale de cortarlos, dentro de la caja (ver dashes.go).

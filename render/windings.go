@@ -735,7 +735,7 @@ func crosses(p []float64) bool {
 	return !apart(s[:n])
 }
 
-// apart is the same for the outline of a stroke. It says no if it has too many segments to know.
+// apart is the same for all the segments. It says no if they are too many to know.
 func (l *Lineas) apart() bool {
 	n := len(l.S) + len(l.planas)
 	if n >= 4*maxApart || len(l.Trozos) > 0 {
@@ -749,19 +749,18 @@ func (l *Lineas) apart() bool {
 // maxTiny is how many points the tiniest polygons have at most (see pintarDiminuto).
 const maxTiny = 16
 
-// goesAroundOnce says whether a fill of ps, one convex polygon, needs no looking at. Closely, also if it is one that does not cross itself: that
-// takes longer to see, but less than looking at its rows.
-func goesAroundOnce(ps []Polilinea, closely bool) bool {
+// lookAt says in l whether its rows have to be looked at, being a fill of ps: not if it is one convex polygon.
+func (l *Lineas) lookAt(ps []Polilinea) {
 	var p []float64
+	n := 0
 	for _, q := range ps {
 		if len(q.P) >= 6 {
-			if p != nil {
-				return false
-			}
 			p = q.P
+			n++
 		}
 	}
-	return p == nil || convex(p) || closely && len(p) <= maxApart && !crosses(p)
+	l.una = n == 1 && !ps[0].Sueltas
+	l.mirar = n > 1 || n == 1 && !(l.una && convex(p))
 }
 
 // convex says whether the closed polygon p always turns the same way and goes around once.
