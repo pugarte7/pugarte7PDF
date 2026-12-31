@@ -21,6 +21,7 @@ func TestAnotacionesSinApariencia(t *testing.T) {
 		{"/Subtype /Highlight /C [1 1 0] /QuadPoints [10 90 90 90 10 10 90 10]", 50, 50, [3]byte{255, 255, 0}},
 		{"/Subtype /StrikeOut /C [1 0 0] /QuadPoints [10 90 90 90 10 10 90 10]", 50, 58, ro},
 		{"/Subtype /Line /C [1 0 0] /L [10 50 90 50] /Border [0 0 6]", 50, 50, ro},
+		{"/Subtype /Line /C [1 0 0] /L [0.00005 50 90 50] /Border [0 0 6]", 2, 50, ro},
 		{"/Subtype /Ink /C [1 0 0] /InkList [[10 50 90 50]] /BS << /W 6 >>", 50, 50, ro},
 		{"/Subtype /Polygon /IC [0 0 1] /Vertices [10 10 90 10 90 90 10 90]", 50, 50, az},
 		{"/Subtype /Square /IC [0 0 1] /AP << >>", 50, 50, bl},
