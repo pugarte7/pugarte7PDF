@@ -625,8 +625,8 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 			t = t2
 		}
 		b := src.hasta(t.fin)
-		if t.bi || ip != nil && len(it.pila) > maxPilaTrozo {
-			// Imagen en línea, o demasiados estados guardados para llevárselos todos a cada trozo: desde el comienzo de
+		if t.bi || ip != nil && (len(it.pila) > maxPilaTrozo || it.txt.mancha != nil) {
+			// Imagen en línea, o demasiados estados guardados (o un lienzo) para llevárselos a cada trozo: desde el comienzo de
 			// este se sigue por el camino normal, con los operandos pendientes.
 			if ip != nil {
 				ip.terminar(k)
@@ -765,6 +765,9 @@ var soloNums = func() (t [256]uint8) {
 // operadorNums hace lo mismo que operador con los números v, los últimos los suyos. Ninguno de estos necesita que esté
 // hecho lo pendiente (ver opSinPintura).
 func (it *Interprete) operadorNums(op uint8, v []float64) {
+	if it.colorFijo && op&^numTrazo <= numSC {
+		return
+	}
 	col := &it.gs.Relleno
 	if op&numTrazo != 0 {
 		col = &it.gs.Trazo
@@ -797,7 +800,7 @@ func (it *Interprete) operadorNums(op uint8, v []float64) {
 		ta := &it.txt
 		ta.tm, ta.tlm = Identidad, Identidad
 		ta.dentro = true
-		ta.recorte = nil
+		ta.recorte, ta.mancha = nil, nil
 	case numTd:
 		if n >= 2 {
 			ta := &it.txt

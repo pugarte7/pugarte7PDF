@@ -134,3 +134,17 @@ func TestSinPareja(t *testing.T) {
 		t.Errorf("a %v, b %v, c %v", it.sinPareja(a), it.sinPareja(b), it.sinPareja(c))
 	}
 }
+
+// Un recorte que se queda sin nada cuando ya se ha pintado su fondo no deja la página sin dibujar.
+func TestRecorteVaciadoTrasSuFondo(t *testing.T) {
+	l := lienzoCon(20, 20, "q 2 2 m 18 2 l 2 18 l h W n 1 0 0 rg 0 0 20 20 re f 12 12 4 4 re W n 0 1 0 rg 2 2 m 18 2 l 18 18 l f Q "+
+		"0 0 1 rg 14 14 4 4 re f", nil)
+	for _, c := range []struct {
+		x, y int
+		v    [3]float32
+	}{{4, 15, [3]float32{1, 0, 0}}, {16, 4, [3]float32{0, 0, 1}}, {12, 7, [3]float32{1, 1, 1}}} {
+		if v := [3]float32(l.P[4*(c.y*20+c.x):]); v != c.v {
+			t.Errorf("píxel %d, %d: %v, debería ser %v", c.x, c.y, v, c.v)
+		}
+	}
+}

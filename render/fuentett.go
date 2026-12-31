@@ -75,8 +75,8 @@ func leerPrograma(d *pdf.Doc, s *pdf.Stream) ([]byte, error) {
 			fin = max(fin, o+l)
 		}
 	})
-	if fin = min(fin, s.Tope()); fin == 0 { // no es una sfnt
-		fin = s.Tope()
+	if fin = min(fin, s.Tope()); fin == 0 { // no es una sfnt, y las demás no se comprimen tanto
+		fin = len(b)
 	}
 	if fin > len(b) {
 		if !grande {

@@ -252,13 +252,10 @@ func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, 
 	if r := it.gs.Rec; r != nil && !r.compartido {
 		it.gs.recCortado = true
 	}
-	s := &instantanea{gs: it.gs, oculto: it.oculto, recPend: it.recPend, txt: it.txt, abierto: abierto,
+	s := &instantanea{gs: it.gs, oculto: it.oculto, recPend: it.recPend, txt: it.txt.copia(), abierto: abierto,
 		ult: it.tr.ultima(), hay: it.tr.hay, cx: it.tr.cx, cy: it.tr.cy, sx: it.tr.sx, sy: it.tr.sy, m: m}
 	s.pila, s.sinGuardar = append([]Estado(nil), it.pila...), it.sinGuardar
 	s.marcas = append([]bool(nil), it.marcas...)
-	if r := it.txt.recorte; r != nil {
-		s.txt.recorte = &Trazado{Ops: append([]uint8(nil), r.Ops...), P: append([]float64(nil), r.P...), hay: r.hay}
-	}
 	copy(s.ops[:m], ops[:m])
 	if abierto {
 		s.prefijo = ip.partes[ip.desde:k]
@@ -313,10 +310,7 @@ func (ip *interPar) desdeInstantanea(s *instantanea, dest *Lienzo) *Interprete {
 	h.gs = s.gs
 	h.pila, h.sinGuardar = append([]Estado(nil), s.pila...), s.sinGuardar
 	h.marcas = append([]bool(nil), s.marcas...)
-	h.oculto, h.recPend, h.txt = s.oculto, s.recPend, s.txt
-	if r := s.txt.recorte; r != nil {
-		h.txt.recorte = &Trazado{Ops: append([]uint8(nil), r.Ops...), P: append([]float64(nil), r.P...), hay: r.hay}
-	}
+	h.oculto, h.recPend, h.txt = s.oculto, s.recPend, s.txt.copia()
 	h.tr = Trazado{hay: s.hay, cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy}
 	if s.abierto {
 		h.tr.pre = s.ult + 1
@@ -611,10 +605,7 @@ func (ip *interPar) cortar() ([64]operando, int) {
 			it.pend.rc = it.gs.Rec
 		}
 	}
-	it.oculto, it.recPend, it.txt = s.oculto, s.recPend, s.txt
-	if r := s.txt.recorte; r != nil {
-		it.txt.recorte = &Trazado{Ops: append([]uint8(nil), r.Ops...), P: append([]float64(nil), r.P...), hay: r.hay}
-	}
+	it.oculto, it.recPend, it.txt = s.oculto, s.recPend, s.txt.copia()
 	it.tr = Trazado{hay: s.hay, cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy}
 	it.prefijo = nil
 	if s.abierto {

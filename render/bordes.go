@@ -176,10 +176,10 @@ func (c *Lienzo) antesDeBorde(rec *Cobertura, y, x0 int, cv []float32, alfa floa
 
 // bordeEnFila da qué píxeles del borde de rec caen en la fila y entre las columnas x0 y x1: los que van de i a z en f.
 func (rec *Cobertura) bordeEnFila(y, x0, x1 int) (f *fondoBorde, i, z int) {
-	f = rec.bordes()
-	if y < rec.R.Y0 || y >= rec.R.Y1 {
-		return f, 0, 0
+	if y < rec.R.Y0 || y >= rec.R.Y1 { // todas, si el recorte ha quedado vacío
+		return nil, 0, 0
 	}
+	f = rec.bordes()
 	i, z = int(f.ini[y-rec.R.Y0]), int(f.ini[y-rec.R.Y0+1])
 	xs := f.x[i:z]
 	return f, i + sort.Search(len(xs), func(j int) bool { return int(xs[j]) >= x0-rec.R.X0 }),

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
+	"weak"
 
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/gofont/gobolditalic"
@@ -32,8 +33,71 @@ type EstadoTexto struct {
 
 type textoActivo struct {
 	tm, tlm Matriz
-	recorte *Trazado // trazados acumulados para los modos de recorte
+	recorte *Trazado    // trazados acumulados para los modos de recorte
+	mancha  *Interprete // si son demasiados, el que los pinta en un lienzo aparte (ver sumarAlRecorte)
 	dentro  bool
+}
+
+// copia da t con su propio recorte: el de t sigue creciendo.
+func (t textoActivo) copia() textoActivo {
+	if r := t.recorte; r != nil {
+		t.recorte = &Trazado{Ops: slices.Clone(r.Ops), P: slices.Clone(r.P), hay: r.hay}
+	}
+	return t
+}
+
+// maxOpsRecorteTexto: los trazados de un texto que recorta se guardan hasta aquí. Los de uno de unos MB no caben en memoria: se
+// pintan, y el recorte es lo que cubren.
+var maxOpsRecorteTexto = 1 << 16
+
+// sumarAlRecorte añade al recorte una letra, que m lleva a píxeles.
+func (it *Interprete) sumarAlRecorte(g *glifo, m *Matriz) {
+	ta, tr := &it.txt, g.tr
+	if ta.recorte == nil {
+		ta.recorte = &Trazado{hay: true}
+	}
+	if fueraDe(&g.caja, m, it.dest.R) {
+		return
+	}
+	r := ta.recorte
+	if ta.mancha == nil && len(r.Ops)+len(tr.Ops) > maxOpsRecorteTexto {
+		l := NuevoLienzo(it.dest.R)
+		l.serie = it.dest.serie
+		ta.mancha = nuevoInterprete(it.doc, l, Identidad, nil, nil, it.c, l.R)
+		ta.mancha.tr = *r
+		ta.mancha.rellenar(false)
+		*r = Trazado{hay: true}
+	}
+	if h := ta.mancha; h != nil {
+		h.pintarGlifo(tr, *m, 0)
+		return
+	}
+	r.Ops = append(r.Ops, tr.Ops...)
+	for k := 0; k+1 < len(tr.P); k += 2 {
+		x, y := m.Aplicar(tr.P[k], tr.P[k+1])
+		r.P = append(r.P, x, y)
+	}
+}
+
+// recortarConMancha interseca el recorte con lo que ha pintado h, que ya no hace falta.
+func (it *Interprete) recortarConMancha(h *Interprete) {
+	it.sinMarco()
+	it.vaciarPend()
+	it.liso.vale, it.gs.recCortado = false, false
+	h.vaciarPend()
+	h.dest.vaciarCola()
+	var cov *Cobertura
+	if r, l := it.limite(), h.dest; !r.Vacio() {
+		cov = &Cobertura{R: r, A: make([]float32, r.W()*r.H())}
+		for y := range r.H() {
+			p := l.P[4*((r.Y0+y-l.R.Y0)*l.R.W()+r.X0-l.R.X0):]
+			for x := range r.W() {
+				cov.A[y*r.W()+x] = p[4*x+3]
+			}
+		}
+	}
+	h.dest.Liberar()
+	it.recortarCon(cov)
 }
 
 // glifo es el contorno de un glifo en unidades de texto (1 = tamaño de la fuente), el área que cubre y su caja.
@@ -54,6 +118,7 @@ type Tipo struct {
 	usada
 	rapidos  [256]atomic.Pointer[glifoRapido] // los últimos, por código (ver glifoDe)
 	tipo     int                              // 0 simple, 1 Type0, 3 Type3
+	trae     *incrustado
 	sf       *truetype
 	prog     *programaFuente // CFF o Type 1 incrustado
 	cmaps    *cmapsTT        // las cmap de una TrueType u OpenType incrustada
@@ -84,7 +149,8 @@ type Tipo struct {
 	procs     map[int]*pdf.Stream
 	matriz    Matriz
 	recT3     pdf.Dict
-	cajaT3    Rect // su /FontBBox
+	cajaT3    Rect         // su /FontBBox
+	boxesT3   map[int]Rect // see paintedBox
 	mu        sync.Mutex
 	glifos    map[int]*glifo
 	caches    *Caches                            // donde está guardada, si lo está
@@ -132,10 +198,12 @@ func fuenteGoPara(base string) *truetype {
 	return fuentesGo["regular"]
 }
 
+type claveSinFuente struct{}
+
 func (c *Caches) fuente(d *pdf.Doc, o any) *Tipo {
 	k, cachear := claveObj(o)
-	if !cachear {
-		return leerFuente(d, d.Dic(o))
+	if !cachear { // no está en los recursos, o no es un diccionario: la de reserva
+		k, o = claveSinFuente{}, nil
 	}
 	return unaVez(c, c.fuentes, k, func() *Tipo {
 		f := leerFuente(d, d.Dic(o))
@@ -258,7 +326,8 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 				f.vert = cidVertical(d, cid["W2"])
 			}
 			fdesc := d.Dic(cid["FontDescriptor"])
-			f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
+			f.trae = fuenteIncrustada(d, fdesc)
+			f.sf, f.prog, f.cmaps = f.trae.sf, f.trae.prog, f.trae.cmaps
 			switch m := d.Resolver(cid["CIDToGIDMap"]).(type) {
 			case *pdf.Stream:
 				b, _ := pdf.DecodificarHasta(m, d, 2*(maxCID+1))
@@ -271,7 +340,9 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			}
 			// Una CIDFontType2 da números de glifo, también con contornos CFF. Los de un CFF suelto, si trae /CIDToGIDMap.
 			if f.prog != nil && d.Nombre(cid["Subtype"]) == "CIDFontType2" && (f.cmaps != nil || f.cidGid != nil) {
-				f.prog.cids = nil
+				p := *f.prog
+				p.cids = nil
+				f.prog = &p
 			}
 		}
 		f.prepararAsia(d, cid, base)
@@ -311,7 +382,8 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		}
 	default:
 		fdesc := d.Dic(fd["FontDescriptor"])
-		f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
+		f.trae = fuenteIncrustada(d, fdesc)
+		f.sf, f.prog, f.cmaps = f.trae.sf, f.trae.prog, f.trae.cmaps
 		if f.sf == nil && f.prog == nil {
 			f.sustituir(d, fd, base)
 			f.de14 = sub == "Type1" && (anchosEstandar[base] != [256]uint16{} || strings.HasPrefix(base, "Courier"))
@@ -350,43 +422,77 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	f.sf = fuenteGoPara(base)
 }
 
-// fuenteIncrustada lee el programa de fuente del descriptor: TrueType; CFF, solo o en una OpenType; o Type 1.
-func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*truetype, *programaFuente, *cmapsTT) {
-	if fdesc == nil {
-		return nil, nil, nil
+// incrustado: el programa que trae una fuente, ya abierto: TrueType, o CFF o Type 1. Es de todas las que traen el mismo stream y no
+// cambia.
+type incrustado struct {
+	sf    *truetype
+	prog  *programaFuente
+	cmaps *cmapsTT
+}
+
+// En pdf.Doc.Aparte, el de cada stream mientras lo tenga alguna fuente.
+type (
+	claveIncrustado struct{ s *pdf.Stream }
+	unIncrustado    struct {
+		mu sync.Mutex
+		p  weak.Pointer[incrustado]
 	}
+)
+
+func (u *unIncrustado) abrir(d *pdf.Doc, s *pdf.Stream) *incrustado {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	p := u.p.Value()
+	if p == nil {
+		p = abrirIncrustado(d, s)
+		u.p = weak.Make(p)
+	}
+	return p
+}
+
+// fuenteIncrustada da el programa de fuente del descriptor, vacío si no lo trae o no se entiende.
+func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) *incrustado {
 	for _, k := range []pdf.Name{"FontFile2", "FontFile3", "FontFile"} {
 		s := d.Str(fdesc[k])
 		if s == nil {
 			continue
 		}
-		b, err := leerPrograma(d, s)
-		if err != nil || len(b) == 0 {
-			continue
-		}
-		// Por su contenido, no por la clave: hay ficheros con un CFF en FontFile, o una TrueType en FontFile3.
-		var p *programaFuente
-		var cmaps *cmapsTT
-		if bytes.HasPrefix(b, []byte("%!")) || b[0] == 0x80 {
-			p, err = leerType1(b)
-		} else if p, cmaps = abrirOpenTypeCFF(b); p == nil {
-			if bytes.HasPrefix(b, []byte("OTTO")) { // un CFF que no se ha podido leer, que no lo siga sfnt: no tiene límites
-				b = append([]byte{0, 1, 0, 0}, b[4:]...)
-			}
-			if f, cm := abrirTrueType(b, &d.PasosFuentes); f != nil {
-				f.ocupa += len(b)
-				return f, nil, cm
-			}
-			if p, err = leerCFF(b); err != nil {
-				p, err = leerType1(b)
-			}
-		}
-		if err == nil {
-			p.ocupa, p.pasos = len(b), &d.PasosFuentes
-			return nil, p, cmaps
+		u := porDocumento(d, claveIncrustado{s}, func() *unIncrustado { return new(unIncrustado) })
+		if p := u.abrir(d, s); p.sf != nil || p.prog != nil {
+			return p
 		}
 	}
-	return nil, nil, nil
+	return &incrustado{}
+}
+
+// abrirIncrustado lee un programa de fuente: TrueType; CFF, solo o en una OpenType; o Type 1.
+func abrirIncrustado(d *pdf.Doc, s *pdf.Stream) *incrustado {
+	b, err := leerPrograma(d, s)
+	if err != nil || len(b) == 0 {
+		return &incrustado{}
+	}
+	// Por su contenido, no por la clave: hay ficheros con un CFF en FontFile, o una TrueType en FontFile3.
+	var p *programaFuente
+	var cmaps *cmapsTT
+	if bytes.HasPrefix(b, []byte("%!")) || b[0] == 0x80 {
+		p, err = leerType1(b)
+	} else if p, cmaps = abrirOpenTypeCFF(b); p == nil {
+		if bytes.HasPrefix(b, []byte("OTTO")) { // un CFF que no se ha podido leer, que no lo siga sfnt: no tiene límites
+			b = append([]byte{0, 1, 0, 0}, b[4:]...)
+		}
+		if f, cm := abrirTrueType(b, &d.PasosFuentes); f != nil {
+			f.ocupa += len(b)
+			return &incrustado{f, nil, cm}
+		}
+		if p, err = leerCFF(b); err != nil {
+			p, err = leerType1(b)
+		}
+	}
+	if err != nil {
+		return &incrustado{}
+	}
+	p.ocupa, p.pasos = len(b), &d.PasosFuentes
+	return &incrustado{nil, p, cmaps}
 }
 
 // maxCID: un CID tiene 16 bits.
@@ -481,7 +587,10 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		if nombres[code] == "" {
 			switch {
 			case f.susti || f.cmaps == nil:
-				r = rune(winAnsi[code])
+				// Lo que no tiene nombre no es nada; una TrueType sin /Encoding iría por su cmap, que no está.
+				if d.Nombre(fd["Subtype"]) == "TrueType" && d.Resolver(fd["Encoding"]) == nil {
+					r = rune(winAnsi[code])
+				}
 			case !simbolica && f.cmaps.unicode != nil && code >= ' ':
 				r = rune(code) // va tal cual a la cmap, también a la Unicode
 			}
@@ -572,7 +681,13 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	// Anchos de las 14 estándar si no vienen: los de sus métricas; lo que no esté en ellas, los de la fuente Go.
 	if len(f.anchos) == 0 && f.sf != nil {
 		if f.susti {
-			if t := metricaEstandar(base); t != nil {
+			t := metricaEstandar(base)
+			if f.falta == 0 { // un código sin carácter deja el hueco de .notdef, que en las 14 estándar es el del espacio
+				if f.falta = f.sf.avance(f.sf.cmaps.runa(' ')) / float64(f.sf.upem) * 1000; t != nil {
+					f.falta = float64(t[' '])
+				}
+			}
+			if t != nil {
 				for code := 0; code < 256; code++ {
 					r := f.runas[code]
 					if nombres[code] == ".notdef" { // sin glifo, pero el hueco es el de su código
@@ -822,11 +937,13 @@ func (f *Tipo) glifoDe(code int) *glifo {
 	// Se aplana una copia, que Aplanar se queda con su resultado.
 	area := 0.0
 	plano := Trazado{Ops: g.tr.Ops, P: g.tr.P}
-	for _, p := range plano.Aplanar(Identidad, 0.01) {
-		n := len(p.P) / 2
-		for k := 0; k < n; k++ {
-			j := (k + 1) % n
-			area += p.P[2*k]*p.P[2*j+1] - p.P[2*j]*p.P[2*k+1]
+	ps := plano.Aplanar(Identidad, 0.01)
+	inv := orientarDisjuntos(ps) // los agujeros restan; las barras de un =, vayan como vayan, no
+	for i, p := range ps {
+		if a := areaDoble(p.P); inv != nil && inv[i] {
+			area -= a
+		} else {
+			area += a
 		}
 	}
 	g.caja = g.tr.Caja(Identidad)
@@ -859,10 +976,13 @@ func (it *Interprete) operadorTexto(op string, ops []operando) {
 	case "BT":
 		ta.tm, ta.tlm = Identidad, Identidad
 		ta.dentro = true
-		ta.recorte = nil
+		ta.recorte, ta.mancha = nil, nil
 	case "ET":
 		ta.dentro = false
-		if ta.recorte != nil {
+		if ta.mancha != nil {
+			it.recortarConMancha(ta.mancha)
+			ta.recorte, ta.mancha = nil, nil
+		} else if ta.recorte != nil {
 			// Recorte con el texto acumulado (modos 4-7).
 			guard := it.tr
 			it.tr = *ta.recorte
@@ -894,7 +1014,7 @@ func (it *Interprete) operadorTexto(op string, ops []operando) {
 			ts.Ts = v[0]
 		}
 	case "Tr":
-		if v := num(1); v != nil {
+		if v := num(1); v != nil && v[0] > -1 && v[0] < 8 { // los demás no son ninguno: sigue el que hubiera
 			ts.Tr = int(v[0])
 		}
 	case "Tf":
@@ -1048,8 +1168,11 @@ func (it *Interprete) mostrar(s []byte) {
 					if vertical {
 						m = Matriz{1, 0, 0, 1, -vx / 1000, -vy / 1000}.Mul(m)
 					}
-					if it.apunte != nil || modo != 0 || !it.fuera(&g.caja, &m) {
-						it.pintarGlifo(g.tr, m, modo, ta)
+					if modo >= 4 {
+						it.sumarAlRecorte(g, &m)
+					}
+					if it.apunte != nil || modo&3 == 1 || modo&3 == 2 || !fueraDe(&g.caja, &m, it.limite()) {
+						it.pintarGlifo(g.tr, m, modo)
 					}
 				}
 			}
@@ -1204,17 +1327,16 @@ func tolGlifo(m Matriz) float64 {
 	return recortar(m.EscalaMax()*0.01, 0.01, tolAplanado)
 }
 
-// fuera dice si una letra de caja c, llevada al dispositivo por m, no puede tocar lo que se está pintando. Al dibujar por
+// fueraDe dice si una letra de caja c, llevada al dispositivo por m, no puede tocar lim, lo que se está pintando. Al dibujar por
 // bandas es lo que pasa con casi todas, y mirar la caja es mucho menos que mirar cada punto.
-func (it *Interprete) fuera(c *Rect, m *Matriz) bool {
-	lim := it.limite()
+func fueraDe(c *Rect, m *Matriz, lim IRect) bool {
 	x, y := m.Aplicar((c.X0+c.X1)/2, (c.Y0+c.Y1)/2)
 	w, h := (c.X1-c.X0)/2, (c.Y1-c.Y0)/2
 	dx, dy := math.Abs(m[0])*w+math.Abs(m[2])*h+1, math.Abs(m[1])*w+math.Abs(m[3])*h+1
 	return x+dx < float64(lim.X0) || x-dx > float64(lim.X1) || y+dy < float64(lim.Y0) || y-dy > float64(lim.Y1)
 }
 
-func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActivo) {
+func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int) {
 	lim := it.limite()
 	if lim.Vacio() && it.apunte == nil {
 		return
@@ -1230,7 +1352,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 			return
 		}
 	}
-	if caja.Pixeles().Interseca(lim).Vacio() && modo < 4 {
+	if caja.Pixeles().Interseca(lim).Vacio() {
 		return
 	}
 	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && !it.soloEstado
@@ -1241,7 +1363,8 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 			relleno = false
 		}
 	} else if it.holds(it.gs.AlfaT) || relleno && it.holds(it.gs.AlfaR) {
-		it.hold(heldGlyph{quad: quadOf(caja, &Identidad), draw: func(h *Interprete) { h.pintarGlifo(tr, m, modo&3, &h.txt) }})
+		m := m // solo aquí hace falta en memoria aparte, y las letras son cientos de miles
+		it.hold(heldGlyph{quad: quadOf(caja, &Identidad), draw: func(h *Interprete) { h.pintarGlifo(tr, m, modo&3) }})
 		relleno, trazo = false, false
 	}
 	if trazo && relleno && it.trazoTransparente() && !it.dest.ko { // ahí ya lo quita el lienzo
@@ -1273,15 +1396,6 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	it.hueco = nil
 	if trazo {
 		it.trazandoGlifo(tr, m, it.trazar)
-	}
-	if modo >= 4 {
-		if ta.recorte == nil {
-			ta.recorte = &Trazado{}
-		}
-		t := transformarTrazado(tr, m)
-		ta.recorte.Ops = append(ta.recorte.Ops, t.Ops...)
-		ta.recorte.P = append(ta.recorte.P, t.P...)
-		ta.recorte.hay = true
 	}
 }
 
@@ -1317,12 +1431,12 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	b := it.c.contenido(it.doc, s)
 	if tr := f.contornoT3(code, b); tr != nil && m.Finita() {
 		if !tr.Vacio() {
-			it.pintarGlifo(tr, m, 0, &it.txt)
+			it.pintarGlifo(tr, m, 0)
 		}
 		return
 	}
 	if it.holds(min(it.gs.AlfaR, it.gs.AlfaT)) {
-		if caja := f.t3Box(b); !caja.Vacio() {
+		if caja := it.paintedBox(f, code, b); !caja.Vacio() {
 			tm := it.txt.tm
 			it.hold(heldGlyph{quad: quadOf(caja, &m), objects: true, draw: func(h *Interprete) {
 				h.txt.tm = tm
@@ -1363,7 +1477,6 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 		}
 	}
 	h := it.subinterprete(it.dest, gs, rec)
-	h.colorFijo = false // cada glifo dice con d0 o d1 si pone colores
 	h.enGlifo, h.esGlifo, h.soloForma, h.soloAlfa = true, true, it.soloForma, it.soloAlfa
 	if f.recT3 != nil {
 		h.baseFija = &m // sus patrones van en el espacio del glifo

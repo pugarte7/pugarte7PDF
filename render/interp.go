@@ -992,7 +992,8 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		if !it.esGlifo {
 			break
 		}
-		if it.colorFijo = string(op) == "d1"; it.colorFijo {
+		if string(op) == "d1" { // con d0 pone colores, si no está él mismo dentro de algo que solo da la forma
+			it.colorFijo = true
 			gs.Trazo, gs.AlfaT = gs.Relleno, gs.AlfaR // sus trazos también son del color del texto
 		}
 	// ------------------------------------------------ contenido marcado
@@ -1665,17 +1666,17 @@ func (it *Interprete) recortar(parImpar bool) {
 	} else if it.recortarTramos(parImpar) {
 		return
 	}
-	cov := Rasterizar(it.lineasRelleno(), lim, parImpar)
+	it.recortarCon(Rasterizar(it.lineasRelleno(), lim, parImpar))
+}
+
+// recortarCon interseca el recorte con cov, que está dentro de su caja y pasa a ser suya. nil es nada.
+func (it *Interprete) recortarCon(cov *Cobertura) {
+	if cov != nil && !it.gs.Rec.esRect() {
+		cov = multiplicar(cov, it.gs.Rec.cobertura())
+	}
 	if cov == nil {
 		it.gs.Rec = &Recorte{R: IRect{}}
 		return
-	}
-	if !it.gs.Rec.esRect() {
-		cov = multiplicar(cov, it.gs.Rec.cobertura())
-		if cov == nil {
-			it.gs.Rec = &Recorte{R: IRect{}}
-			return
-		}
 	}
 	it.gs.Rec = &Recorte{R: cov.R, Cov: cov, padre: padreDe(it.gs.Rec)}
 }
