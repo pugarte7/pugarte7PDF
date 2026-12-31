@@ -71,24 +71,25 @@ func inversa[T int32 | float32](v []T, st, w, h, px, py, pasos int, elevar func(
 			v[x] /= 2
 		}
 	} else if h > 1 {
-		tareas((w+anchoV-1)/anchoV, func(a, b int) {
-			t := make([]T, h*anchoV)
+		ancho := min(anchoV, w) // una imagen estrecha puede tener cien millones de filas
+		tareas((w+ancho-1)/ancho, func(a, b int) {
+			t := make([]T, h*ancho)
 			nb := (h + 1 - py) / 2
-			l, a2 := t[:nb*anchoV], t[nb*anchoV:]
+			l, a2 := t[:nb*ancho], t[nb*ancho:]
 			for c := a; c < b; c++ {
-				x0 := c * anchoV
-				n := min(anchoV, w-x0)
+				x0 := c * ancho
+				n := min(ancho, w-x0)
 				for y := range h {
-					copy(t[y*anchoV:y*anchoV+n], v[y*st+x0:y*st+x0+n])
+					copy(t[y*ancho:y*ancho+n], v[y*st+x0:y*st+x0+n])
 				}
 				if escalar != nil {
 					escalar(l, a2)
 				}
 				for e := range pasos {
 					if e&1 == 0 {
-						elevarFilas(e, l, a2, py, elevar)
+						elevarFilas(e, ancho, l, a2, py, elevar)
 					} else {
-						elevarFilas(e, a2, l, 1-py, elevar)
+						elevarFilas(e, ancho, a2, l, 1-py, elevar)
 					}
 				}
 				for y := range h {
@@ -96,7 +97,7 @@ func inversa[T int32 | float32](v []T, st, w, h, px, py, pasos int, elevar func(
 					if y >= nb {
 						d = 2*(y-nb) + 1 - py
 					}
-					copy(v[d*st+x0:d*st+x0+n], t[y*anchoV:y*anchoV+n])
+					copy(v[d*st+x0:d*st+x0+n], t[y*ancho:y*ancho+n])
 				}
 			}
 		})
@@ -117,10 +118,10 @@ func elevarFila[T int32 | float32](e int, d, p []T, o int, elevar func(e int, d,
 	}
 }
 
-// elevarFilas es lo mismo con filas de anchoV muestras.
-func elevarFilas[T int32 | float32](e int, d, p []T, o int, elevar func(e int, d, p, q []T)) {
-	n := len(p) / anchoV
-	for i := range len(d) / anchoV {
+// elevarFilas es lo mismo con filas de ancho muestras.
+func elevarFilas[T int32 | float32](e, ancho int, d, p []T, o int, elevar func(e int, d, p, q []T)) {
+	n := len(p) / ancho
+	for i := range len(d) / ancho {
 		a, b := i+o-1, i+o
 		if a < 0 {
 			a = b
@@ -128,7 +129,7 @@ func elevarFilas[T int32 | float32](e int, d, p []T, o int, elevar func(e int, d
 		if b >= n {
 			b = a
 		}
-		elevar(e, d[i*anchoV:][:anchoV], p[a*anchoV:][:anchoV], p[b*anchoV:][:anchoV])
+		elevar(e, d[i*ancho:][:ancho], p[a*ancho:][:ancho], p[b*ancho:][:ancho])
 	}
 }
 

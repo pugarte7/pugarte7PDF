@@ -67,6 +67,20 @@ func TestMemoryFollowsTheData(t *testing.T) {
 	}
 }
 
+// Undoing the wavelets takes as much as the image, however narrow it is.
+func TestNarrowTransform(t *testing.T) {
+	for _, w := range []int{1, 5, 40} {
+		h := 1 << 20 / w
+		all := func(n int, f func(a, b int)) { f(0, n) }
+		if mb := allocated(func() { inversa53(make([]int32, w*h), w, w, h, 0, 0, all) }); mb > 12 {
+			t.Errorf("%d x %d: %d MB for 4", w, h, mb)
+		}
+		if mb := allocated(func() { inversa97(make([]float32, w*h), w, w, h, 0, 1, all) }); mb > 12 {
+			t.Errorf("%d x %d: %d MB for 4", w, h, mb)
+		}
+	}
+}
+
 // tiled gives an image of side x side samples in tiles of one, all empty, with those markers in the header of each tile.
 func tiled(side, components int, markers ...byte) []byte {
 	be := binary.BigEndian
