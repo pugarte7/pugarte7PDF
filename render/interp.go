@@ -1533,7 +1533,8 @@ func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 // conRecorte multiplica una cobertura por el recorte actual (la cobertura ya está dentro de su caja).
 func (it *Interprete) conRecorte(cov *Cobertura) *Cobertura {
 	rc := it.gs.Rec
-	if cov == nil || rc.libre(cov.R) {
+	// (Al aplicar lo apuntado, ver Recorte.ops, su caja puede encoger: lo que quede fuera de ella no está libre.)
+	if cov == nil || rc.libre(cov.R) && (rc.esRect() || cov.R.Interseca(rc.R) == cov.R) {
 		return cov
 	}
 	r := rc.cobertura()

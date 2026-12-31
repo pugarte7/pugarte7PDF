@@ -74,3 +74,22 @@ func TestInnerClipsOverFills(t *testing.T) {
 		}
 	}
 }
+
+// Nothing is seen through two clips that have nothing in common, though their boxes do.
+func TestClipsApart(t *testing.T) {
+	const clips = "10 10 m 90 10 l 10 90 l h W n 90 90 m 90 14 l 14 90 l h W n "
+	for _, draw := range []string{
+		"100 0 0 100 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x00 EI",
+		"100 0 0 100 0 0 cm BI /W 1 /H 1 /IM true ID \x00 EI",
+		"70 70 -70 70 50 -20 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x00 EI",
+		"0 0 100 100 re f", "50.2 50.3 1 1 re f", "0 0 m 100 100 l S",
+	} {
+		l := pintar30([]byte(clips+draw), nil)
+		for i := 3; i < len(l.P); i += 4 {
+			if l.P[i] > 0 {
+				t.Errorf("%q is seen at %d,%d", draw, i/4%100, i/400)
+				break
+			}
+		}
+	}
+}
