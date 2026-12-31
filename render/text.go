@@ -196,10 +196,12 @@ func fuenteGoPara(base string) *truetype {
 	return fuentesGo["regular"]
 }
 
+type claveSinFuente struct{}
+
 func (c *Caches) fuente(d *pdf.Doc, o any) *Tipo {
 	k, cachear := claveObj(o)
-	if !cachear {
-		return leerFuente(d, d.Dic(o))
+	if !cachear { // no está en los recursos, o no es un diccionario: la de reserva
+		k, o = claveSinFuente{}, nil
 	}
 	return unaVez(c, c.fuentes, k, func() *Tipo {
 		f := leerFuente(d, d.Dic(o))

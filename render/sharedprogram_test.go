@@ -56,3 +56,16 @@ func TestProgramWithPadding(t *testing.T) {
 		d.Cerrar()
 	}
 }
+
+// The names that are not in the resources all get the same font, made once.
+func TestMissingFonts(t *testing.T) {
+	d, _ := docOf(t, "", [2]string{"", " "})
+	c := NuevasCaches()
+	f := c.fuente(d, nil)
+	if c.fuente(d, nil) != f || c.fuente(d, 7) != f {
+		t.Error("made again")
+	}
+	if f.glifoDe('A').tr.Vacio() {
+		t.Error("draws nothing")
+	}
+}
