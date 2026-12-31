@@ -81,6 +81,22 @@ func TestNarrowTransform(t *testing.T) {
 	}
 }
 
+// A side of a hundred million is too long, if only for what is kept of each row: without some levels, it fits.
+func TestLongSide(t *testing.T) {
+	for _, b := range [][]byte{single(1, 1<<26, 1, []byte{0, 0, 0, 1, 0, 3, 4, 4, 0, 1}, nil), single(1<<26, 1, 1, []byte{0, 0, 0, 1, 0, 3, 4, 4, 0, 1}, nil)} {
+		im, err := Abrir(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if im.Cabe(0) || !im.Cabe(2) {
+			t.Errorf("%d x %d fits: %v, and without two levels, %v", im.W, im.H, im.Cabe(0), im.Cabe(2))
+		}
+		if _, err := im.Decodificar(1); err == nil {
+			t.Errorf("%d x %d: no error", im.W, im.H)
+		}
+	}
+}
+
 // tiled gives an image of side x side samples in tiles of one, all empty, with those markers in the header of each tile.
 func tiled(side, components int, markers ...byte) []byte {
 	be := binary.BigEndian
