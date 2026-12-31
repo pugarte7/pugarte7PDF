@@ -121,6 +121,17 @@ func TestPathBeforeInlineImage(t *testing.T) {
 	}
 }
 
+// The clip of a state that is saved twice in a row stays as it was when the inner one makes it smaller.
+func TestClipSavedTwiceInPieces(t *testing.T) {
+	content := strings.Repeat("0 g\n", 1<<14) + "100 100 m\n900 100 l\n500 900 l\nW n\nq q\nQ\nW n\nQ\n1 0 0 rg\n0 0 1000 1000 re\nf"
+	for _, piece := range []int{1, 8, 12, 16, 24, 1 << 12} {
+		got, _ := drawInPieces(t, "", content, piece, 1<<40)
+		if c := [3]byte(got[3*(180*300+150):]); c != [3]byte{255, 0, 0} {
+			t.Errorf("in pieces of %d: %v", piece, c)
+		}
+	}
+}
+
 func clipAndColour(k int) string {
 	return fmt.Sprintf("q %d 20 m 980 %d l %d 960 l 30 %d l h W n %.2f %.2f .5 rg ", 100+k*7%800, 100+k*11%800, 100+k*13%800, 100+k*17%800,
 		float64(k%7)/7, float64(k%11)/11)

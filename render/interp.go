@@ -881,9 +881,10 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		if marcado {
 			gs.Rec.compartido = true
 		}
+		marcado = marcado || gs.recCortado
+		gs.recCortado = false // desde aquí también lo comparte con la pila
 		it.pila = append(it.pila, *gs)
-		it.pila[len(it.pila)-1].recPropio = marcado || gs.recCortado
-		gs.recCortado = false
+		it.pila[len(it.pila)-1].recPropio = marcado
 		// (Los guiones se comparten: nadie cambia una lista ya puesta, d y gs ponen otra.)
 	case "Q": // una de más no hace nada
 		if it.sinGuardar > 0 {
