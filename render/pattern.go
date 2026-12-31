@@ -1,7 +1,9 @@
 package render
 
 import (
+	"cmp"
 	"hash/maphash"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -997,7 +999,9 @@ func (f *fuenteTesela) filtrar() *tesela {
 		if ku, kv := float32(bu/float64(2*n*n)), float32(bv/float64(2*n*n)); ku >= 1e-4 || kv >= 1e-4 {
 			sin := pesos
 			pesos = make(map[[2]int]float32, 2*len(sin))
-			for p, q := range sin {
+			// En orden: el redondeo de las sumas no puede depender del de un mapa.
+			for _, p := range slices.SortedFunc(maps.Keys(sin), func(a, b [2]int) int { return cmp.Or(a[0]-b[0], a[1]-b[1]) }) {
+				q := sin[p]
 				pesos[p] += q * (1 + 2*ku + 2*kv)
 				pesos[[2]int{p[0], p[1] - 1}] -= q * ku
 				pesos[[2]int{p[0], p[1] + 1}] -= q * ku
