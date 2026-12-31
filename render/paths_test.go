@@ -86,3 +86,23 @@ func TestStrokedCurves(t *testing.T) {
 		}
 	}
 }
+
+// W without a path clips nothing, but a path of one point leaves nothing to paint in.
+func TestClipWithoutPath(t *testing.T) {
+	for content, want := range map[string]float32{
+		"W n":                           1,
+		"W* n":                          1,
+		"10 10 80 80 re W n W n":        1,
+		"60 60 80 80 re W n W n":        0,
+		"50 50 m W n":                   0,
+		"W 10 10 80 80 re n":            1,
+		"W 60 60 80 80 re n":            0,
+		"60 60 80 80 re n W n":          1,
+		"q W n Q 10 10 80 80 re W* n h": 1,
+	} {
+		l := pintar30([]byte(content+" 1 0 0 rg 0 0 100 100 re f"), nil)
+		if a := alfa30(l, 50, 50); a != want {
+			t.Errorf("%s: %g in the middle, want %g", content, a, want)
+		}
+	}
+}
