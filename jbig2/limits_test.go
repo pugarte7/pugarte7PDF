@@ -203,6 +203,29 @@ func TestTallRegion(t *testing.T) {
 	}
 }
 
+// A page shorter than its regions shows the same rows as one where they fit.
+func TestShortPage(t *testing.T) {
+	for _, c := range casos() {
+		h := binary.BigEndian.Uint32(c.pagina[15:])
+		if h == 0xFFFFFFFF || c.nombre >= "ref-4" && c.nombre <= "ref-7" { // these refine what the page has
+			continue
+		}
+		data := slices.Clone(c.pagina)
+		binary.BigEndian.PutUint32(data[15:], h/2)
+		im, _ := Decodificar(data, c.globales, 0, 0)
+		if im == nil || im.H != int(h/2) {
+			t.Fatalf("%s: no page", c.nombre)
+		}
+		for y := range im.H {
+			for k, want := range c.quiero.fila(y) {
+				if word(im, y, k) != want {
+					t.Fatalf("%s: row %d of %d is wrong", c.nombre, y, im.H)
+				}
+			}
+		}
+	}
+}
+
 // The bitmaps that an image has at once are bounded by its own size: a few bytes can ask for far larger ones, or for many.
 func TestLiveBitmaps(t *testing.T) {
 	const w, h = 4960, 7016 // an A4 at 600 dpi

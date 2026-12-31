@@ -235,11 +235,13 @@ func largoDesconocido(tipo int, d []byte) int {
 // region es la cabecera común de las regiones (7.4.1).
 type region struct {
 	w, h, x, y int
+	entera     int // el alto que dice, aunque h sea menos
 	op         operador
 }
 
 func (q *deco) leerRegion(s *segmento, l *lector) (r region) {
 	r.w, r.h, r.x, r.y = l.u32(), l.u32(), l.s32(), l.s32()
+	r.entera = r.h
 	r.op = operador(min(l.u8()&7, int(opPone)))
 	if q.pag != nil && s.tipo&3 != 0 { // las filas que caen debajo de la página no se ven, y un alto falso pide miles
 		r.h = min(r.h, max(0, q.altoPagina()-r.y))
@@ -625,7 +627,7 @@ func (q *deco) semitono(s *segmento, l *lector) {
 			saltar = nuevoMapa(gw, gh)
 			for m := range gh {
 				for n := range gw {
-					if x, y := donde(m, n); x+pw <= 0 || x >= r.w || y+ph <= 0 || y >= r.h {
+					if x, y := donde(m, n); x+pw <= 0 || x >= r.w || y+ph <= 0 || y >= r.entera {
 						saltar.fila(m)[n>>6] |= 1 << (63 - uint(n)&63)
 					}
 				}
