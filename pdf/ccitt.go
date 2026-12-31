@@ -1,6 +1,7 @@
 package pdf
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -134,6 +135,7 @@ type lectorCCITT struct {
 	ref, cur []int // elementos que cambian de color, en orden (el primero pasa a negro)
 	fila     []byte
 	pend     []byte
+	vacia    []byte // una de las que faltan
 	hechas   int
 	conEOL   bool // la fila anterior empezaba por un EOL
 	dudosa   bool // y estaba dañada, o depende de una que lo estaba
@@ -423,10 +425,13 @@ func (z *lectorCCITT) siguienteFila() bool {
 			z.agotado = true
 		}
 	}
-	if z.empaquetar(); z.agotado && len(z.cur) == 0 {
-		for i := range z.pend {
-			z.pend[i] = z.resto
+	if z.agotado && len(z.cur) == 0 {
+		if z.vacia == nil {
+			z.vacia = bytes.Repeat([]byte{z.resto}, z.salida)
 		}
+		z.pend = z.vacia
+	} else {
+		z.empaquetar()
 	}
 	z.ref, z.cur = z.cur, z.ref
 	if z.agotado {
