@@ -278,7 +278,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			f.sustituir(d, fd, base)
 			f.identGid = false
 			f.aUnic = leerAUnicode(d, fd["ToUnicode"], f.cm)
-			f.mismoGid = collectionCMaps[f.coleccion] == nil && d.Nombre(cid["Subtype"]) == "CIDFontType2" && f.sf != nil && abrirSis(nombreLlano(base)) != nil
+			f.mismoGid = collectionCMaps[f.coleccion] == nil && f.sf != nil && abrirSis(nombreLlano(base)) != nil
 			if !f.mismoGid {
 				f.cidGid = nil
 			}
