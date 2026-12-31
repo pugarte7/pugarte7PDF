@@ -1142,7 +1142,7 @@ func (it *Interprete) pintarHilera(h *hileraDiminuta, m *Matriz) {
 // rellenarLineas pinta con el color de relleno lo que encierran unas líneas. Como los rellenos: con pintura lisa van a la cola y no
 // obligan a pintar lo encolado.
 func (it *Interprete) rellenarLineas(l *Lineas, lim IRect, alfa float32) {
-	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, alfa, rec) {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l).Interseca(lim), false); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, alfa, rec) {
 		return
 	}
 	if cov := Rasterizar(l, lim, false); cov != nil {
@@ -1222,7 +1222,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		// Sin aplanarla aquí: lo hace cada núcleo al pintar.
 		r := caja.Pixeles()
 		r.X1++
-		if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, r, false); ok && it.dest.encolarGlifo(tr, m, r, lim, col, it.gs.AlfaR, rec) {
+		if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, r.Interseca(lim), false); ok && it.dest.encolarGlifo(tr, m, r, lim, col, it.gs.AlfaR, rec) {
 			relleno = false
 		}
 	}

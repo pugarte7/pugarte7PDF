@@ -11,7 +11,7 @@ import (
 // píxeles quedan dentro del todo (dentro): lo que se pinta entero ahí no nota el recorte y va por los mismos
 // caminos rápidos que sin él.
 
-// libre dice si el recorte no cambia nada de lo que se pinte en los píxeles r (ya recortados a rc.R).
+// libre dice si el recorte no cambia nada de lo que se pinte en los píxeles r, ya recortados a su caja.
 func (rc *Recorte) libre(r IRect) bool {
 	if rc.esRect() {
 		return true
@@ -29,8 +29,11 @@ const pocasPreguntas = 8
 
 // lleno dice si un recorte con cualquier forma cubre enteros los píxeles r.
 func (rc *Recorte) lleno(r IRect) bool {
-	if r = r.Interseca(rc.R); r.Vacio() {
+	if r.Vacio() {
 		return true
+	}
+	if r.Interseca(rc.R) != r { // la caja ha encogido desde que se recortó r (ver Recorte.tramos)
+		return false
 	}
 	if rc.lista.Load() == nil && rc.tr != nil && rc.preguntas.Load() < pocasPreguntas {
 		rc.preguntas.Add(1)

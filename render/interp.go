@@ -1158,7 +1158,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if tiempos {
 		t2 = time.Now()
 	}
-	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && !seSolapa && it.hueco == nil {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l).Interseca(lim), false); ok && !seSolapa && it.hueco == nil {
 		if it.liso.vale = conLiso; conLiso {
 			it.antesDeLiso(ps, lim, rec)
 			it.liso.vale = false
@@ -1376,7 +1376,7 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t1 = time.Now()
 	}
-	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l).Interseca(lim), tinta < 1); ok {
 		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
 		}
@@ -1498,7 +1498,7 @@ func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 	if sinTrazoAparte || len(it.tr.P) < 2*minTrazoAparte || it.recPend != 0 || it.gs.AlfaT <= 0 {
 		return false
 	}
-	col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, caja, false)
+	col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, caja.Interseca(lim), false)
 	if !ok {
 		return false
 	}
