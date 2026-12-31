@@ -75,6 +75,9 @@ type cmdGrab struct {
 	f    func(d *Lienzo)
 }
 
+// maxPilaTrozo: con más estados guardados que estos el contenido se interpreta en secuencia, porque cada trozo lleva una copia.
+const maxPilaTrozo = 1 << 10
+
 // instantanea: el estado del intérprete al empezar un trozo.
 type instantanea struct {
 	gs         Estado

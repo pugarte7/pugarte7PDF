@@ -625,9 +625,9 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 			t = t2
 		}
 		b := src.hasta(t.fin)
-		if t.bi {
-			// Imagen en línea: desde el comienzo de este trozo se sigue por el camino normal, con los
-			// operandos pendientes.
+		if t.bi || ip != nil && len(it.pila) > maxPilaTrozo {
+			// Imagen en línea, o demasiados estados guardados para llevárselos todos a cada trozo: desde el comienzo de
+			// este se sigue por el camino normal, con los operandos pendientes.
 			if ip != nil {
 				ip.terminar(k)
 			}
