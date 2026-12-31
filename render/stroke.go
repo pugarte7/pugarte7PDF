@@ -369,7 +369,7 @@ const tramosDirectos = 16
 
 // Un trazo enorme se guarda entero, para mirar dónde se pisa, si no tiene más operadores que estos ni cruzan más filas de píxeles.
 const (
-	maxOpsTrazo   = 1 << 21
+	maxOpsTrazo   = 1 << 20
 	maxFilasTrazo = 1 << 23
 )
 
