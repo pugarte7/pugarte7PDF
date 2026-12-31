@@ -47,8 +47,10 @@ type step struct {
 const (
 	sameX = 1.0 / 1024
 	sameY = 1.0 / 4096
-	// minStep is how far the sweep goes at least when it stops where edges cross.
-	minStep = 1.0 / 64
+	// minStep is how far the sweep goes at least when it stops where edges cross, unless they part so fast (nearly horizontal ones do) that
+	// more than wrongArea of a pixel would be painted wrong.
+	minStep   = 1.0 / 64
+	wrongArea = 1.0 / 512
 	// rowWork: heights of a row where edges begin or end, times the edges there are at each. With more it is not swept: it is only looked at in
 	// lookBands, and added up along paintLines.
 	rowWork    = 1 << 15
@@ -77,6 +79,7 @@ type windings struct {
 	row, sorted      []rowEdge
 	keys, sortedKeys []uint64
 	acc              []float32
+	load             int // edges to go through in the row before it is swept without looking at wrongArea
 }
 
 var poolWindings = sync.Pool{New: func() any { return new(windings) }}
@@ -187,6 +190,7 @@ func (t *windings) finish(rng []int32, cov []float32, evenOdd bool) {
 			continue
 		} else {
 			t.back(y)
+			t.load = rowWork
 			t.sweep(begin, y, &evenOdd)
 		}
 		s, row := float32(0), cov[y*w:][:w]
@@ -484,7 +488,7 @@ func (t *windings) once(alone bool) bool {
 func (t *windings) band(top, at, y float64, evenOdd bool) {
 	r := t.active
 	for at < y {
-		to := y
+		to, parting := y, 0.0
 		for i := range r {
 			e := &r[i]
 			e.top, e.bottom = e.bottom, e.at(y)
@@ -498,12 +502,16 @@ func (t *windings) band(top, at, y float64, evenOdd bool) {
 			r[j] = q
 			if j > 0 && r[j-1].bottom > q.bottom+sameX {
 				u, v := q.top-r[j-1].top, r[j-1].bottom-q.bottom
-				to = min(to, at+(y-at)*u/(u+v))
+				to, parting = min(to, at+(y-at)*u/(u+v)), max(parting, (u+v)/(y-at))
 			}
 		}
-		if to < y {
-			if to < at+minStep {
-				to, t.loose = min(at+minStep, y), true
+		if t.load -= len(r); to < y {
+			step := minStep
+			if t.load > 0 {
+				step = min(step, math.Sqrt(2*wrongArea/parting))
+			}
+			if to < at+step {
+				to, t.loose = min(at+step, y), true
 			}
 			for i := range r {
 				r[i].bottom = r[i].at(to)

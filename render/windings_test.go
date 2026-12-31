@@ -220,3 +220,36 @@ func TestLongStrokeOverItself(t *testing.T) {
 		}
 	}
 }
+
+// Edges that are nearly horizontal go through many pixels while the sweep goes a little down: it cannot skip where they cross.
+func TestNearlyHorizontalEdgesCross(t *testing.T) {
+	zigzag := func(steps int, height float64) []float64 {
+		var p []float64
+		for k := range steps {
+			p = append(p, 10+80*float64(k%2), 40+height*float64(k)/float64(steps))
+		}
+		return p
+	}
+	for _, c := range []struct {
+		name string
+		path [][]float64
+	}{
+		{"a zigzag closed by a line that crosses it", [][]float64{zigzag(800, 20)}},
+		{"two zigzags", [][]float64{zigzag(400, 10), reversed(zigzag(271, 9))}},
+		{"long bow ties", [][]float64{{5, 40.1, 95, 40.13, 5, 40.13, 95, 40.1}, {5, 50.31, 95, 50.7, 5, 50.72, 95, 50.3}}},
+	} {
+		for _, paint := range []string{"f", "f*"} {
+			want := coverageOf(c.path, paint == "f*", 2048)
+			l := pintar30([]byte(contentOf(c.path)+paint), nil)
+			worst, at := 0.0, 0
+			for i, v := range want {
+				if d := math.Abs(float64(alfa30(l, i%100, i/100)) - v); d > worst {
+					worst, at = d, i
+				}
+			}
+			if worst > 0.03 {
+				t.Errorf("%s, %s: %.3f off at %d,%d", c.name, paint, worst, at%100, at/100)
+			}
+		}
+	}
+}
