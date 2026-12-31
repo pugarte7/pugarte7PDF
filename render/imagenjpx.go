@@ -64,7 +64,7 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, claves []uin
 	for _, p := range planos { // con submuestreo manda el más grande
 		o.w, o.h = max(o.w, p.W), max(o.h, p.H)
 	}
-	if g.nx == 0 { // para las muestras que hay, que con submuestreo pueden ser menos
+	if g.nx == 0 { // para las muestras que hay: con submuestreo, o si no han llegado, son menos
 		o.g.rx, o.g.ry = max(1, g.rx*o.w/im.W), max(1, g.ry*o.h/im.H)
 	}
 	canales := canalesJPX(im, planos, indexado)
