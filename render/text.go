@@ -539,6 +539,9 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 				g = code // sin cmap ni nombres: los códigos son los glifos
 			}
 		}
+		if g >= f.sf.ng {
+			g = 0
+		}
 		f.gid[code] = g
 	}
 	// Anchos que no vienen: los del programa incrustado, con el de .notdef donde no hay glifo.

@@ -299,6 +299,7 @@ func TestTrueTypeReader(t *testing.T) {
 		{"no subtables, names in post", names.with("cmap", be16(0, 0)), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
 		{"only (3,2), names in post", names.with("cmap", cmapTable(subtable{3, 2, format4(map[int]int{0x8260: 1})})), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
 		{"broken (3,1), names in post", names.with("cmap", cmapTable(subtable{3, 1, broken})), winAnsi, []string{"A", "B", "C"}, "1 2 3"},
+		{"glyph after the last one", plain.with("cmap", cmapTable(subtable{3, 1, format4(map[int]int{'A': 1, 'B': 40})})), winAnsi, []string{"A", "B"}, "1 0"},
 		{"part placed by points", fontOf(bar(0, 0), compositeGlyph(glyphPiece(xy, 2, 0, 0), glyphPiece(1, 4, 3, 0)), bar(1, 0), bar(3, 0), bar(4, 0)).with("cmap", abc), winAnsi, []string{"A"}, "1+2"},
 		{"scaled offset", fontOf(bar(0, 0), compositeGlyph(glyphPiece(xy|8|0x800, 2, 200, 0, 1<<13)), bar(4, 0)).with("cmap", abc), winAnsi, []string{"A"}, "3"},
 		{"100 parts", fontOf(bar(0, 0), bar(1, 0), compositeGlyph(many...)).with("cmap", abc), winAnsi, []string{"B"}, "3"},
@@ -374,12 +375,13 @@ func TestSystemSymbolFont(t *testing.T) {
 		s.mu.Unlock()
 	}()
 	for _, c := range []struct {
+		name  string
 		flags int
 		extra string
-	}{{4, ""}, {4, "/Encoding /WinAnsiEncoding"}, {32, "/Encoding /WinAnsiEncoding"}} {
-		dict := fmt.Sprintf("<< /Type /Font /Subtype /TrueType /BaseFont /TestSymbols /FontDescriptor << /Type /FontDescriptor /FontName /TestSymbols /Flags %d >> %s >>", c.flags, c.extra)
+	}{{"TestSymbols", 4, ""}, {"TestSymbols", 4, "/Encoding /WinAnsiEncoding"}, {"TestSymbols", 32, "/Encoding /WinAnsiEncoding"}, {"TestSymbols-Regular", 4, ""}} {
+		dict := fmt.Sprintf("<< /Type /Font /Subtype /TrueType /BaseFont /%s /FontDescriptor << /Type /FontDescriptor /FontName /%[1]s /Flags %d >> %s >>", c.name, c.flags, c.extra)
 		if got := barsWith(t, [][2]string{{dict, ""}}, "A", "\xFC"); got != "1 3" {
-			t.Errorf("flags %d %s: %s, want 1 3", c.flags, c.extra, got)
+			t.Errorf("%s, flags %d %s: %s, want 1 3", c.name, c.flags, c.extra, got)
 		}
 	}
 }

@@ -96,7 +96,7 @@ func nombreLlano(n string) string {
 	return strings.ToLower(adornos.Replace(n))
 }
 
-var adornos = strings.NewReplacer("PSMT", "", "PS", "", "MT", "", " ", "", "-", "", ",", "", "_", "")
+var adornos = strings.NewReplacer("PSMT", "", "PS", "", "MT", "", "Regular", "", " ", "", "-", "", ",", "", "_", "")
 
 // abrirSis busca la fuente en las carpetas del sistema por su nombre llano.
 func abrirSis(llano string) *fuenteSis {
