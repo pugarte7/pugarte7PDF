@@ -191,7 +191,9 @@ func (ip *interPar) esperarSitio(tb *trabajoTrozo) {
 func (ip *interPar) sumarGrabado(n int) {
 	ip.mu.Lock()
 	ip.grabado += n
-	picoGrabado = max(picoGrabado, ip.grabado)
+	for p := picoGrabado.Load(); int64(ip.grabado) > p && !picoGrabado.CompareAndSwap(p, int64(ip.grabado)); {
+		p = picoGrabado.Load()
+	}
 	ip.mu.Unlock()
 }
 
@@ -208,7 +210,7 @@ func (ip *interPar) ensamblado(n, siguiente int) {
 // (para las pruebas).
 var (
 	cuentaInterPar atomic.Int64
-	picoGrabado    int
+	picoGrabado    atomic.Int64
 )
 
 // nuevoInterPar prepara la interpretación por trozos de como mucho n trozos.
