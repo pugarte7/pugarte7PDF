@@ -181,7 +181,9 @@ func (it *Interprete) inPlace(f Fuente, p *Patron, r IRect) bool {
 	if it.enBandas != nil {
 		n = it.enBandas.pixeles // r is only what falls in the band, and all of them have to do the same
 	}
-	n = n/(b.w*b.h) + 1
+	if n = n/(b.w*b.h) + 1; n >= maxEnSuSitio/2 {
+		it.salirDeBandas() // on the whole page r may be a small part
+	}
 	return n < maxEnSuSitio/2 && it.spare(int64(n)*int64(len(it.c.contenido(it.doc, p.St))+64))
 }
 
