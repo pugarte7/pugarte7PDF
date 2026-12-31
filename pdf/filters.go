@@ -420,15 +420,16 @@ func (a *a85Reader) Read(out []byte) (int, error) {
 		k := 0
 		for k < 5 {
 			c, err := a.r.ReadByte()
-			if err != nil || c == '~' {
+			t := class85[c]
+			if err != nil || t == end85 || t == zeros85 && k > 0 {
 				a.fin = true
 				break
 			}
-			if c == 'z' && k == 0 {
+			if t == zeros85 {
 				a.pend = append(a.pend, 0, 0, 0, 0)
 				break
 			}
-			if c < '!' || c > 'u' {
+			if t == blank85 {
 				continue
 			}
 			grupo[k] = c - '!'

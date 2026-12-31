@@ -45,6 +45,26 @@ func TestDecode85(t *testing.T) {
 	}
 }
 
+// What cannot be in the data ends them, and what comes before is kept: skipped, the rest would be read out of step.
+func TestDecode85Illegal(t *testing.T) {
+	old := minParallel85
+	defer func() { minParallel85 = old }()
+	for _, c := range []struct{ in, want string }{
+		{"87c\x00U\fRD]i,\t\r\n\"Ebo80 ~>", "Hello World!"},
+		{"87cUR\x01D]i,\"Ebo80~>", "Hell"},
+		{"87cURD]\x80i,\"Ebo80~>", "Hello"},
+		{"87cURD]zi,\"Ebo80~>", "Hello"}, // a z inside a group
+		{"87cURz}D]i,\"Ebo80~>", "Hell\x00\x00\x00\x00"},
+	} {
+		for minParallel85 = range 2 * len(c.in) {
+			got, _ := Decodificar(&Stream{Dict: Dict{"Filter": Name("ASCII85Decode")}, Raw: []byte(c.in)}, nil)
+			if string(got) != c.want {
+				t.Errorf("%q from %d: %q", c.in, minParallel85, got)
+			}
+		}
+	}
+}
+
 func TestDecode85Speed(t *testing.T) {
 	b := make([]byte, 64<<20)
 	r := rand.New(rand.NewSource(1))

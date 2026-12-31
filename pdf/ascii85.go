@@ -22,28 +22,29 @@ var class85 = func() (t [256]uint8) {
 			t[c] = digit85
 		case c == 'z':
 			t[c] = zeros85
-		case c == '~':
-			t[c] = end85
+		case c == 0 || c == '\t' || c == '\n' || c == '\f' || c == '\r' || c == ' ':
+			t[c] = blank85
 		}
 	}
 	return
 }()
 
 const (
-	digit85 = iota + 1 // anything else is skipped
-	zeros85            // a whole group of zeros; inside a group it is skipped
-	end85
+	end85 = iota // the end mark, or what cannot be in the data: that is an error (7.4.3), and what comes before is kept
+	digit85
+	zeros85 // a whole group of zeros; inside a group it cannot be
+	blank85
 )
 
-// decode85 decodes the data of an ASCII85Decode filter, up to its end mark. The result is the same as reading an a85Reader.
+// decode85 decodes the data of an ASCII85Decode filter, up to their end. The result is the same as reading an a85Reader.
 func decode85(b []byte) []byte {
 	n := runtime.NumCPU()
 	if len(b) < minParallel85 {
 		n = 1
 	}
-	type piece struct {
-		digits, zeros [5]int // for each phase at the start: characters of groups, and groups of zeros
-		end           int    // where the end mark is, or -1
+	type piece struct { // for each phase at the start
+		digits, zeros [5]int // characters of groups, and groups of zeros
+		end           [5]int // where the data end, or the piece
 	}
 	from := make([]int, n+1)
 	for k := range from {
@@ -59,26 +60,32 @@ func decode85(b []byte) []byte {
 		wg.Wait()
 	}
 	each(func(k int) {
-		p := &ps[k]
-		p.end = -1
-		// A z only counts between groups, and whether it does depends on the characters before: they are counted for the five phases.
-		digits, zeros := 0, [5]int{}
-		for i, c := range b[from[k]:from[k+1]] {
-			switch class85[c] {
+		p, b := &ps[k], b[from[k]:from[k+1]]
+		digits, open := 0, uint8(31) // a bit for each phase with which the data go on
+		end := func(i int, which uint8) {
+			for f := range 5 {
+				if open&which>>f&1 != 0 {
+					p.digits[f], p.end[f] = digits, from[k]+i
+				}
+			}
+			open &^= which
+		}
+		i := 0
+		for ; i < len(b) && open != 0; i++ {
+			switch class85[b[i]] {
 			case digit85:
 				digits++
 			case zeros85:
-				zeros[(5-digits%5)%5]++ // the phase at the start with which this one is between groups
+				f := (5 - digits%5) % 5 // the phase with which this one is between groups; with the others, the data end here
+				if open != 1<<f {
+					end(i, 31&^(1<<f))
+				}
+				p.zeros[f] += int(open >> f & 1)
 			case end85:
-				p.end = from[k] + i
-			}
-			if p.end >= 0 {
-				break
+				end(i, 31)
 			}
 		}
-		for f := range 5 {
-			p.digits[f], p.zeros[f] = digits, zeros[f]
-		}
+		end(i, 31)
 	})
 	// Where each piece starts: phase, and groups before.
 	phase, groups, tail := make([]int, n+1), make([]int, n+1), 0
@@ -87,8 +94,7 @@ func decode85(b []byte) []byte {
 		f := phase[k]
 		d := f + ps[k].digits[f]
 		phase[k+1], groups[k+1] = d%5, groups[k]+d/5+ps[k].zeros[f]
-		if ps[k].end >= 0 {
-			last = ps[k].end
+		if last = ps[k].end[f]; last < from[k+1] {
 			for j := k + 1; j < n; j++ {
 				phase[j+1], groups[j+1] = phase[k+1], groups[k+1]
 			}
