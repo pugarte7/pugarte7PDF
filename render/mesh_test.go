@@ -81,9 +81,15 @@ func TestMeshData(t *testing.T) {
 		}
 		return stream(kind, "/BitsPerFlag 2 /ColorSpace /DeviceRGB "+decode, &w)
 	}
-	// Two triangles, or two patches, the second one on an edge of the first: the high bits of its flag mean nothing.
-	flags := func(kind int) string {
+	// Two triangles, or two patches, the second one on an edge of the first: the high bits of its flag mean nothing. With
+	// components of one bit, the patches end at the same octet whether they are padded or not.
+	flags := func(kind, comp int) string {
 		var w bitWriter
+		colour := func(w *bitWriter, c []uint64) {
+			for _, v := range c {
+				w.put(v>>(4-comp), comp)
+			}
+		}
 		if kind == 4 {
 			for _, v := range [][3]float64{{0xFC, 0, 0}, {0xF8, 40, 0}, {4, 0, 40}, {0xFD, 40, 40}} {
 				w.put(uint64(v[0]), 8)
@@ -106,7 +112,7 @@ func TestMeshData(t *testing.T) {
 			colour(&w, red)
 			colour(&w, red)
 		}
-		return stream(kind, "/BitsPerFlag 8 /ColorSpace /DeviceRGB "+decode, &w)
+		return strings.Replace(stream(kind, "/BitsPerFlag 8 /ColorSpace /DeviceRGB "+decode, &w), "Component 4", fmt.Sprint("Component ", comp), 1)
 	}
 	// From palette entry 0 on the left, red, to entry 15 on the right, blue. The ones between are green.
 	palette := func() string {
@@ -160,8 +166,9 @@ func TestMeshData(t *testing.T) {
 		{"Coons, without them", 34, 36, [3]int{255, 0, 0}, []string{patches(6, false)}},
 		{"tensor, whole octets", 34, 36, [3]int{255, 0, 0}, []string{patches(7, true)}},
 		{"tensor, without them", 34, 36, [3]int{255, 0, 0}, []string{patches(7, false)}},
-		{"high bits of the flag, triangles", 30, 30, [3]int{255, 0, 0}, []string{flags(4)}},
-		{"high bits of the flag, patches", 22, 17, [3]int{32, 223, 0}, []string{flags(6)}},
+		{"high bits of the flag, triangles", 30, 30, [3]int{255, 0, 0}, []string{flags(4, comp)}},
+		{"high bits of the flag, patches", 22, 17, [3]int{32, 223, 0}, []string{flags(6, comp)}},
+		{"Coons, without whole octets but as if with them", 22, 17, [3]int{32, 223, 0}, []string{flags(6, 1)}},
 		{"palette", 20, 20, [3]int{124, 0, 131}, []string{palette()}},
 		{"9 inks", 20, 20, [3]int{255, 0, 0}, []string{inks(9, false), last(9)}},
 		{"32 inks", 20, 20, [3]int{255, 0, 0}, []string{inks(32, false), last(32)}},

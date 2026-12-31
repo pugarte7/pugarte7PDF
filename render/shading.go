@@ -1027,26 +1027,39 @@ func (l *lectorMalla) parches(tipo int, lim IRect, pintor func(*Lienzo) *rasTri)
 }
 
 // parchesConRelleno dice si cada parche va completado hasta el octeto. La norma remite a los vértices del tipo 4, que lo van,
-// pero casi nadie lo hace ni lo espera: solo si así los datos acaban justo donde acaba un parche.
+// pero casi nadie lo hace ni lo espera: solo si así los datos acaban justo donde acaba un parche, y seguidos no.
 func (l *lectorMalla) parchesConRelleno(todo, resto int) bool {
 	if (l.bpf+todo)%8 == 0 && (l.bpf+resto)%8 == 0 {
 		return false
 	}
+	con, limpioCon := l.sobra(todo, resto, 7)
+	if con != 0 {
+		return false
+	}
+	// Con pocos parches pueden cuadrar las dos cuentas.
+	sin, limpioSin := l.sobra(todo, resto, 0)
+	return sin >= 8 || limpioCon && !limpioSin
+}
+
+// sobra da los bits que quedan detrás del último parche entero si cada uno se completa hasta un múltiplo de relleno+1, y si
+// son ceros los del relleno y los que no cuentan de las banderas.
+func (l *lectorMalla) sobra(todo, resto, relleno int) (bits int, limpio bool) {
+	limpio = true
 	fin := len(l.b) * 8
 	for pos, primero := 0, true; ; primero = false {
-		if pos == fin {
-			return true
-		}
 		if pos+l.bpf > fin {
-			return false
+			return fin - pos, limpio
 		}
-		bits := todo
-		if l.en(pos, l.bpf)&3 != 0 && !primero {
-			bits = resto
+		f, acaba := l.en(pos, l.bpf), pos+l.bpf+todo
+		if f&3 != 0 && !primero {
+			acaba = pos + l.bpf + resto
 		}
-		if pos = (pos + l.bpf + bits + 7) &^ 7; pos > fin {
-			return false
+		sig := (acaba + relleno) &^ relleno
+		if sig > fin {
+			return fin - pos, limpio
 		}
+		limpio = limpio && f < 4 && l.en(acaba, sig-acaba) == 0
+		pos = sig
 	}
 }
 
