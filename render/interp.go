@@ -984,7 +984,8 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		if !it.esGlifo {
 			break
 		}
-		if it.colorFijo = string(op) == "d1"; it.colorFijo {
+		if string(op) == "d1" { // con d0 pone colores, si no está él mismo dentro de algo que solo da la forma
+			it.colorFijo = true
 			gs.Trazo, gs.AlfaT = gs.Relleno, gs.AlfaR // sus trazos también son del color del texto
 		}
 	// ------------------------------------------------ contenido marcado
