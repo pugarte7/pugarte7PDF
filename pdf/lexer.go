@@ -512,16 +512,20 @@ func trasDatos(b []byte, i int) (e, sigue int) {
 // finStream busca dónde acaban los datos de un stream que empiezan en b[k], sin fiarse de su /Length, y dónde se sigue
 // leyendo: en su endstream, o si se lo han dejado en su endobj.
 func finStream(b []byte, k int) (fin, sigue int) {
-	fin, sigue = len(b), len(b)
-	if e := bytes.Index(b[k:], []byte("endstream")); e >= 0 {
-		fin, sigue = k+e, k+e+9
-	}
+	// Los dos finales a la vez: buscar primero un endstream, si no hay ninguno, recorrería el fichero entero por cada stream.
 	for i := k; ; {
-		e := bytes.Index(b[i:fin], []byte("endobj"))
+		e := bytes.Index(b[i:], []byte("end"))
 		if e < 0 {
-			return fin, sigue
+			return len(b), len(b)
 		}
 		e += i
+		i = e + 3
+		if bytes.HasPrefix(b[i:], []byte("stream")) {
+			return e, e + 9
+		}
+		if !bytes.HasPrefix(b[i:], []byte("obj")) {
+			continue
+		}
 		i = e + 6
 		// El que cierra un objeto va seguido de otro o de la tabla: si no, es parte de los datos.
 		if j := SaltarBlancos(b, i); j > i && (empiezaObjeto(b, j) || bytes.HasPrefix(b[j:], []byte("xref")) || bytes.HasPrefix(b[j:], []byte("trailer")) ||

@@ -1,8 +1,10 @@
 package pdf
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
+	"time"
 )
 
 // The data of a stream end where its /Length says if endstream or endobj come next, or else before the first of the two.
@@ -30,5 +32,27 @@ func TestStreamEnd(t *testing.T) {
 		if got := contentOf(t, f.end(f.table("", 1, 2, 3, 4))); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+// With no endstream in the whole file, each stream is read up to its own endobj and not up to the end of the file.
+func TestThousandsWithoutEndstream(t *testing.T) {
+	const n = 60000
+	var f bytes.Buffer
+	var at []int
+	for i := range n {
+		at = append(at, f.Len())
+		fmt.Fprintf(&f, "%d 0 obj << /Length 9 >> stream\nabc\nendobj\n", i+1)
+	}
+	f.WriteString("trailer")
+	b, start := f.Bytes(), time.Now()
+	for i, k := range at {
+		k += bytes.Index(b[k:], []byte("abc"))
+		if fin, next := finStream(b, k); fin != k+4 || next != fin {
+			t.Fatalf("stream %d ends at %d and goes on at %d, want %d", i, fin, next, k+4)
+		}
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("%d streams took %v", n, d)
 	}
 }
