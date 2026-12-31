@@ -258,3 +258,15 @@ func TestSameInAllWays(t *testing.T) {
 		})
 	}
 }
+
+// The pass over the state says whether a piece counts, and may wait for the path that the piece before has left open; that one waits, when
+// there is much recorded, until what it has given is painted.
+func TestOpenPathWithLittleRoom(t *testing.T) {
+	content := strings.Repeat("10 10 200 200 re f\n", 60) + "100 100 m 900 200 l\n" + strings.Repeat(" ", 60) + "500 900 l h W n .5 g 0 0 1000 1000 re f\n"
+	want := way{}.draw(t, content, 100)
+	for piece := 1140; piece < 1240; piece += 20 {
+		if n, worst := unlike(want, way{piece: piece, limit: 500}.draw(t, content, 100)); n > 0 {
+			t.Errorf("pieces of %d: %d values differ, up to %d levels", piece, n, worst)
+		}
+	}
+}

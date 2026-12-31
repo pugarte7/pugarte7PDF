@@ -434,23 +434,37 @@ func (ip *interPar) ensamblar() {
 		ip.ensamblado(pintado, siguiente)
 	}
 	for tb := range ip.orden {
-		// Mientras espera al trozo, en cuanto el lienzo acaba de pintar algo se le da lo pendiente.
-		aprobado, partes := tb.aprobado, chan grabacion(nil)
-		for esperando := true; esperando; {
+		// Mientras espera al trozo, en cuanto el lienzo acaba de pintar algo se le da lo pendiente. Lo que entrega antes de saberse si vale
+		// se le recoge igual: la pasada de estado, que es quien lo dice, puede estar esperando a que el trozo acabe (ver materializar).
+		aprobado, partes := tb.aprobado, tb.partes
+		var recogido []grabacion
+		parte := func(g grabacion) {
+			dar(g.peso, tb.k, func() {
+				if !tb.cortado {
+					d.repetir(g.cmds)
+				}
+			})
+		}
+		for aprobado != nil || partes != nil {
 			var vuelo chan struct{}
 			if panico == nil && d.pendiente() {
 				vuelo = d.vuelo
 			}
 			select {
 			case <-aprobado:
-				aprobado, partes = nil, tb.partes
+				aprobado = nil
+				for _, g := range recogido {
+					parte(g)
+				}
+				recogido = nil
 			case g, hay := <-partes:
-				if esperando = hay; hay {
-					dar(g.peso, tb.k, func() {
-						if !tb.cortado {
-							d.repetir(g.cmds)
-						}
-					})
+				if !hay {
+					partes = nil
+				} else if aprobado == nil {
+					parte(g)
+				} else {
+					recogido = append(recogido, g)
+					ip.ensamblado(0, tb.k)
 				}
 			case <-vuelo:
 				d.relanzar()
