@@ -1370,6 +1370,11 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int) {
 		relleno, trazo = false, false
 	}
 	if trazo && relleno && it.trazoTransparente() && !it.dest.ko { // ahí ya lo quita el lienzo
+		if r := caja.Pixeles().Interseca(lim); it.trazoEnGrupo(r) {
+			it.gs.Mascara.entera().retener()
+			it.knockedOut(r, func(h *Interprete) { h.pintarGlifo(tr, m, modo&3) })
+			return
+		}
 		it.trazandoGlifo(tr, m, func() { it.hueco = it.coberturaTrazo() })
 	}
 	if relleno && it.hueco == nil {
@@ -1391,7 +1396,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int) {
 		if it.hueco == nil {
 			it.rellenarLineas(l, lim, it.gs.AlfaR)
 		} else if cov := Rasterizar(l, lim, false); cov != nil {
-			quitar(cov, it.hueco)
+			it.quitarHueco(cov)
 			it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
 		}
 	}

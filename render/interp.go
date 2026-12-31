@@ -1050,18 +1050,23 @@ func (it *Interprete) lineasRelleno() *Lineas {
 // 11.7.4.4: como en un grupo de exclusión): bajo el trazo se ve el fondo y no el relleno, así que este se pinta sin lo
 // que el trazo va a cubrir.
 func (it *Interprete) rellenarYTrazar(parImpar bool) {
-	if gs := &it.gs; !it.soloEstado && !it.dest.ko && it.trazoTransparente() { // en un grupo de exclusión ya lo quita el lienzo
-		if gs.alfaForma && (gs.AlfaT < 1 || gs.Mascara != nil) {
-			// El trazo solo quita la parte que tapa: hace falta el grupo.
-			it.materializar()
-			if r := it.cajaTrazo().Pixeles().Interseca(it.limite()); !it.tr.Vacio() && !r.Vacio() {
-				tr := Trazado{Ops: slices.Clone(it.tr.Ops), P: slices.Clone(it.tr.P), hay: it.tr.hay}
-				gs.Mascara.entera().retener()
-				it.knockedOut(r, func(h *Interprete) {
-					h.tr = tr
-					h.rellenarYTrazar(parImpar)
-				})
-			}
+	if !it.soloEstado && !it.dest.ko && it.trazoTransparente() { // en un grupo de exclusión ya lo quita el lienzo
+		if it.recorder != nil {
+			it.recorder.failed = true // no son dos figuras, una encima de otra
+			return
+		}
+		it.materializar()
+		r := it.cajaTrazo().Pixeles().Interseca(it.limite())
+		if it.tr.Vacio() || r.Vacio() {
+			return
+		}
+		if it.trazoEnGrupo(r) {
+			tr := Trazado{Ops: slices.Clone(it.tr.Ops), P: slices.Clone(it.tr.P), hay: it.tr.hay}
+			it.gs.Mascara.entera().retener()
+			it.knockedOut(r, func(h *Interprete) {
+				h.tr = tr
+				h.rellenarYTrazar(parImpar)
+			})
 			return
 		}
 		it.hueco = it.coberturaTrazo()
@@ -1073,6 +1078,15 @@ func (it *Interprete) rellenarYTrazar(parImpar bool) {
 	}
 	it.vaciarPend() // el trazo va encima
 	it.trazar()
+}
+
+// trazoEnGrupo dice si un relleno y su trazo, que caen en los píxeles r, se pintan en un grupo de exclusión de verdad. Hace falta si el
+// trazo solo quita la parte que tapa, y si se funde con lo que tiene debajo: donde cubre un píxel a medias, aún está ahí el relleno.
+// Copiar el fondo cuesta; si ya se ha hecho demasiado, en vez de eso se quita del relleno lo que cubre el trazo.
+func (it *Interprete) trazoEnGrupo(r IRect) bool {
+	const pixeles = 4 // los que cuentan como un octeto de trabajo
+	gs := &it.gs
+	return gs.alfaForma && (gs.AlfaT < 1 || gs.Mascara != nil) || gs.Modo != FNormal && it.spare(int64(r.W()*r.H()/pixeles))
 }
 
 // trazoTransparente dice si por debajo de un trazo se ve algo. Si el alfa es forma, deja ver también el relleno.
@@ -1101,14 +1115,27 @@ func cubreTrazo(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim IRect) *Cobertu
 	return cov
 }
 
-// quitar resta de a lo que cubre b: a·(1-b).
-func quitar(a, b *Cobertura) {
-	r := a.R.Interseca(b.R)
+// quitarHueco quita del relleno a lo que va a cubrir su trazo. Se queda en algo más que a·(1-b), porque el trazo, donde cubre un píxel a
+// medias con opacidad alfa, le quita después alfa·b de lo que tenga: así queda justo a·(1-b).
+func (it *Interprete) quitarHueco(a *Cobertura) {
+	b, gs := it.hueco, &it.gs
+	r, m := a.R.Interseca(b.R), gs.Mascara.entera()
+	alfa := gs.AlfaT
+	if gs.Modo != FNormal {
+		alfa = 0
+	}
 	for y := r.Y0; y < r.Y1; y++ {
 		fa := a.A[(y-a.R.Y0)*a.R.W()+(r.X0-a.R.X0):][:r.W()]
 		fb := b.A[(y-b.R.Y0)*b.R.W()+(r.X0-b.R.X0):]
 		for x := range fa {
-			fa[x] *= 1 - min(fb[x], 1)
+			v := min(fb[x], 1)
+			if v <= 0 {
+				continue
+			}
+			o := alfa * v * m.en(r.X0+x, y)
+			if fa[x] *= 1 - v; o < 1 {
+				fa[x] = min(fa[x]/(1-o), 1)
+			}
 		}
 	}
 }
@@ -1222,7 +1249,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 		return
 	}
 	if it.hueco != nil {
-		quitar(cov, it.hueco)
+		it.quitarHueco(cov)
 	}
 	if tiempos {
 		t3 = time.Now()
