@@ -40,3 +40,15 @@ func TestClipEdgesAcrossPieces(t *testing.T) {
 		}
 	}
 }
+
+// A form that fills the clip hides the one before it, also in the edge of the clip.
+func TestFormsThatFillTheClip(t *testing.T) {
+	const form = "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000]"
+	at := drawnAt(t, 100, "/XObject << /A 5 0 R /B 6 0 R >>", "0 0 1000 1000 re f "+slantedClip+"/A Do /B Do",
+		[2]string{form, "1 1 0 rg 0 0 1000 1000 re f"}, [2]string{form, "0 0 1000 1000 re f"})
+	for i := range 100 * 100 {
+		if v := at(float64(i%100*10+5), float64(i/100*10+5)); v[0] > 8 {
+			t.Fatalf("the first form shows at %d, %d: %v", i%100, i/100, v)
+		}
+	}
+}

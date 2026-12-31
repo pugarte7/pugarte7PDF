@@ -1649,8 +1649,8 @@ func (it *Interprete) recortar(parImpar bool) {
 		it.gs.Rec = &Recorte{R: IRect{}}
 		return
 	}
-	// Un polígono convexo que contiene todo el recorte rectangular actual no lo cambia.
-	if it.gs.Rec.esRect() && it.convexoContiene(lim) {
+	// Un polígono convexo que contiene todo el recorte actual no lo cambia.
+	if it.convexoContiene(lim) {
 		return
 	}
 	// Rectángulo alineado con los píxeles: no hace falta máscara.
@@ -1878,6 +1878,19 @@ func (it *Interprete) pinturaEncolable(col *Color, caja IRect) (Solida, bool) {
 // convexoContiene dice si el trazado actual es un único polígono convexo que contiene el rectángulo r entero
 // (y entonces lo cubre del todo, con cualquier regla de relleno).
 func (it *Interprete) convexoContiene(r IRect) bool {
+	// Lo que el último píxel sobresale de la página no cuenta: no hay nada que ver ahí.
+	x0, y0, x1, y1 := float64(r.X0), float64(r.Y0), float64(r.X1), float64(r.Y1)
+	if b := it.borde; b[0] > 0 {
+		if x1-b[0] < 1 {
+			x1 = min(x1, b[0])
+		}
+		if y1-b[1] < 1 {
+			y1 = min(y1, b[1])
+		}
+	}
+	if c := it.tr.Caja(it.gs.CTM); c.X0 > x0+1e-3 || c.Y0 > y0+1e-3 || c.X1 < x1-1e-3 || c.Y1 < y1-1e-3 {
+		return false
+	}
 	var p []float64
 	for _, q := range it.tr.Aplanar(it.gs.CTM, tolAplanado) {
 		if len(q.P) < 6 {
@@ -1915,16 +1928,6 @@ func (it *Interprete) convexoContiene(r IRect) bool {
 	// Cada esquina de r del lado de dentro de todas las aristas (y el polígono da una sola vuelta). Una
 	// esquina sobre una arista, o fuera por menos de una millonésima de píxel (el redondeo de un BBox que
 	// cae justo en el borde de la página), también vale: la cobertura de esos píxeles no cambia.
-	x0, y0, x1, y1 := float64(r.X0), float64(r.Y0), float64(r.X1), float64(r.Y1)
-	// Lo que el último píxel sobresale de la página no cuenta: no hay nada que ver ahí.
-	if b := it.borde; b[0] > 0 {
-		if x1-b[0] < 1 {
-			x1 = min(x1, b[0])
-		}
-		if y1-b[1] < 1 {
-			y1 = min(y1, b[1])
-		}
-	}
 	esq := [4][2]float64{{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}}
 	for k := 0; k < n; k++ {
 		j := (k + 1) % n
