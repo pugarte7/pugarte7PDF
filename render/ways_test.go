@@ -305,6 +305,8 @@ var waysCases = []struct{ name, content string }{
 	{"nested states and a clip", "100 100 m 900 200 l 500 900 l h W n 0 0 q q Q 300 100 m 600 900 l 100 500 l h W n Q .5 g 0 0 1000 1000 re f"},
 	{"glyphs out of their boxes", "/Half gs BT /F3 139 Tf 179 305.96 Td (cac) Tj -50 0 Td (aca) Tj ET"},
 	{"glyph with a fixed colour", "/F3 500 Tf (b) Tj %%OBJECT 8 8 0 0 -2 7 7 d1 1 0 0 rg 0 0 5 5 re f 0 G 0 1 0 RG 5 5 2 2 re B"},
+	{"path open before an inline image", "100 100 m 600 100 l 900 300 l 600 600 l n 457 762 m 870 939 l 600 990 l 383 883 l f BI /W 1 /H 1 /BPC 8 /CS /G ID a EI" +
+		" %" + strings.Repeat("-", 1<<14)}, // the pieces shrink near the end
 	{"text that clips after its state", "q 900 400 50 50 re W n BT /F1 500 Tf 7 Tr (ab) Tj Q ET 0 0 1000 1000 re f"},
 }
 
@@ -319,7 +321,7 @@ func TestSameInAllWays(t *testing.T) {
 			content := tokenPerLine(c.content)
 			for _, side := range []int{100, 300} {
 				want := way{}.draw(t, content, side)
-				for _, w := range []way{{piece: 7}, {piece: 9}, {piece: 23}, {piece: 63}, {piece: 90}, {piece: 400}, {band: 16}, {band: 19}, {band: 48}, {late: 1}} {
+				for _, w := range []way{{piece: 7}, {piece: 9}, {piece: 23}, {piece: 33}, {piece: 63}, {piece: 90}, {piece: 400}, {band: 16}, {band: 19}, {band: 48}, {late: 1}} {
 					if n, worst := unlike(want, w.draw(t, content, side)); n > 0 {
 						t.Errorf("%v, %d px: %d values differ, up to %d levels", w, side, n, worst)
 					}

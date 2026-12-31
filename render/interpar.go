@@ -543,6 +543,9 @@ func (ip *interPar) terminar(k int) {
 		it.prefijo = nil
 		if abierto {
 			// El trozo k-1 se recorrió sin geometría: su parte la publicó su trabajador.
+			if it.reinicios != ip.reinicios {
+				ip.desde = k - 1 // como en trozo
+			}
 			nuevo.pre = it.tr.ultima() + 1
 			it.prefijo = ip.partes[ip.desde:k]
 		}
