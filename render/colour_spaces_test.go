@@ -209,3 +209,13 @@ func TestUnknownSpace(t *testing.T) {
 		}
 	}
 }
+
+// CalCMYK was never finished: its colours are those of DeviceCMYK (note 1 of 8.6.5.1).
+func TestCalCMYK(t *testing.T) {
+	want := puntoDe(t, 50, 50, "", "1 0 .5 0 k"+wholePage)
+	for _, space := range []string{"/CalCMYK", "[/CalCMYK << /WhitePoint [.95 1 1.09] >>]"} {
+		if v := puntoDe(t, 50, 50, "/ColorSpace << /X "+space+" >>", "/X cs 1 0 .5 0 sc"+wholePage); v != want {
+			t.Errorf("%s: %v instead of %v", space, v, want)
+		}
+	}
+}

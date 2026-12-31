@@ -436,7 +436,7 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 			return l.dispositivo(esGray{}, "DefaultGray")
 		case "DeviceRGB", "RGB":
 			return l.dispositivo(esRGB{}, "DefaultRGB")
-		case "DeviceCMYK", "CMYK":
+		case "DeviceCMYK", "CMYK", "CalCMYK":
 			return l.dispositivo(esCMYK{}, "DefaultCMYK")
 		case "CalGray":
 			return esGray{}
@@ -464,7 +464,7 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 				return leerCal(d, v[1], 3)
 			}
 			return esRGB{}
-		case "DeviceCMYK", "CMYK":
+		case "DeviceCMYK", "CMYK", "CalCMYK": // el último se quedó a medias, y vale lo que el primero (8.6.5.1)
 			return l.dispositivo(esCMYK{}, "DefaultCMYK")
 		case "Lab":
 			if len(v) > 1 {
