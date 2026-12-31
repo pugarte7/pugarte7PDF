@@ -7,13 +7,19 @@ import (
 
 // Marcas menudas: los puntos y cuadraditos de menos de un píxel con los que muchos planos rellenan una zona, cientos en
 // cada píxel y pisándose. Compuestas una detrás de otra como si no tuvieran que ver, en el borde de la zona acaban tapando
-// entero un píxel del que solo tocan una esquina. Aquí cada píxel recuerda qué puntos de una rejilla de 8 x 8 ha tapado ya
-// el color con el que se está pintando, y una marca del mismo color solo añade lo suyo hasta donde llega la parte de
-// puntos tapados. La primera, o una sola, deja lo mismo que siempre; en un píxel ya lleno las demás no hacen nada.
+// entero un píxel del que solo tocan una esquina. Aquí cada píxel recuerda cuáles de 64 puntos suyos ha tapado ya
+// el color con el que se está pintando y cuántas veces: entre todas las marcas de un color tapan lo que suman, menos la parte de
+// las veces que son repetidas. La primera, o una sola, deja lo mismo que siempre; en un píxel ya lleno las demás no hacen nada.
+//
+// Los puntos no van en filas y columnas: cada uno tiene la suya de las 64 del píxel. El c de los ocho de la fila f está en
+// x = (8c + f + 1/2)/64, y = (8f + c + 1/2)/64. Así una raya, de pie o tumbada, tapa los que le tocan por su ancho caiga donde
+// caiga; en una rejilla, las de un rayado al mismo paso que ella caerían todas entre sus puntos.
 
 // tintaPix es lo que recuerda un píxel.
 type tintaPix struct {
 	puntos uint64  // los tapados, por filas
+	veces  float32 // cuántos han tapado entre todas las marcas, contando los repetidos
+	suma   float32 // lo que cubren entre todas si no se pisaran
 	cubre  float32 // la cobertura que llevan
 	color  uint32  // con qué color (ver huellaColor)
 	queda  uint32  // y cómo quedó el píxel: si ya no está así, lo ha pintado otro y no vale
@@ -45,18 +51,25 @@ func (c *Lienzo) tintaFila(y int) []tintaPix {
 // marcaMenuda pinta en un píxel con col, de huella hc, una marca opaca que lo cubre en a y tapa m.
 func marcaMenuda(d []float32, t *tintaPix, m uint64, a float32, col Solida, hc, vez uint32) {
 	d = d[:4:4]
-	antes := float32(0)
+	antes, n := float32(0), float32(bits.OnesCount64(m))
 	if t.color == hc && t.vez == vez && t.queda == huellaPix(d) {
-		// Entre las dos no tapan más que la suma ni, a la larga, más que la parte de puntos tapados. Lo que cae entre los
-		// puntos, si aún no hay ninguno, no pasa de media rejilla.
 		antes = t.cubre
 		t.puntos |= m
-		t.cubre = max(antes, min(antes+a, max(float32(bits.OnesCount64(t.puntos)), 4)/64))
-		if t.cubre == antes {
+		t.veces += n
+		t.suma += a
+		tapa, hay := t.suma, float32(bits.OnesCount64(t.puntos))
+		if t.veces > 0 {
+			tapa *= hay / t.veces
+		}
+		if hay == 64 && t.veces >= 8*64 {
+			tapa = 1 // bastan para darlo por lleno, y las que vengan no hacen nada
+		}
+		// Las que caen entre los puntos no dicen si se repiten: no pueden pasar de lo que ocupan cuatro.
+		if t.cubre = max(antes, min(tapa, (hay+4)/64)); t.cubre == antes {
 			return
 		}
 	} else {
-		*t = tintaPix{puntos: m, cubre: min(a, 1), color: hc, vez: vez}
+		*t = tintaPix{puntos: m, veces: n, suma: a, cubre: min(a, 1), color: hc, vez: vez}
 	}
 	if t.cubre >= 1 {
 		d[0], d[1], d[2], d[3] = col.R, col.G, col.B, 1
@@ -70,28 +83,24 @@ func marcaMenuda(d []float32, t *tintaPix, m uint64, a float32, col Solida, hc, 
 
 // lleno: el píxel d ya lo tapa entero este color.
 func (t *tintaPix) lleno(d []float32, hc, vez uint32) bool {
-	return t.puntos == math.MaxUint64 && t.color == hc && t.vez == vez && t.queda == huellaPix(d)
+	return t.cubre >= 1 && t.color == hc && t.vez == vez && t.queda == huellaPix(d)
 }
 
 // Cuadraditos: sus lados, desde la esquina de sus píxeles (2 x 2 como mucho), en 1/unPixel.
 const unPixel = 1 << 14
 
-// filasBytes: un octeto entero por cada bit.
-var filasBytes = func() (t [256]uint64) {
-	for i := range t {
-		for k := range 8 {
-			if i>>k&1 != 0 {
-				t[i] |= 0xFF << (8 * k)
-			}
-		}
+// puntosIzda: los k puntos de un píxel que están más a la izquierda. Los de más arriba son los k primeros bits.
+var puntosIzda = func() (t [65]uint64) {
+	for k := range 64 {
+		t[k+1] = t[k] | 1<<(k%8*8+k/8)
 	}
 	return t
 }()
 
-// puntosTramo da los de la rejilla, en dos píxeles, con el centro en [a, b).
-func puntosTramo(a, b uint32) uint32 {
-	const u = unPixel / 8
-	return 1<<((b+u/2-1)/u) - 1<<((a+u/2-1)/u)
+// puntosAntes dice cuántos puntos de un píxel que empieza en o están antes de v.
+func puntosAntes(v, o uint32) uint32 {
+	const u = unPixel / 64
+	return min(max((v+u/2-1)/u, o/u)-o/u, 64)
 }
 
 // encolarCuadrado guarda el rectángulo q, que cae en los píxeles r (2 x 2 como mucho).
@@ -126,12 +135,11 @@ func rectanguloDe(p []float64) (Rect, bool) {
 // pintarCuadrado pinta las filas [y0, y1) de e.
 func (c *Lienzo) pintarCuadrado(e *elemCola, y0, y1 int, vez uint32) {
 	ax, bx, ay, by := uint32(e.s0)&0xFFFF, uint32(e.s0)>>16, uint32(e.s1)&0xFFFF, uint32(e.s1)>>16
-	px, py := puntosTramo(ax, bx), puntosTramo(ay, by)
 	W, hc := c.R.W(), huellaColor(e.col.R, e.col.G, e.col.B)
 	for y := y0; y < y1; y++ {
-		o := uint32(y) - uint32(e.r.y0)
-		alto := float32(int32(min(by, (o+1)*unPixel))-int32(max(ay, o*unPixel))) / unPixel
-		filas := filasBytes[py>>(8*o)&0xFF]
+		o := (uint32(y) - uint32(e.r.y0)) * unPixel
+		alto := float32(int32(min(by, o+unPixel))-int32(max(ay, o))) / unPixel
+		filas := uint64(1)<<puntosAntes(by, o) - uint64(1)<<puntosAntes(ay, o)
 		x := int(e.r.x0) - c.R.X0
 		d := c.P[4*((y-c.R.Y0)*W+x):]
 		var tf []tintaPix
@@ -144,7 +152,8 @@ func (c *Lienzo) pintarCuadrado(e *elemCola, y0, y1 int, vez uint32) {
 				continue
 			}
 			if tf != nil {
-				marcaMenuda(d[4*i:], &tf[x+int(i)], filas&(uint64(px>>(8*i)&0xFF)*0x0101010101010101), a, e.col, hc, vez)
+				m := puntosIzda[puntosAntes(bx, i*unPixel)] &^ puntosIzda[puntosAntes(ax, i*unPixel)]
+				marcaMenuda(d[4*i:], &tf[x+int(i)], filas&m, a, e.col, hc, vez)
 				continue
 			}
 			sobre(d[4*i:], a*e.alfa, e.col)
@@ -180,9 +189,9 @@ func (t *mascarasPunto) de(f *formaPunto, x, y float64) *[9]uint64 {
 		clear(m[:])
 		cx, cy := (float64(i)+0.5)/pasosPunto+1, (float64(j)+0.5)/pasosPunto+1
 		n := len(f.p)
-		for fila := range 24 {
-			v := (float64(fila)+0.5)/8 - cy
-			// Es convexo: en cada fila, un tramo.
+		for fila := range 3 * 64 {
+			v := (float64(fila)+0.5)/64 - cy
+			// Es convexo: a cada altura, un tramo.
 			a, b := math.Inf(1), math.Inf(-1)
 			for q := 0; q+1 < n; q += 2 {
 				x0, y0, x1, y1 := f.p[q], f.p[q+1], f.p[(q+2)%n], f.p[(q+3)%n]
@@ -195,9 +204,10 @@ func (t *mascarasPunto) de(f *formaPunto, x, y float64) *[9]uint64 {
 			if !(a < b) {
 				continue
 			}
-			for c := range 24 {
-				if u := (float64(c)+0.5)/8 - cx; u >= a && u < b {
-					m[fila/8*3+c/8] |= 1 << (fila%8*8 + c%8)
+			k := fila % 64
+			for c := range 3 {
+				if u := float64(c) + (float64(k%8*8+k/8)+0.5)/64 - cx; u >= a && u < b {
+					m[fila/64*3+c] |= 1 << k
 				}
 			}
 		}

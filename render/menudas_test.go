@@ -1,6 +1,8 @@
 package render
 
 import (
+	"bytes"
+	"fmt"
 	"math"
 	"math/rand"
 	"testing"
@@ -44,5 +46,24 @@ func TestMenudasUnion(t *testing.T) {
 	a.vaciarCola()
 	if v := a.P[4*5+1]; math.Abs(float64(v)-0.75*0.75*0.75) > 1e-3 {
 		t.Errorf("tres colores alternados dejan %v", v)
+	}
+}
+
+// Las rayas de un rayado muy fino, cada una con su f, oscurecen lo mismo que todas en un trazado, también si van al paso de una rejilla.
+func TestRayadoFinoRayaARaya(t *testing.T) {
+	for _, c := range [][3]float64{{0.0075, 0.11, 0.125}, {0.07, 0.05, 0.125}, {0.01, 0.02, 0.0625}, {0.07, 0.06, 0.25}, {0.063, 0.3, 0.5}} {
+		var b bytes.Buffer
+		for y := 20.0; y < 30; y += 0.5 {
+			for x := 20 + c[0]; x < 30; x += c[2] {
+				fmt.Fprintf(&b, "%g %g %g .5 re f %g %g .5 %g re f\n", x, y, c[1], y+30, x, c[1])
+			}
+		}
+		l := pintar30(b.Bytes(), nil)
+		want := float32(c[1] / c[2])
+		for _, p := range [][2]int{{25, 25}, {55, 25}, {22, 28}, {52, 28}} {
+			if a := alfa30(l, p[0], p[1]); a < want-0.05 || a > want+0.05 {
+				t.Errorf("rayas de %g cada %g: en %v cubren %.3f, tenía que ser %.3f", c[1], c[2], p, a, want)
+			}
+		}
 	}
 }
