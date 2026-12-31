@@ -658,6 +658,9 @@ func (rc *Recorte) cobertura() *Cobertura {
 	// Un recorte compartido puede pedirse desde varios hilos (ver interpar.go).
 	rc.muCov.Lock()
 	defer rc.muCov.Unlock()
+	if rc.Cov == nil && rc.igual != nil {
+		rc.Cov = rc.igual.cobertura()
+	}
 	if rc.Cov == nil && rc.tr != nil {
 		rc.Cov = rc.tramos().cobertura(rc.R)
 		if rc.Cov == nil {
@@ -726,14 +729,14 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 	var quitado func(sy int, x0, x1 float64)
 	if p := it.pend; p != nil && p.rc == rc && rc != nil {
 		if propio {
-			quitado = func(sy int, x0, x1 float64) { sumarTramo(p.acc, p.r, sy, x0, x1, p.color) }
+			acc := p.anillos()
+			quitado = func(sy int, x0, x1 float64) { sumarTramo(acc, p.r, sy, x0, x1, p.color) }
 		} else {
 			it.vaciarPend()
 		}
 	}
 	if propio {
-		rc.tr = intersecar(base, nuevo, rc.repuesto, quitado)
-		rc.repuesto = base
+		rc.tr = intersecar(base, nuevo, nil, quitado)
 		rc.olvidarCov()
 		rc.R = rc.tr.caja()
 		return true
@@ -749,7 +752,16 @@ type pinturaPend struct {
 	rc    *Recorte
 	color [3]float32
 	r     IRect
-	acc   []float32
+	acc   []float32  // lo que ha ido quedando fuera del recorte al estrecharlo (ver anillos), o nil
+	antes *Cobertura // la del recorte al aplazarla, si hay que cuidar su borde (ver bordes.go)
+}
+
+// anillos da dónde se suma lo que se queda fuera del recorte.
+func (p *pinturaPend) anillos() []float32 {
+	if p.acc == nil {
+		p.acc = tomarPix(4*p.r.W()*p.r.H(), true)
+	}
+	return p.acc
 }
 
 // rellenoAplazable: relleno opaco y liso que cubre todo un recorte de intervalos.
@@ -780,7 +792,10 @@ func (it *Interprete) aplazarRelleno() {
 	if r.Vacio() {
 		return
 	}
-	it.pend = &pinturaPend{rc: rc, color: col, r: r, acc: tomarPix(4*r.W()*r.H(), true)}
+	it.pend = &pinturaPend{rc: rc, color: col, r: r}
+	if rc.usado() || rc.igual != nil {
+		it.pend.antes = rc.cobertura()
+	}
 }
 
 // vaciarPend pinta la pintura aplazada en el lienzo.
@@ -791,50 +806,47 @@ func (it *Interprete) vaciarPend() {
 	}
 	it.pend = nil
 	t := p.rc.tramos()
-	for sy := t.sy0; sy < t.sy1; sy++ {
-		f := t.fila(sy)
-		for i := 0; i+1 < len(f); i += 2 {
-			sumarTramo(p.acc, p.r, sy, f[i], f[i+1], p.color)
-		}
-	}
-	// El borde, solo si se va a pintar más con el recorte (o ya se ha pintado con él o con uno de fuera).
 	var rec *Cobertura
-	if p.rc == it.gs.Rec || p.rc.padre != nil || p.rc.lista.Load() != nil {
+	if it.gs.Rec.dentroDe(p.rc) { // se va a pintar más con él
 		rec = p.rc.cobertura()
 	}
-	it.dest.directo(func(d *Lienzo) { p.componer(d, rec) })
-	if it.dest.grab == nil { // si no, se pinta más tarde
-		poolPix.guardar(p.acc)
-		p.acc = nil
+	if g := it.dest.grab; g != nil {
+		// Hasta que se pinte se guardan los intervalos, que ocupan mucho menos que los píxeles.
+		g.peso += 4*len(p.acc) + 8*len(t.iv) + 4*len(t.ini)
 	}
+	it.dest.directo(func(d *Lienzo) { p.componer(d, t, rec) })
 }
 
-// componer pinta en d lo acumulado.
-func (p *pinturaPend) componer(d *Lienzo, rec *Cobertura) {
+// componer pinta en d lo acumulado y lo que queda del recorte, t. rec es su cobertura, si se va a pintar más con él.
+func (p *pinturaPend) componer(d *Lienzo, t *tramos, rec *Cobertura) {
 	d.ultimo = nil
-	r := p.r
-	var rb IRect // donde hay que cuidar el borde del recorte (ver bordes.go)
-	if rec != nil && rec.fb != nil && d.bordes {
-		rb = r.Interseca(rec.R)
+	r, antes := p.r, p.antes
+	if p.acc == nil && antes == nil {
+		antes = rec // el recorte sigue como estaba
 	}
+	if !d.bordes {
+		antes, rec = nil, nil
+	}
+	acc := p.anillos()
 	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
-		var cv []float32
-		var arreglos []arregloBorde
-		for y := ya; y < yb; y++ {
-			a := p.acc[4*(y-r.Y0)*r.W() : 4*(y-r.Y0+1)*r.W()]
-			o := d.P[4*((y-d.R.Y0)*d.R.W()+(r.X0-d.R.X0)):]
-			arreglos = arreglos[:0]
-			if !rb.Vacio() && y >= rb.Y0 && y < rb.Y1 {
-				cv = cv[:0]
-				for x := rb.X0; x < rb.X1; x++ {
-					cv = append(cv, min(a[4*(x-r.X0)+3], 1))
-				}
-				arreglos = d.antesDeBorde(rec, y, rb.X0, cv, 1, nil, nil, arreglos)
+		for sy := max(ya*SUB, t.sy0); sy < min(yb*SUB, t.sy1); sy++ {
+			f := t.fila(sy)
+			for i := 0; i+1 < len(f); i += 2 {
+				sumarTramo(acc, r, sy, f[i], f[i+1], p.color)
 			}
-			componerPremul(o, a)
-			sumarArreglos(arreglos)
+		}
+		for y := ya; y < yb; y++ {
+			if antes != nil {
+				d.dejarFondo(antes, y, r.X0, r.X1)
+			}
+			componerPremul(d.P[4*((y-d.R.Y0)*d.R.W()+(r.X0-d.R.X0)):], acc[4*(y-r.Y0)*r.W():4*(y-r.Y0+1)*r.W()])
+			if rec != nil && rec != antes {
+				d.apuntarFondo(rec, y, r.X0, r.X1, [4]float32{p.color[0], p.color[1], p.color[2], 1})
+			}
 		}
 	})
+	poolPix.guardar(acc)
+	p.acc = nil
 }
 
 // divAbajo divide redondeando hacia menos infinito (también con negativos).

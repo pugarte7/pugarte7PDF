@@ -234,11 +234,15 @@ func (rc *Recorte) tramos() *tramos {
 	if len(rc.ops) == 0 {
 		return rc.tr
 	}
+	for i := range rc.ops {
+		if pp := rc.ops[i].pp; pp != nil {
+			pp.anillos()
+		}
+	}
 	rc.tr = aplicarOps(rc.tr, rc.ops)
 	clear(rc.ops)
 	rc.ops = rc.ops[:0]
 	rc.nPtos = 0
-	rc.repuesto = nil
 	rc.R = rc.tr.caja()
 	return rc.tr
 }

@@ -424,6 +424,9 @@ func (ip *interPar) repetir(tb *trabajoTrozo) {
 	}
 	if tb.pend != nil && !tb.dejarPend {
 		h := &Interprete{dest: d, pend: tb.pend}
+		if tb.pendActual {
+			h.gs.Rec = tb.pend.rc // los trozos siguientes pintan más con él
+		}
 		h.vaciarPend()
 	}
 }
