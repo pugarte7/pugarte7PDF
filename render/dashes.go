@@ -140,7 +140,11 @@ func (c *dasher) cut(pts []float64, phases []dashPhase, whole func(dash []float6
 					pos += n * c.total
 				}
 			}
-			pos += p.left
+			if next := pos + p.left; next > pos || p.left == 0 {
+				pos = next
+			} else {
+				pos = math.Nextafter(pos, length) // so far away that a dash is less than what can be told apart
+			}
 			t := pos / length
 			x, y := x0+(x1-x0)*t, y0+(y1-y0)*t
 			switch {

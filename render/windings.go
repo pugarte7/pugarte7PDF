@@ -63,6 +63,7 @@ type windings struct {
 	edges              []windEdge
 	recent             [512]int32 // some of the last edges
 	left               []step
+	whole              int32   // the turns of those that go all along
 	first, list        []int32 // the edges that begin in row k are list[first[k]:first[k+1]]
 	// The edges that go through the height of the sweep, from left to right unless loose, and those that ended in the row.
 	active, gone []sweepEdge
@@ -84,7 +85,7 @@ var poolWindings = sync.Pool{New: func() any { return new(windings) }}
 // start begins with the rows [ya, yb) of a w pixels wide coverage that has its corner at (ox, oy).
 func (t *windings) start(ox, oy float64, w, ya, yb int) {
 	t.ox, t.oy, t.top, t.bottom, t.right = ox, oy, float64(ya), float64(yb), float64(w)
-	t.edges, t.left = t.edges[:0], t.left[:0]
+	t.edges, t.left, t.whole = t.edges[:0], t.left[:0], 0
 }
 
 func (t *windings) add(segs []float64) {
@@ -97,10 +98,16 @@ func (t *windings) add(segs []float64) {
 			continue
 		}
 		if x0 <= 0 && x1 <= 0 {
-			t.left = append(t.left, step{y0, turn}, step{y1, -turn})
+			t.addStep(y0, y1, turn)
 			continue
 		}
-		e := windEdge{x0, y0, (x1 - x0) / (y1 - y0), y1, turn, int32(max(y0, t.top))}
+		slope := (x1 - x0) / (y1 - y0)
+		if min(x0, x1) < 0 || max(x0, x1) > t.right {
+			if x0, y0, y1 = t.trim(x0, y0, x1, y1, turn); !(y1 > t.top && y0 < t.bottom && y0 < y1) {
+				continue
+			}
+		}
+		e := windEdge{x0, y0, slope, y1, turn, int32(max(y0, t.top))}
 		if len(t.edges) > len(t.recent) {
 			// An outline that is gone along many times is one with more turns.
 			h := (math.Float64bits(x0) ^ bits.RotateLeft64(math.Float64bits(y0), 21) ^ bits.RotateLeft64(math.Float64bits(y1), 42)) * 0x9E3779B97F4A7C15 >> (64 - 9)
@@ -116,9 +123,43 @@ func (t *windings) add(segs []float64) {
 	}
 }
 
+// trim takes off an edge what is out of the pixels, if it goes through whole rows: of the thousands of lines from very far away that there may be,
+// each row sees a few. What is on the left stays as a step.
+func (t *windings) trim(x0, y0, x1, y1 float64, turn int32) (x, top, bottom float64) {
+	at := func(x float64) float64 { return y0 + min(max((x-x0)/(x1-x0), 0), 1)*(y1-y0) }
+	x, top, bottom = x0, y0, y1
+	if edge := min(max(x0, 0), t.right); edge != x0 {
+		if y := at(edge); min(y, t.bottom)-max(y0, t.top) >= 1 {
+			if x, top = edge, y; edge == 0 {
+				t.addStep(y0, y, turn)
+			}
+		}
+	}
+	if edge := min(max(x1, 0), t.right); edge != x1 {
+		if y := at(edge); min(y1, t.bottom)-max(y, t.top) >= 1 {
+			if bottom = y; edge == 0 {
+				t.addStep(y, y1, turn)
+			}
+		}
+	}
+	return x, top, bottom
+}
+
+// addStep adds an edge that is on the left of the pixels.
+func (t *windings) addStep(y0, y1 float64, turn int32) {
+	if y0 <= t.top && y1 >= t.bottom {
+		t.whole += turn
+		return
+	}
+	t.left = append(t.left, step{y0, turn}, step{y1, -turn})
+}
+
 // addLeft adds what the edges on the left of the pixels do together: at each height only how many turns they give counts, and those of a
 // whole figure give none.
 func (t *windings) addLeft() {
+	if t.whole != 0 {
+		t.left = append(t.left, step{t.top, t.whole}, step{t.bottom, -t.whole})
+	}
 	if len(t.left) == 0 {
 		return
 	}
