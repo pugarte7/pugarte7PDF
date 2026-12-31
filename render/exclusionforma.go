@@ -87,7 +87,7 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 	hf.soloForma, ha.soloAlfa = true, true
 	alfa, modo, masc, alfaForma := it.gs.AlfaR, it.gs.Modo, it.gs.Mascara.entera(), it.gs.alfaForma
 	masc.retener()
-	it.dest.directo(func(d *Lienzo) {
+	it.directo(lim, func(d *Lienzo) {
 		w := lim.W()
 		dibujar := func(h *Interprete, ko bool, base, forma []float32) *Lienzo {
 			g := NuevoLienzo(lim)

@@ -10,7 +10,8 @@ import (
 // Every level of a nest of groups or masks has a canvas until the ones inside are finished. Past a limit the rest of the nest is drawn a
 // strip at a time, and the drawing stays the same.
 func TestDeepNestsHaveALimit(t *testing.T) {
-	defer func(n int) { maxNido = n }(maxNido)
+	defer func(n, m int) { maxNido, minFitted = n, m }(maxNido, minFitted)
+	minFitted = 1 << 40 // as if there were too much to paint for a late canvas
 	const levels = 30
 	for name, c := range map[string]struct{ group, state string }{
 		"isolated":         {"/I true", "/ca .9"},

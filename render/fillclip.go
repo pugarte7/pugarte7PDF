@@ -43,7 +43,7 @@ func (c *Lienzo) encolarBorde(rec *Cobertura) {
 		return
 	}
 	if sinCola {
-		c.directo(func(d *Lienzo) { d.noteEdge(rec, r.Y0, r.Y1) })
+		c.directo(r, func(d *Lienzo) { d.noteEdge(rec, r.Y0, r.Y1) })
 		return
 	}
 	q := c.cola()

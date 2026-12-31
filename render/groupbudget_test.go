@@ -62,7 +62,7 @@ func TestHopelessRepetition(t *testing.T) {
 	d, p := docOf(t, "/XObject << /X 5 0 R >>", objs...)
 	t0 := time.Now()
 	DibujarPagina(d, p, 100, 100, NuevasCaches())
-	if s := time.Since(t0); s > plazoTrabajo/2 {
+	if s := time.Since(t0); s > 5*time.Second {
 		t.Errorf("%v", s)
 	}
 }

@@ -31,7 +31,7 @@ const maxPadres = 8
 
 // fondoBorde: los píxeles del borde de un recorte, por filas, y su B.
 type fondoBorde struct {
-	rc    *Recorte // el recorte
+	de    *Recorte
 	padre *Recorte // el recorte dentro del que se hizo
 	una   sync.Once
 	ini   []int32 // los de la fila f son x[ini[f]:ini[f+1]]
@@ -227,10 +227,10 @@ func sumarArreglos(l []arregloBorde) {
 // de fuera, el de dentro deja ver 1 - k/ko, y (1-k)·B es lo que queda sin el color nuevo.
 func (f *fondoBorde) fondoInicial(d [4]float32, k float32, x, y int) [4]float32 {
 	r := f.padre
-	if f.rc.antes != nil {
-		r = f.rc.antes
+	if f.de.previo != nil {
+		r = f.de.previo
 	}
-	for n := 0; r != nil && n < maxPadres; r, n = r.fuera(), n+1 {
+	for n := 0; r != nil && n < maxPadres; r, n = r.anterior(), n+1 {
 		c := r.lista.Load()
 		if c == nil || c.fb == nil || x < c.R.X0 || x >= c.R.X1 || y < c.R.Y0 || y >= c.R.Y1 {
 			continue
@@ -257,10 +257,10 @@ func (f *fondoBorde) fondoInicial(d [4]float32, k float32, x, y int) [4]float32 
 	return d
 }
 
-// fuera es el recorte que hay que mirar después de rc: él mismo en el trozo que lo hizo o, si no, el de fuera.
-func (rc *Recorte) fuera() *Recorte {
-	if rc.antes != nil {
-		return rc.antes
+// anterior da el recorte con el que se ha podido pintar antes que con rc: él mismo en otro trozo, o el de fuera.
+func (rc *Recorte) anterior() *Recorte {
+	if rc.previo != nil {
+		return rc.previo
 	}
 	return rc.padre
 }
@@ -283,7 +283,7 @@ func (rc *Recorte) dentroDe(r *Recorte) bool {
 	return false
 }
 
-// usado dice si puede que ya se haya pintado algo con rc o con uno de fuera. De los de un trozo anterior no se sabe.
+// usado dice si puede que ya se haya pintado algo con rc o con uno de fuera. De los que son de varios hilos no se sabe.
 func (rc *Recorte) usado() bool {
 	for n := 0; rc != nil && n <= maxPadres; rc, n = rc.padre, n+1 {
 		if c := rc.lista.Load(); rc.multihilo || c != nil && c.fb != nil {

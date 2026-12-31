@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/bits"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -42,7 +43,7 @@ type Recorte struct {
 	copia  *Recorte
 	igual  *Recorte // el marco del que es copia, mientras no se estreche: tienen la misma cobertura
 	padre  *Recorte // el recorte dentro del que se hizo este, si no era un rectángulo de píxeles enteros (ver bordes.go)
-	antes  *Recorte // este mismo, como lo hizo y lo usó el trozo del contenido en el que está (ver enlazarRecortes)
+	previo *Recorte // este mismo, como lo hizo y lo usó otro trozo del contenido (ver enlazar)
 }
 
 // Color de relleno o de trazo.
@@ -1023,8 +1024,11 @@ func (it *Interprete) finTrazado() {
 // limite es la zona de dispositivo donde se puede pintar ahora mismo.
 func (it *Interprete) limite() IRect {
 	r := it.dest.R
-	if it.gs.Rec != nil {
-		r = r.Interseca(it.gs.Rec.R)
+	if rc := it.gs.Rec; rc != nil {
+		if len(rc.ops) > 0 && !it.soloEstado {
+			rc.tramos() // la ajustada: si se estrechase después, lo pintado con la de antes se saldría (ver Recorte.lleno)
+		}
+		r = r.Interseca(rc.R)
 	}
 	return r
 }
@@ -1043,7 +1047,20 @@ func (it *Interprete) lineasRelleno() *Lineas {
 // 11.7.4.4: como en un grupo de exclusión): bajo el trazo se ve el fondo y no el relleno, así que este se pinta sin lo
 // que el trazo va a cubrir.
 func (it *Interprete) rellenarYTrazar(parImpar bool) {
-	if !it.soloEstado && it.trazoTransparente() {
+	if gs := &it.gs; !it.soloEstado && !it.dest.ko && it.trazoTransparente() { // en un grupo de exclusión ya lo quita el lienzo
+		if gs.alfaForma && (gs.AlfaT < 1 || gs.Mascara != nil) {
+			// El trazo solo quita la parte que tapa: hace falta el grupo.
+			it.materializar()
+			if r := it.cajaTrazo().Pixeles().Interseca(it.limite()); !it.tr.Vacio() && !r.Vacio() {
+				tr := Trazado{Ops: slices.Clone(it.tr.Ops), P: slices.Clone(it.tr.P), hay: it.tr.hay}
+				gs.Mascara.entera().retener()
+				it.knockedOut(r, func(h *Interprete) {
+					h.tr = tr
+					h.rellenarYTrazar(parImpar)
+				})
+			}
+			return
+		}
 		it.hueco = it.coberturaTrazo()
 	}
 	it.rellenar(parImpar)
@@ -1051,7 +1068,7 @@ func (it *Interprete) rellenarYTrazar(parImpar bool) {
 		it.hueco.Soltar()
 		it.hueco = nil
 	}
-	it.vaciarPend() // el relleno va debajo
+	it.vaciarPend() // el trazo va encima
 	it.trazar()
 }
 
@@ -1365,6 +1382,13 @@ func solapeFino(ps []Polilinea) float64 {
 	return union / suma
 }
 
+// cajaTrazo contiene el trazo del trazado actual.
+func (it *Interprete) cajaTrazo() Rect {
+	e, escala, r := &it.gs.Estilo, it.gs.CTM.EscalaMax(), it.tr.Caja(it.gs.CTM)
+	ext := e.Ancho*escala/2 + e.Ancho*escala*e.Inglete + 2
+	return Rect{r.X0 - ext, r.Y0 - ext, r.X1 + ext, r.Y1 + ext}
+}
+
 func (it *Interprete) trazar() {
 	if it.soloEstado {
 		return
@@ -1381,9 +1405,7 @@ func (it *Interprete) trazar() {
 	if lim.Vacio() {
 		return
 	}
-	ext := it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()/2 + it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()*it.gs.Estilo.Inglete + 2
-	caja := it.tr.Caja(it.gs.CTM)
-	caja = Rect{caja.X0 - ext, caja.Y0 - ext, caja.X1 + ext, caja.Y1 + ext}
+	caja := it.cajaTrazo()
 	if caja.Pixeles().Interseca(lim).Vacio() {
 		return
 	}
@@ -1647,13 +1669,16 @@ func (it *Interprete) recortar(parImpar bool) {
 		it.recorteCortado = true
 	}
 	it.gs.recCortado = false
-	lim := it.limite()
+	lim := it.dest.R
+	if rc := it.gs.Rec; rc != nil {
+		lim = lim.Interseca(rc.R)
+	}
 	if lim.Vacio() {
 		it.gs.Rec = &Recorte{R: IRect{}}
 		return
 	}
-	// Un polígono convexo que contiene todo el recorte rectangular actual no lo cambia.
-	if it.gs.Rec.esRect() && it.convexoContiene(lim) {
+	// Un polígono convexo que contiene todo el recorte actual no lo cambia.
+	if it.convexoContiene(lim) {
 		return
 	}
 	// Rectángulo alineado con los píxeles: no hace falta máscara.
@@ -1881,6 +1906,19 @@ func (it *Interprete) pinturaEncolable(col *Color, caja IRect) (Solida, bool) {
 // convexoContiene dice si el trazado actual es un único polígono convexo que contiene el rectángulo r entero
 // (y entonces lo cubre del todo, con cualquier regla de relleno).
 func (it *Interprete) convexoContiene(r IRect) bool {
+	// Lo que el último píxel sobresale de la página no cuenta: no hay nada que ver ahí.
+	x0, y0, x1, y1 := float64(r.X0), float64(r.Y0), float64(r.X1), float64(r.Y1)
+	if b := it.borde; b[0] > 0 {
+		if x1-b[0] < 1 {
+			x1 = min(x1, b[0])
+		}
+		if y1-b[1] < 1 {
+			y1 = min(y1, b[1])
+		}
+	}
+	if c := it.tr.Caja(it.gs.CTM); c.X0 > x0+1e-3 || c.Y0 > y0+1e-3 || c.X1 < x1-1e-3 || c.Y1 < y1-1e-3 {
+		return false
+	}
 	var p []float64
 	for _, q := range it.tr.Aplanar(it.gs.CTM, tolAplanado) {
 		if len(q.P) < 6 {
@@ -1918,16 +1956,6 @@ func (it *Interprete) convexoContiene(r IRect) bool {
 	// Cada esquina de r del lado de dentro de todas las aristas (y el polígono da una sola vuelta). Una
 	// esquina sobre una arista, o fuera por menos de una millonésima de píxel (el redondeo de un BBox que
 	// cae justo en el borde de la página), también vale: la cobertura de esos píxeles no cambia.
-	x0, y0, x1, y1 := float64(r.X0), float64(r.Y0), float64(r.X1), float64(r.Y1)
-	// Lo que el último píxel sobresale de la página no cuenta: no hay nada que ver ahí.
-	if b := it.borde; b[0] > 0 {
-		if x1-b[0] < 1 {
-			x1 = min(x1, b[0])
-		}
-		if y1-b[1] < 1 {
-			y1 = min(y1, b[1])
-		}
-	}
 	esq := [4][2]float64{{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}}
 	for k := 0; k < n; k++ {
 		j := (k + 1) % n

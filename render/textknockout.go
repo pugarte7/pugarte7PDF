@@ -241,9 +241,22 @@ func (it *Interprete) paintGroup(l []heldGlyph) {
 	if r = r.Interseca(it.limite()); r.Vacio() {
 		return
 	}
+	it.knockedOut(r, func(h *Interprete) {
+		for i := range l {
+			if h.gs = *l[i].gs; l[i].objects {
+				h.paintObjects(&l[i])
+			} else {
+				l[i].paint(h)
+			}
+		}
+	})
+}
+
+// knockedOut paints in r what draw draws, as a non-isolated knockout group: over a copy of what is behind, which goes back as it is left.
+func (it *Interprete) knockedOut(r IRect, draw func(h *Interprete)) {
 	h := it.subinterprete(nil, it.gs, it.recursos)
 	h.borde, h.soloAlfa = it.borde, it.soloAlfa
-	it.dest.directo(func(d *Lienzo) {
+	it.directo(r, func(d *Lienzo) {
 		w := 4 * r.W()
 		row := func(y int) []float32 { return d.P[4*((y-d.R.Y0)*d.R.W()+r.X0-d.R.X0):][:w] }
 		g := &Lienzo{R: r, P: tomarPix(w*r.H(), false), ko: true, baseKO: tomarPix(w*r.H(), false)}
@@ -252,13 +265,7 @@ func (it *Interprete) paintGroup(l []heldGlyph) {
 		}
 		copy(g.baseKO, g.P)
 		h.dest = g
-		for i := range l {
-			if h.gs = *l[i].gs; l[i].objects {
-				h.paintObjects(&l[i])
-			} else {
-				l[i].paint(h)
-			}
-		}
+		draw(h)
 		h.vaciarPend()
 		g.vaciarCola()
 		for y := r.Y0; y < r.Y1; y++ {

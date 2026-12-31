@@ -765,7 +765,7 @@ func (c *Lienzo) vaciarYConvertir(out []byte) {
 func (c *Lienzo) vaciarColaAsinc() {
 	if c.grab != nil {
 		c.sellar()
-		c.lighten()
+		c.lighten(0)
 		return
 	}
 	if sinColaAsinc {
@@ -845,12 +845,12 @@ func (c *Lienzo) sellar() {
 	c.grab.apuntar(cmdGrab{cola: p}, peso)
 }
 
-// directo hace f, que lee o escribe los píxeles de d, en su orden: después de lo encolado. En un lienzo que
+// directo hace f, que lee o escribe los píxeles r de d, en su orden: después de lo encolado. En un lienzo que
 // graba, se apunta para hacerlo luego en el lienzo de verdad.
-func (c *Lienzo) directo(f func(d *Lienzo)) {
+func (c *Lienzo) directo(r IRect, f func(d *Lienzo)) {
 	if c.grab != nil {
 		c.sellar()
-		c.grab.apuntar(cmdGrab{f: f}, 0)
+		c.grab.apuntar(cmdGrab{f: f, r: r}, 0)
 		return
 	}
 	c.vaciarCola()

@@ -463,7 +463,7 @@ func (it *Interprete) variantes(p *Patron, w, h int, dibujar func(l *Lienzo)) *t
 	hacer := func(preparar func(l *Lienzo)) *tesela {
 		l := it.cellCanvas(IRect{0, 0, w, h})
 		if preparar != nil {
-			l.directo(preparar)
+			l.directo(l.R, preparar)
 		}
 		dibujar(l)
 		l.finish()
@@ -1148,6 +1148,9 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 		return
 	}
 	defer it.salir()
+	if it.dest.fitted { // en uno que graba harían falta más lienzos
+		it.dest.wake()
+	}
 	d := it.doc
 	D := p.M.Mul(p.Base)
 	inv, ok := D.Inversa()
