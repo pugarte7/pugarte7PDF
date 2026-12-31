@@ -212,6 +212,26 @@ func TestCellInitialState(t *testing.T) {
 	}
 }
 
+// A cell can start with a pattern as its colour. That pattern keeps its size, whatever the scale at which the cell is drawn.
+func TestCellInheritsPattern(t *testing.T) {
+	const tile = "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 %d %d] /XStep %d /YStep %d /Resources << >>"
+	red, blue, white := [3]int{255, 0, 0}, [3]int{0, 0, 255}, [3]int{255, 255, 255}
+	for _, side := range []int{100, 500, 1000} {
+		for _, c := range []string{"0 0 160 200 re f", "160 w 80 0 m 80 200 l S"} {
+			_, at := drawOf(t, side, "/Pattern << /P 5 0 R >> /XObject << /F 6 0 R >>",
+				[2]string{"", "/Pattern cs /P scn /Pattern CS /P SCN /F Do"},
+				[2]string{fmt.Sprintf(tile, 80, 80, 80, 80), "1 0 0 rg 0 0 40 80 re f 0 0 1 rg 40 0 40 80 re f"},
+				[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Resources << /Pattern << /Q 7 0 R >> >>", "/Pattern cs /Q scn 0 0 1000 1000 re f"},
+				[2]string{fmt.Sprintf(tile, 200, 200, 200, 200), c})
+			for i, want := range [][3]int{red, blue, red, blue, white} {
+				if got := at(420+40*i, 500); got != want {
+					t.Errorf("%s on %d pixels, stripe %d: %v, want %v", c, side, i, got, want)
+				}
+			}
+		}
+	}
+}
+
 // Cells much longer than a page and a few pixels high, or less, keep their ink.
 func TestLongThinCells(t *testing.T) {
 	for _, h := range []float64{.02, .3, .9, 1.5, 2.5, 3.5, 4.5} { // in pixels

@@ -151,6 +151,7 @@ func (it *Interprete) borderStrip(p *Patron, col *Color, pt int, cell Rect, axis
 				m := Identidad
 				m[4+axis] = i * size[axis]
 				h := it.celda(p, col, pt, l, m.Mul(T), nil)
+				h.inTile(p, T)
 				h.enCopia, h.soloAlfa, h.velado = true, false, false
 				h.recortarCaja([]float64{cell.X0, cell.Y0, cell.X1, cell.Y1})
 				h.Ejecutar(contenido)

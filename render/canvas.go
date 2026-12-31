@@ -41,6 +41,7 @@ type Lienzo struct {
 	vez   uint32
 	// ultimo: el lado del último relleno con una fuente, si no se ha pintado nada después (ver pegados.go).
 	ultimo *ladoRelleno
+	turned *lastTurned // nil, none yet
 	// La copia reducida a la mitad, si se ha pedido (ver reducido).
 	unaMitad sync.Once
 	mitad    *Lienzo
