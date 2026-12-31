@@ -33,6 +33,7 @@ type Caches struct {
 	vistas     map[*pdf.Stream]bool // las imágenes que se han leído alguna vez (ver leer)
 	teselas    map[teselaClave]*tesela
 	gruposRem  map[grupoRemClave]*Lienzo
+	cells      map[cellKey]*cellShapes        // ver patternPoints
 	copias     map[grupoRemClave]*copiaPuntos // ver grupoPorPuntos
 	enCopias   int                            // puntos de las de esta página
 	seLeeran   map[grupoRemClave]float64      // y cuántas veces se va a leer cada grupo
@@ -164,6 +165,7 @@ func (c *Caches) cadaEntrada(ver func(v guardable, quitar func())) {
 	entradas(c.imagenes, ver)
 	entradas(c.leidas, ver)
 	entradas(c.teselas, ver)
+	entradas(c.cells, ver)
 	entradas(c.gruposRem, ver)
 	entradas(c.copias, ver)
 	entradas(c.mallas, ver)
@@ -315,6 +317,7 @@ func NuevasCaches() *Caches {
 		leidas:     map[leidaClave]*imagenLeida{},
 		vistas:     map[*pdf.Stream]bool{},
 		teselas:    map[teselaClave]*tesela{},
+		cells:      map[cellKey]*cellShapes{},
 		gruposRem:  map[grupoRemClave]*Lienzo{},
 		copias:     map[grupoRemClave]*copiaPuntos{},
 		mallas:     map[mallaClave]*Lienzo{},

@@ -207,6 +207,7 @@ type Interprete struct {
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con
 	// it.tr cuando hace falta su geometría.
 	soloEstado     bool
+	recorder       *cellRecorder  // si no es nil, se queda con lo que se pinta (ver patternpoints.go)
 	soloCopias     bool           // con soloEstado: solo se hacen las copias que van a hacer falta (ver copiasPrevias)
 	previas        *copiasPrevias // lo que se ha visto al hacerlas
 	finOp          int            // dónde acaba el operador en curso, en su contenido
@@ -486,6 +487,10 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 			continue
 		}
 		if len(op) == 2 && op[0] == 'B' && op[1] == 'I' {
+			if it.recorder != nil {
+				it.recorder.failed = true
+				return
+			}
 			if a := it.apunte; a != nil {
 				a.imagenEnLinea(it)
 			}
@@ -780,6 +785,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	}
 	if len(it.held) > 0 && !keepsHolding(op) {
 		it.releaseGlyphs()
+	}
+	if it.recorder != nil && !it.recorder.admits(op) {
+		return
 	}
 	gs := &it.gs
 	// Atajo para operadores con k números (hasta 6): a es el primero. Van en un búfer del intérprete, que
@@ -1080,6 +1088,10 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if it.soloEstado {
 		return
 	}
+	if it.recorder != nil {
+		it.recorder.fill(it, parImpar)
+		return
+	}
 	it.materializar()
 	if it.tr.Vacio() {
 		return
@@ -1348,6 +1360,10 @@ func (it *Interprete) trazar() {
 	if it.soloEstado {
 		return
 	}
+	if it.recorder != nil {
+		it.recorder.stroke(it)
+		return
+	}
 	it.materializar()
 	if it.tr.Vacio() || it.trazoPunto() {
 		return
@@ -1583,16 +1599,18 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	}
 	var f Fuente
 	if col.Patron != nil {
-		if it.mejorDirecto(col.Patron, cov.R) {
-			it.pintarPatronDirecto(cov, col.Patron, col, alfa, forma)
-			return
-		}
-		f = it.fuentePatron(col.Patron, col, cov.R)
-		if f == nil || it.inPlace(f, col.Patron, cov.R) {
-			if col.Patron.Tipo == 1 {
+		if f = it.patternPoints(col.Patron, col); f == nil {
+			if it.mejorDirecto(col.Patron, cov.R) {
 				it.pintarPatronDirecto(cov, col.Patron, col, alfa, forma)
+				return
 			}
-			return
+			f = it.fuentePatron(col.Patron, col, cov.R)
+			if f == nil || it.inPlace(f, col.Patron, cov.R) {
+				if col.Patron.Tipo == 1 {
+					it.pintarPatronDirecto(cov, col.Patron, col, alfa, forma)
+				}
+				return
+			}
 		}
 		f = it.transferredPattern(f, col)
 	} else if sinColor(col.Esp) {
