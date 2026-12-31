@@ -699,7 +699,7 @@ func (it *Interprete) ejecutarFichas(t *fichas, b []byte, ops *[64]operando, m i
 				ni = ne
 				continue
 			}
-			if rapido && soloNums[cod] != 0 && it.oculto == 0 && espiaOperador == nil {
+			if rapido && soloNums[cod] != 0 && it.oculto == 0 && !it.colorFijo && espiaOperador == nil {
 				it.operadorNums(soloNums[cod], nums[ni:ne])
 				ni = ne
 				continue

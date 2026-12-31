@@ -1,0 +1,34 @@
+package pdf
+
+import (
+	"fmt"
+	"testing"
+)
+
+// The data of a stream end where its /Length says if endstream or endobj come next, or else before the first of the two.
+func TestStreamEnd(t *testing.T) {
+	const next = "5 0 obj\n<< /Length 7 >>\nstream\n1 0 0 rg\nendstream\nendobj\n"
+	long := len(contentInClear)
+	for name, c := range map[string]struct {
+		length int
+		data   string // as it is in the file, with its end
+		want   string
+	}{
+		"without endstream":              {long, contentInClear + "\nendobj\n" + next, contentInClear},
+		"nor length":                     {3, contentInClear + "\nendobj\n" + next, contentInClear},
+		"nor length, glued":              {3, contentInClear + " endobj " + next, contentInClear + " "},
+		"nor endobj":                     {long, contentInClear + "\n" + next, contentInClear},
+		"the word in the data":           {3, "(endobj) Tj (\nendobj 5) Tj\nendstream\nendobj\n" + next, "(endobj) Tj (\nendobj 5) Tj"},
+		"length without the last blanks": {2, "ab\x00\x00 \nendstream\nendobj\n", "ab\x00\x00 "},
+		"length without the end":         {2, "ab%de\nendstream\nendobj\n", "ab%de"},
+		"length with the end of line":    {4, "ab\r\nendstream\nendobj\n", "ab\r\n"},
+		"no length, blanks at the end":   {1, "ab\n\r\n\nendstream\nendobj\n", "ab\n\r\n"},
+	} {
+		f := newFile().page(200, "/Contents 4 0 R")
+		f.at[4] = f.Len()
+		fmt.Fprintf(f, "4 0 obj\n<< /Length %d >>\nstream\n%s", c.length, c.data)
+		if got := contentOf(t, f.end(f.table("", 1, 2, 3, 4))); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

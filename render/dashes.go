@@ -160,6 +160,7 @@ func (c *dasher) cut(pts []float64, phases []dashPhase, whole func(dash []float6
 				}
 				dash = append(dash, x, y)
 				whole(dash)
+				dash = dash[:0] // done: if the line goes out of sight in the gap, it is not finished again
 			}
 			if p.k++; p.k == len(c.pattern) {
 				p.k = 0

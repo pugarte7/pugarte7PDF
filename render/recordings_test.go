@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"gopdf/pdf"
 )
@@ -78,6 +79,74 @@ func TestRecordedClipsWeigh(t *testing.T) {
 		}
 		if !bytes.Equal(got, want) {
 			t.Errorf("%s: another drawing", c.name)
+		}
+	}
+}
+
+// A piece that has recorded too much may be holding the beginning of a clip that ends in the next one.
+func TestSplitClipsAndFullPieces(t *testing.T) {
+	var b strings.Builder
+	for k := range 400 {
+		fmt.Fprintf(&b, "q %.2f .5 0 rg %d %d 90 90 re f\n", float64(k%7)/7, k*7%900, k*13%900)
+		for i := range 40 {
+			fmt.Fprintf(&b, "%d %d %c\n", (k*31+i*i*17)%1000, (k*11+i*57)%1000, "ml"[min(i, 1)])
+		}
+		b.WriteString("h W n 0 .2 1 rg 0 0 1000 1000 re f Q\n")
+	}
+	want, _ := drawInPieces(t, "", b.String(), 5000, 1<<40)
+	done := make(chan bool)
+	go func() {
+		got, _ := drawInPieces(t, "", b.String(), 5000, 1)
+		done <- bytes.Equal(got, want)
+	}()
+	select {
+	case equal := <-done:
+		if !equal {
+			t.Error("another drawing")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("stuck")
+	}
+}
+
+// A path that is open where the pieces end, at an inline image, does not take what was in the one before.
+func TestPathBeforeInlineImage(t *testing.T) {
+	content := strings.Repeat("0 g\n", 1<<14) + "0 500 m 1000 500 l 500 1000 l\nn 100 100 200 200 re\n" +
+		"q 50 0 0 50 800 100 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q\nf"
+	want, _ := drawInPieces(t, "", content, 1<<12, 1<<40)
+	for _, piece := range []int{8, 16, 24, 32} {
+		if got, _ := drawInPieces(t, "", content, piece, 1<<40); !bytes.Equal(got, want) {
+			t.Errorf("another drawing in pieces of %d", piece)
+		}
+	}
+}
+
+// The clip of a state that is saved twice in a row stays as it was when the inner one makes it smaller.
+func TestClipSavedTwiceInPieces(t *testing.T) {
+	content := strings.Repeat("0 g\n", 1<<14) + "100 100 m\n900 100 l\n500 900 l\nW n\nq q\nQ\nW n\nQ\n1 0 0 rg\n0 0 1000 1000 re\nf"
+	for _, piece := range []int{1, 8, 12, 16, 24, 1 << 12} {
+		got, _ := drawInPieces(t, "", content, piece, 1<<40)
+		if c := [3]byte(got[3*(180*300+150):]); c != [3]byte{255, 0, 0} {
+			t.Errorf("in pieces of %d: %v", piece, c)
+		}
+	}
+}
+
+// What a piece leaves for later has the clip of when it was drawn, not what a W after it makes of it.
+func TestClipOfWhatIsRecorded(t *testing.T) {
+	const own = "/ExtGState << /M << /BM /Multiply >> /H << /ca .5 >> >> /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+	for _, paint := range []string{
+		"/H gs q /G Do Q", "/M gs q /G Do Q", "/H gs 1 0 0 rg q BT /F 900 Tf 200 100 Td (H) Tj 50 0 Td 0 0 1 rg (H) Tj ET Q", "/Pattern cs /P scn q 0 0 1000 1000 re f Q",
+	} {
+		content := strings.Repeat("0 g\n", 1<<14) + ".9 g 0 0 1000 1000 re f 100 100 m 900 100 l 500 900 l h W n " + paint + " 0 0 9 9 re W n\n"
+		draw := func(piece int) [3]byte {
+			got, _ := drawInPieces(t, own+" /XObject << /G 5 0 R >> /Pattern << /P 6 0 R >>", content, piece, 1<<40,
+				[2]string{"/Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency >> /Resources << " + own + " >>", "/M gs 1 0 0 rg 0 0 1000 1000 re f"},
+				[2]string{"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 500 500] /XStep 500 /YStep 500 /Resources << " + own + " >>", "/M gs 1 0 0 rg 0 0 500 500 re f"})
+			return [3]byte(got[3*(180*300+110):])
+		}
+		if c := draw(1 << 12); c == [3]byte{230, 230, 230} {
+			t.Errorf("%s: %v, without its colour", paint, c)
 		}
 	}
 }

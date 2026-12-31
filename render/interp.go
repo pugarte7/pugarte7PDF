@@ -597,9 +597,13 @@ finEnt:
 			}
 		}
 	}
-	// Basura pegada al número (p. ej. "1.2.3"): se ignora.
-	for j < len(b) && pdf.EsRegular(b[j]) {
-		j++
+	if j < len(b) && pdf.EsRegular(b[j]) {
+		e, k := pdf.Exponente(b, j)
+		v *= e
+		// Basura pegada al número (p. ej. "1.2.3"): se ignora.
+		for j = k; j < len(b) && pdf.EsRegular(b[j]); {
+			j++
+		}
 	}
 	if neg {
 		v = -v
@@ -889,9 +893,10 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		if marcado {
 			gs.Rec.compartido = true
 		}
+		marcado = marcado || gs.recCortado
+		gs.recCortado = false // desde aquí también lo comparte con la pila
 		it.pila = append(it.pila, *gs)
-		it.pila[len(it.pila)-1].recPropio = marcado || gs.recCortado
-		gs.recCortado = false
+		it.pila[len(it.pila)-1].recPropio = marcado
 		// (Los guiones se comparten: nadie cambia una lista ya puesta, d y gs ponen otra.)
 	case "Q": // una de más no hace nada
 		if it.sinGuardar > 0 {
@@ -1005,7 +1010,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 func (it *Interprete) finTrazado() {
 	if it.recPend != 0 {
 		it.materializar()
-		it.recortar(it.recPend == 2)
+		if !it.tr.Vacio() { // sin trazado, W está fuera de su sitio (8.5.4) y no recorta
+			it.recortar(it.recPend == 2)
+		}
 		it.recPend = 0
 	}
 	it.tr.Reset()
@@ -1549,7 +1556,8 @@ func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 // conRecorte multiplica una cobertura por el recorte actual (la cobertura ya está dentro de su caja).
 func (it *Interprete) conRecorte(cov *Cobertura) *Cobertura {
 	rc := it.gs.Rec
-	if cov == nil || rc.libre(cov.R) {
+	// (Al aplicar lo apuntado, ver Recorte.ops, su caja puede encoger: lo que quede fuera de ella no está libre.)
+	if cov == nil || rc.libre(cov.R) && (rc.esRect() || cov.R.Interseca(rc.R) == cov.R) {
 		return cov
 	}
 	r := rc.cobertura()

@@ -103,9 +103,9 @@ func (t *Trazado) Mover(x, y float64) {
 	t.hay = true
 }
 
+// Linea y las demás siguen desde el punto actual: si no lo hay, no hacen nada (como en los demás lectores).
 func (t *Trazado) Linea(x, y float64) {
 	if !t.hay {
-		t.Mover(x, y)
 		return
 	}
 	if t.ligero {
@@ -121,7 +121,7 @@ func (t *Trazado) Linea(x, y float64) {
 
 func (t *Trazado) Curva(x1, y1, x2, y2, x3, y3 float64) {
 	if !t.hay {
-		t.Mover(x1, y1)
+		return
 	}
 	if t.ligero {
 		t.nl++

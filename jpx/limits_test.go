@@ -71,7 +71,7 @@ func TestMemoryFollowsTheData(t *testing.T) {
 func TestNarrowTransform(t *testing.T) {
 	for _, w := range []int{1, 5, 40} {
 		h := 1 << 20 / w
-		all := func(n int, f func(a, b int)) { f(0, n) }
+		all := func(n, _ int, f func(a, b int)) { f(0, n) }
 		if mb := allocated(func() { inversa53(make([]int32, w*h), w, w, h, 0, 0, all) }); mb > 12 {
 			t.Errorf("%d x %d: %d MB for 4", w, h, mb)
 		}

@@ -3,6 +3,7 @@ package pdf
 import (
 	"bytes"
 	"errors"
+	"math"
 	"strconv"
 )
 
@@ -47,6 +48,30 @@ func SaltarBlancos(b []byte, i int) int {
 	return i
 }
 
+// Exponente lee en b[i:] el de un número como 1e-05: no vale en PDF (7.3.3), pero así los escriben algunos programas, y sin él
+// un cero de una matriz sería un 1. Devuelve la potencia de 10 y la posición siguiente, que es i si no lo hay.
+func Exponente(b []byte, i int) (float64, int) {
+	if i >= len(b) || b[i]|0x20 != 'e' {
+		return 1, i
+	}
+	j, neg := i+1, false
+	if j < len(b) && (b[j] == '+' || b[j] == '-') {
+		neg = b[j] == '-'
+		j++
+	}
+	ini, e := j, 0
+	for ; j < len(b) && b[j] >= '0' && b[j] <= '9'; j++ {
+		e = min(10*e+int(b[j]-'0'), 38) // no hay reales mayores (anexo C)
+	}
+	if j == ini || j < len(b) && EsRegular(b[j]) {
+		return 1, i
+	}
+	if neg {
+		e = -e
+	}
+	return math.Pow10(e), j
+}
+
 // LeerNumero lee un número PDF en b[i:]. Devuelve el valor (int o float64) y la posición siguiente.
 func LeerNumero(b []byte, i int) (any, int, bool) {
 	j := i
@@ -89,10 +114,17 @@ func LeerNumero(b []byte, i int) (any, int, bool) {
 		if err != nil {
 			f = 0
 		}
-		return f, j, true
+		e, j := Exponente(b, j)
+		return f * e, j, true
 	}
 	if dig == 0 {
 		return nil, i, false
+	}
+	if e, k := Exponente(b, j); k > j {
+		if neg {
+			ent = -ent
+		}
+		return float64(ent) * e, k, true
 	}
 	if dig >= 18 {
 		f, err := strconv.ParseFloat(string(b[i:j]), 64)
@@ -443,30 +475,83 @@ func (p *parser) dic(prof int) (any, error) {
 		}
 		fin := -1
 		if n >= 0 && n <= len(p.b)-k {
-			// Comprobamos que detrás venga endstream.
-			e := SaltarBlancos(p.b, k+n)
-			if e+9 <= len(p.b) && bytes.Equal(p.b[e:e+9], []byte("endstream")) {
+			if e, sigue := trasDatos(p.b, k+n); sigue >= 0 {
 				fin = k + n
-				p.i = e + 9
+				if len(bytes.Trim(p.b[fin:e], "\r\n")) > 0 { // ceros o espacios: también son datos, y el /Length se queda corto
+					fin = sinFinDeLinea(p.b, fin, e)
+				}
+				p.i = sigue
 				p.saltado += n
 			}
 		}
 		if fin < 0 {
-			e := bytes.Index(p.b[k:], []byte("endstream"))
-			if e < 0 {
-				fin = len(p.b)
-				p.i = len(p.b)
-			} else {
-				fin = k + e
-				p.i = k + e + 9
-				for fin > k && (p.b[fin-1] == '\n' || p.b[fin-1] == '\r') {
-					fin--
-				}
-			}
+			var e int
+			e, p.i = finStream(p.b, k)
+			fin = sinFinDeLinea(p.b, k, e)
 		}
 		return &Stream{Dict: d, Raw: p.b[k:fin]}, nil
 	}
 	return d, nil
+}
+
+// trasDatos mira lo que viene detrás de los blancos de b[i:]. Si es el endstream de un stream, o lo que seguiría si se lo han
+// dejado (el endobj u otro objeto), da dónde está y dónde se sigue leyendo; si no, -1.
+func trasDatos(b []byte, i int) (e, sigue int) {
+	for i < len(b) && esBlanco[b[i]] {
+		i++
+	}
+	if bytes.HasPrefix(b[i:], []byte("endstream")) {
+		return i, i + 9
+	}
+	if bytes.HasPrefix(b[i:], []byte("endobj")) || empiezaObjeto(b, i) {
+		return i, i
+	}
+	return i, -1
+}
+
+// finStream busca dónde acaban los datos de un stream que empiezan en b[k], sin fiarse de su /Length, y dónde se sigue
+// leyendo: en su endstream, o si se lo han dejado en su endobj.
+func finStream(b []byte, k int) (fin, sigue int) {
+	fin, sigue = len(b), len(b)
+	if e := bytes.Index(b[k:], []byte("endstream")); e >= 0 {
+		fin, sigue = k+e, k+e+9
+	}
+	for i := k; ; {
+		e := bytes.Index(b[i:fin], []byte("endobj"))
+		if e < 0 {
+			return fin, sigue
+		}
+		e += i
+		i = e + 6
+		// El que cierra un objeto va seguido de otro o de la tabla: si no, es parte de los datos.
+		if j := SaltarBlancos(b, i); j > i && (empiezaObjeto(b, j) || bytes.HasPrefix(b[j:], []byte("xref")) || bytes.HasPrefix(b[j:], []byte("trailer")) ||
+			bytes.HasPrefix(b[j:], []byte("startxref"))) {
+			return e, e
+		}
+	}
+}
+
+// sinFinDeLinea quita de los datos b[k:fin] el fin de línea que va delante del endstream.
+func sinFinDeLinea(b []byte, k, fin int) int {
+	if fin > k && b[fin-1] == '\n' {
+		fin--
+	}
+	if fin > k && b[fin-1] == '\r' {
+		fin--
+	}
+	return fin
+}
+
+// empiezaObjeto: en b[i] hay un «n g obj».
+func empiezaObjeto(b []byte, i int) bool {
+	_, j, ok := leerEntero(b, i)
+	if !ok {
+		return false
+	}
+	if _, j, ok = leerEntero(b, SaltarBlancos(b, j)); !ok {
+		return false
+	}
+	return bytes.HasPrefix(b[SaltarBlancos(b, j):], []byte("obj"))
 }
 
 // inicioDatos dice dónde empiezan los datos de un stream si su palabra clave acaba en k: tras el fin de línea, que puede

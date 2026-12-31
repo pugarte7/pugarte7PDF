@@ -119,6 +119,7 @@ func (it *Interprete) overBackdrop(cov *Cobertura, zone IRect, alfa float32, sha
 	if it.dest.grab != nil { // it will be drawn later
 		cov.retener()
 		p.Mascara.retener()
+		compartirRecorte(it.gs.Rec)
 	}
 	h := it.subinterprete(it.dest, it.gs, it.recursos)
 	h.prof = it.prof
