@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"testing"
 )
@@ -52,6 +53,42 @@ func TestNestedCellsMemory(t *testing.T) {
 		}
 		if held := (int(deep.HeapAlloc) - int(start.HeapAlloc)) >> 20; held > c.megabytes {
 			t.Errorf("%s: %d MB held by %d levels", c.name, held, levels)
+		}
+	}
+}
+
+// Tilings that paint with others share the cells of these, however deep they are.
+func TestNestedCellsAreShared(t *testing.T) {
+	const streams = 24
+	objs := [][2]string{{"", "/Pattern cs /A scn 0 0 1000 1000 re f"}}
+	for i := range streams {
+		dict := "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Matrix [.125 0 0 .125 0 0]"
+		if i < streams-2 {
+			objs = append(objs, [2]string{fmt.Sprintf("%s /Resources << /Pattern << /A %d 0 R /B %d 0 R >> >>", dict, 6+i, 7+i),
+				"/Pattern cs /A scn 0 0 50 100 re f /B scn 50 0 50 100 re f"})
+		} else {
+			objs = append(objs, [2]string{dict + " /Resources << >>", ".1 .7 .1 rg 0 0 100 100 re f"})
+		}
+	}
+	d, p := docOf(t, "/Pattern << /A 5 0 R >>", objs...)
+	defer d.Cerrar()
+	c := NuevasCaches()
+	DibujarPagina(d, p, 640, 640, c) // at this size the cells measure the same at every depth
+	if n := len(c.teselas); n > streams+8 {
+		t.Errorf("%d cells drawn for %d tilings", n, streams)
+	}
+}
+
+// A line of width 0 measures a pixel of the page also in a cell inside another.
+func TestZeroWidthLineInNestedCell(t *testing.T) {
+	const cell = "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 %d %d] /XStep %d /YStep %d /Resources << /Pattern << /B 6 0 R >> >>"
+	inner := [2]string{fmt.Sprintf(cell, 40, 40, 40, 40), "0 w 10 0 m 10 40 l 0 30 m 40 30 l S"}
+	for _, size := range []int{80, 400} {
+		outer := [2]string{fmt.Sprintf(cell, size, size, size, size), fmt.Sprintf("/Pattern cs /B scn 0 0 %d %d re f", size, size)}
+		a, _ := drawOf(t, 500, "/Pattern << /A 5 0 R >>", [2]string{"", "/Pattern cs /A scn 0 0 1000 1000 re f"}, outer, inner)
+		b, _ := drawOf(t, 500, "/Pattern << /B 6 0 R >>", [2]string{"", "/Pattern cs /B scn 0 0 1000 1000 re f"}, outer, inner)
+		if x, y := darkness(a), darkness(b); math.Abs(x-y) > .05*y {
+			t.Errorf("cells of %d units: darkness %.4f, and without the ones outside %.4f", size, x, y)
 		}
 	}
 }
