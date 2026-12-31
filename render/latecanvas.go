@@ -15,6 +15,39 @@ func (it *Interprete) cellCanvas(r IRect) *Lienzo {
 	return &Lienzo{R: r, late: true, grab: &grabacion{}}
 }
 
+// Groups and masks may have the box of the page and paint very little. Their canvas is also late, until it is known which part of it is enough,
+// if it has at least minFitted pixels and what is painted on it does not take more than maxRecorded bytes.
+var minFitted = 1 << 15
+
+const maxRecorded = 1 << 18
+
+// fittedCanvas gives a canvas for a group or a mask, that starts with that colour if there is one.
+func fittedCanvas(r IRect, paper *[3]float32) *Lienzo {
+	l := &Lienzo{R: r, late: true, fitted: true, paper: paper, grab: &grabacion{}}
+	if r.W()*r.H() < minFitted {
+		l.wake()
+	}
+	return l
+}
+
+// fit is finish for them: it leaves the canvas with only the pixels that may have been painted.
+func (c *Lienzo) fit() {
+	if c.late {
+		c.sellar()
+		var r IRect
+		for _, cmd := range c.grab.cmds {
+			r = r.Une(cmd.r)
+			if cmd.cola != nil {
+				for i := range cmd.cola.elems {
+					r = r.Une(cmd.cola.elems[i].r.rect())
+				}
+			}
+		}
+		c.R = c.R.Interseca(r)
+	}
+	c.finish()
+}
+
 // wake paints on a late canvas what it has recorded. From then on it is like any other.
 func (c *Lienzo) wake() {
 	if !c.late {
@@ -22,12 +55,15 @@ func (c *Lienzo) wake() {
 	}
 	c.sellar()
 	cmds := c.grab.cmds
-	c.late, c.grab, c.P = false, nil, tomarPix(4*c.R.W()*c.R.H(), true)
+	c.late, c.fitted, c.grab, c.P = false, false, nil, tomarPix(4*c.R.W()*c.R.H(), c.paper == nil)
+	if p := c.paper; p != nil {
+		c.Llenar(p[0], p[1], p[2])
+	}
 	for _, cmd := range cmds {
 		if cmd.cola != nil {
 			c.adoptarCola(cmd.cola)
 		} else {
-			c.directo(cmd.f)
+			c.directo(cmd.r, cmd.f)
 		}
 	}
 }
@@ -38,9 +74,9 @@ func (c *Lienzo) finish() {
 	c.vaciarCola()
 }
 
-// lighten wakes a late canvas whose recording takes more than its pixels would.
-func (c *Lienzo) lighten() {
-	if c.late && c.grab.peso > 16*c.R.W()*c.R.H() {
+// lighten wakes a late canvas whose recording, with n bytes more, is not worth it: it would take more than its pixels.
+func (c *Lienzo) lighten(n int) {
+	if c.late && (c.grab.peso > 16*c.R.W()*c.R.H() || c.fitted && c.grab.peso+n > maxRecorded) {
 		c.wake()
 	}
 }

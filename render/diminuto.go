@@ -155,7 +155,7 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	if it.dest.encolarCeldas(IRect{x0, y0, x1, y1}, celdas, s, alfa, nil) {
 		return true
 	}
-	it.dest.directo(func(d *Lienzo) {
+	it.dest.directo(IRect{x0, y0, x1, y1}, func(d *Lienzo) {
 		for cy := y0; cy < y1; cy++ {
 			fila := d.P[4*((cy-d.R.Y0)*d.R.W()+(x0-d.R.X0)):]
 			for cx := 0; cx < w; cx++ {

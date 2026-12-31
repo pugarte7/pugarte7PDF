@@ -29,6 +29,8 @@ type Lienzo struct {
 	grab     *grabacion
 	retenido bool
 	late     bool // graba lo suyo hasta que haga falta (ver latecanvas.go)
+	fitted   bool
+	paper    *[3]float32
 	// ko: lienzo de un grupo de exclusión, con su fondo inicial baseKO (nil: transparente). Ver grupos.go.
 	ko     bool
 	baseKO []float32
@@ -216,7 +218,11 @@ type Pintura struct {
 
 // Componer pinta la fuente donde dice la cobertura (nil = todo lim).
 func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
-	c.lighten()
+	n := 0
+	if cov != nil {
+		n = 4 * len(cov.A)
+	}
+	c.lighten(n)
 	if c.grab != nil {
 		cov.retener()
 		p.Mascara.retener()
@@ -228,7 +234,11 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 				peso += 4 * len(cov.A)
 			}
 		}
-		c.grab.apuntar(cmdGrab{f: func(d *Lienzo) { d.Componer(cov, lim, p) }}, peso)
+		r := lim
+		if cov != nil {
+			r = r.Interseca(cov.R)
+		}
+		c.grab.apuntar(cmdGrab{f: func(d *Lienzo) { d.Componer(cov, lim, p) }, r: r}, peso)
 		return
 	}
 	c.vaciarCola()
@@ -615,14 +625,14 @@ func setSat(c [3]float32, s float32) [3]float32 {
 
 // ComponerLienzo compone un grupo (lienzo premultiplicado) sobre c.
 func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *Cobertura, lim IRect) {
-	c.lighten()
+	c.lighten(4 * len(g.P))
 	if c.grab != nil {
 		g.vaciarCola()
 		g.retenido = true
 		mascara.retener()
 		c.sellar()
 		peso := 4*len(g.P) + c.grab.pesar(mascara)
-		c.grab.apuntar(cmdGrab{f: func(d *Lienzo) { d.ComponerLienzo(g, alfa, modo, mascara, lim) }}, peso)
+		c.grab.apuntar(cmdGrab{f: func(d *Lienzo) { d.ComponerLienzo(g, alfa, modo, mascara, lim) }, r: lim.Interseca(g.R)}, peso)
 		return
 	}
 	if c.ko {

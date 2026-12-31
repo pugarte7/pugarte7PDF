@@ -115,7 +115,7 @@ func TestRecordedClipFills(t *testing.T) {
 		if c.cola != nil {
 			out.adoptarCola(c.cola)
 		} else {
-			out.directo(c.f)
+			out.directo(c.r, c.f)
 		}
 	}
 	out.vaciarCola()

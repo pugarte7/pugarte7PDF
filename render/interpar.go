@@ -95,10 +95,11 @@ func (g *grabacion) pesar(c *Cobertura) int {
 	return 4 * len(c.A)
 }
 
-// cmdGrab: una cola de pintura o una operación directa sobre el lienzo.
+// cmdGrab: una cola de pintura o una operación directa sobre el lienzo, en los píxeles r.
 type cmdGrab struct {
 	cola *colaFranjas
 	f    func(d *Lienzo)
+	r    IRect
 }
 
 // maxPilaTrozo: con más estados guardados que estos el contenido se interpreta en secuencia, porque cada trozo lleva una copia.
@@ -478,7 +479,7 @@ func (d *Lienzo) repetir(cmds []cmdGrab) {
 		if c.cola != nil {
 			d.adoptarCola(c.cola)
 		} else {
-			d.directo(c.f)
+			d.directo(c.r, c.f)
 		}
 	}
 }

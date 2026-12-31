@@ -831,10 +831,10 @@ func (it *Interprete) vaciarPend() {
 	if g := it.dest.grab; g != nil {
 		it.dest.sellar()
 		peso := 4*len(p.acc) + 8*len(t.iv) + 4*len(t.ini) + g.pesar(p.antes) + g.pesar(rec)
-		g.apuntar(cmdGrab{f: func(d *Lienzo) { p.componer(d, t, rec) }}, peso)
+		g.apuntar(cmdGrab{f: func(d *Lienzo) { p.componer(d, t, rec) }, r: p.r}, peso)
 		return
 	}
-	it.dest.directo(func(d *Lienzo) { p.componer(d, t, rec) })
+	it.dest.directo(p.r, func(d *Lienzo) { p.componer(d, t, rec) })
 }
 
 // componer pinta en d lo acumulado y lo que queda del recorte, t. rec es su cobertura, si se va a pintar más con él.
