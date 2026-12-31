@@ -162,6 +162,15 @@ func TestOffsetOfAnotherObject(t *testing.T) {
 	}
 }
 
+// An object is found by its number, whatever its generation.
+func TestHugeGeneration(t *testing.T) {
+	data := newFile().page(120, "")
+	b := bytes.Replace(data.end(data.table("", 1, 2, 3)), []byte("3 0 obj"), []byte("3 18446744073709551616 obj"), 1)
+	if w := widthOf(t, b); w != 120 {
+		t.Errorf("width %v", w)
+	}
+}
+
 // When a section of the table cannot be read, the objects that only it had are looked for in the file. What the other
 // sections say still counts.
 func TestBrokenXrefChain(t *testing.T) {

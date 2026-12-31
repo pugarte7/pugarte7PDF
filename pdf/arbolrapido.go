@@ -358,7 +358,7 @@ func leerInfoEn(b []byte, i int, info *infoNodo) bool {
 }
 
 // maxLeidos: los nodos que se leen, como mucho, antes de fiarse de los /Count para no mirar hermanos.
-const maxLeidos = 1000
+const maxLeidos = 100
 
 // paginaRapida busca la página n con el recorrido ligero. ok=false: no se pudo, usar el camino normal.
 func (d *Doc) paginaRapida(n int) (*Pagina, bool) {
