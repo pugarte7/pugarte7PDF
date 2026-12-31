@@ -514,7 +514,9 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			if f.cmaps != nil {
 				g = f.cmaps.simbolo(code)
 			} else if g = f.sf.cmaps.runa(rune(0xF000 + code)); g == 0 {
-				g = f.sf.cmaps.runa(rune(code))
+				if g = f.sf.cmaps.runa(rune(code)); g != 0 {
+					f.runas[code] = rune(code) // la que se dibuja es la que se mide
+				}
 			}
 		}
 		if g == 0 {

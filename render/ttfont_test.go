@@ -440,6 +440,15 @@ func TestSystemFontWidths(t *testing.T) {
 	}
 }
 
+// The letter that a code of a symbolic font gives is the one that says its width: 0xE9 is an e acute, not the Oslash of StandardEncoding.
+func TestSymbolicSubstituteWidths(t *testing.T) {
+	d, _ := docOf(t, "", [2]string{"", " "}, [2]string{"<< /Type /Font /Subtype /TrueType /BaseFont /Nobody /FontDescriptor << /Type /FontDescriptor /Flags 4 >> >>", ""})
+	f := leerFuente(d, d.Dic(pdf.Ref{N: 5}))
+	if e, acute := f.ancho('e'), f.ancho(0xE9); e != 556 || acute != e {
+		t.Errorf("e measures %v and e acute %v, not 556", e, acute)
+	}
+}
+
 func TestStyleByName(t *testing.T) {
 	for name, want := range map[string]string{"DejaVuSansMono": "courier", "MonotypeCorsiva": "arial", "AAAAAA+MonotypeCorsiva": "arial", "CourierNewPSMT": "courier"} {
 		if got := estiloDe(name, 32).familia; got != want {
