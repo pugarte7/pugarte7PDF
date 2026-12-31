@@ -72,6 +72,7 @@ type Tipo struct {
 	anchosCID *byCID[float64]
 	de14      bool        // es una de las 14 estándar: se dibuja con su forma aunque /Widths diga otra cosa
 	susti     bool        // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
+	deSis     bool        // sustituida por una del sistema, no por una Go
 	aUnic     aUnicode    // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
 	mismoGid  bool        // sustituida por la del mismo nombre: sin /ToUnicode, los CID son sus glifos
 	coleccion string      // Type0 sin incrustar: la de sus CID (ver prepararAsia)
@@ -111,7 +112,7 @@ func cargarFuentesGo() {
 // fuenteGoPara elige una fuente Go parecida a la base pedida.
 func fuenteGoPara(base string) *truetype {
 	cargarFuentesGo()
-	b := strings.ToLower(base)
+	b := enMinusculas(base)
 	negrita := strings.Contains(b, "bold") || strings.Contains(b, "black") || strings.Contains(b, "heavy")
 	cursiva := strings.Contains(b, "italic") || strings.Contains(b, "oblique")
 	if strings.Contains(b, "courier") || strings.Contains(b, "mono") {
@@ -278,7 +279,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			f.sustituir(d, fd, base)
 			f.identGid = false
 			f.aUnic = leerAUnicode(d, fd["ToUnicode"], f.cm)
-			f.mismoGid = collectionCMaps[f.coleccion] == nil && d.Nombre(cid["Subtype"]) == "CIDFontType2" && f.sf != nil && abrirSis(nombreLlano(base)) != nil
+			f.mismoGid = collectionCMaps[f.coleccion] == nil && f.sf != nil && abrirSis(nombreLlano(base)) != nil
 			if !f.mismoGid {
 				f.cidGid = nil
 			}
@@ -340,7 +341,7 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	}
 	e := estiloDe(base, flags)
 	if s := fuenteSustituta(base, e); s != nil {
-		f.sf = s.sf
+		f.sf, f.deSis = s.sf, true
 		if e.familia == "symbol" || e.familia == "dingbats" || s.cmaps.simbolos != nil && s.cmaps.unicode == nil {
 			f.cmaps, f.propia = s.cmaps, true
 		}
@@ -402,7 +403,7 @@ func (f *Tipo) vertical(cid int) (w1, vx, vy float64) {
 
 // metricaEstandar elige las métricas de la fuente estándar que mejor va con el nombre base.
 func metricaEstandar(base string) *[256]uint16 {
-	b := strings.ToLower(base)
+	b := enMinusculas(base)
 	negrita := strings.Contains(b, "bold") || strings.Contains(b, "black") || strings.Contains(b, "heavy")
 	cursiva := strings.Contains(b, "italic") || strings.Contains(b, "oblique")
 	n := "Helvetica"
@@ -513,7 +514,9 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			if f.cmaps != nil {
 				g = f.cmaps.simbolo(code)
 			} else if g = f.sf.cmaps.runa(rune(0xF000 + code)); g == 0 {
-				g = f.sf.cmaps.runa(rune(code))
+				if g = f.sf.cmaps.runa(rune(code)); g != 0 {
+					f.runas[code] = rune(code) // la que se dibuja es la que se mide
+				}
 			}
 		}
 		if g == 0 {
@@ -554,6 +557,18 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			}
 		}
 	}
+	// Una del sistema que no mide lo que la estándar que se le parece lleva sus propios anchos.
+	if t := metricaEstandar(base); len(f.anchos) == 0 && f.deSis && t != nil && !f.sf.mide(t) {
+		em := float64(f.sf.upem) / 1000
+		if f.falta == 0 {
+			f.falta = f.sf.avance(f.sf.cmaps.runa(' ')) / em
+		}
+		for code, g := range f.gid {
+			if g != 0 {
+				f.anchos[code] = f.sf.avance(g) / em
+			}
+		}
+	}
 	// Anchos de las 14 estándar si no vienen: los de sus métricas; lo que no esté en ellas, los de la fuente Go.
 	if len(f.anchos) == 0 && f.sf != nil {
 		if f.susti {
@@ -583,25 +598,39 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 
 // directa dice cómo se busca el glifo de cada código en una TrueType incrustada que no pasa por el nombre del carácter, o nil.
 // ISO 32000-1, 9.6.6.4: si es simbólica, o no tiene /Encoding, el código va tal cual a la subtabla (3, 0) o a la (1, 0). Menos
-// si le han puesto el nombre de una codificación y trae con qué usarla, una tabla Unicode sin (3, 0): se usa.
+// si le han puesto el nombre de WinAnsi o de MacRoman y trae con qué usarlo, una tabla Unicode sin (3, 0): se usa.
+// Lo que calla un /Encoding sin base es la codificación de la fuente (tabla 114), y una (3, 0) sola no se busca por nombres.
 func (f *Tipo) directa(d *pdf.Doc, fd pdf.Dict) func(code int) int {
 	if f.cmaps == nil || f.propia || d.Nombre(fd["Subtype"]) != "TrueType" {
 		return nil
 	}
 	fl, _ := pdf.Int(d.Resolver(d.Dic(fd["FontDescriptor"])["Flags"]))
-	dicha, conNombre := false, false
+	base, dicha, cambiados := "", false, [256]bool{}
 	switch e := d.Resolver(fd["Encoding"]).(type) {
 	case pdf.Dict:
-		dicha, conNombre = true, len(d.Arr(e["Differences"])) == 0 && codificacionConocida(string(d.Nombre(e["BaseEncoding"])))
+		base, dicha = string(d.Nombre(e["BaseEncoding"])), true
+		_, cambiados = codificacionDe(d, pdf.Dict{"Encoding": pdf.Dict{"Differences": e["Differences"]}})
 	case pdf.Name:
-		dicha = codificacionConocida(string(e))
-		conNombre = dicha
+		base, dicha = string(e), codificacionConocida(string(e))
+	}
+	conNombre := (base == "WinAnsiEncoding" || base == "MacRomanEncoding") && cambiados == [256]bool{}
+	salvoCambiados := func(busca func(int) int) func(int) int {
+		return func(code int) int {
+			if cambiados[code] {
+				return 0
+			}
+			return busca(code)
+		}
 	}
 	switch {
 	case !dicha && fl&32 == 0:
 		return f.cmaps.simbolo
 	case !dicha, fl&36 == 4 && !(conNombre && f.cmaps.simbolos == nil && f.cmaps.unicode != nil):
 		return f.cmaps.codigo
+	case fl&36 == 0 && !codificacionConocida(base):
+		return salvoCambiados(f.cmaps.simbolo)
+	case f.cmaps.unicode == nil && f.cmaps.mac == nil:
+		return salvoCambiados(f.cmaps.codigo)
 	}
 	return nil
 }
@@ -1078,7 +1107,7 @@ func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte) bool {
 			}
 			i++
 		} else {
-			cid, n := f.cm.siguiente(s[i:])
+			cid, n := f.codigo(s[i:])
 			v := f.letraDiminuta(cid)
 			l = &v
 			if n == 1 && s[i] == 32 {
