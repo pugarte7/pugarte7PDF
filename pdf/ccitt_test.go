@@ -223,7 +223,7 @@ func empaquetarFilas(filas [][]byte, negro1 bool) []byte {
 
 func decodificarCCITT(t *testing.T, datos []byte, p Dict, ancho, alto int) []byte {
 	t.Helper()
-	r, err := NuevoLectorCCITT(bytes.NewReader(datos), p, nil, ancho, alto)
+	r, err := NuevoLectorCCITT(bytes.NewReader(datos), p, nil, ancho, alto, 0xFF)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,13 +303,13 @@ func TestCCITTHostil(t *testing.T) {
 		r.Read(datos)
 		p := Dict{"K": r.Intn(5) - 2, "Columns": 1 + r.Intn(500), "EndOfLine": r.Intn(2) == 0,
 			"EncodedByteAlign": r.Intn(2) == 0}
-		rd, err := NuevoLectorCCITT(bytes.NewReader(datos), p, nil, 0, r.Intn(50))
+		rd, err := NuevoLectorCCITT(bytes.NewReader(datos), p, nil, 0, r.Intn(50), 0xFF)
 		if err != nil {
 			continue
 		}
 		io.Copy(io.Discard, rd)
 	}
-	if _, err := NuevoLectorCCITT(bytes.NewReader(nil), Dict{"Columns": 1 << 24}, nil, 1, 1); err == nil {
+	if _, err := NuevoLectorCCITT(bytes.NewReader(nil), Dict{"Columns": 1 << 24}, nil, 1, 1, 0xFF); err == nil {
 		t.Fatal("columnas desmesuradas sin error")
 	}
 }
