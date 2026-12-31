@@ -104,15 +104,18 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 
 func leerIncrustado(d *pdf.Doc, s *pdf.Stream, prof int) *cmap {
 	c := &cmap{}
-	if u := s.Dict["UseCMap"]; u != nil && prof < 8 {
+	if v, ok := pdf.Int(d.Resolver(s.Dict["WMode"])); ok {
+		c.vertical = v == 1
+	}
+	u, escrito := s.Dict["UseCMap"], c.leer(textoCMap(d, s))
+	if u == nil && (strings.HasPrefix(escrito, "Identity-") || predefinedCMap(escrito) != nil) {
+		u = pdf.Name(escrito) // tenía que estar también en el diccionario (9.7.5.4), pero hay quien no lo pone
+	}
+	if u != nil && prof < 8 {
 		c.padre = leerCMap(d, u, prof+1)
 		c.espacios = append(c.espacios, c.padre.espacios...)
 		c.coleccion = c.padre.coleccion
 	}
-	if v, ok := pdf.Int(d.Resolver(s.Dict["WMode"])); ok {
-		c.vertical = v == 1
-	}
-	c.leer(textoCMap(d, s))
 	c.rangos, c.notdef = sinSolapes(c.rangos, true), sinSolapes(c.notdef, false)
 	if len(c.espacios) == 0 {
 		c.espacios, c.porLargo = dosBytes, indiceDosBytes()
@@ -219,8 +222,8 @@ func numeroHex(s string) uint32 {
 	return v
 }
 
-// leer interpreta las secciones codespacerange, cidrange, cidchar, notdefrange y notdefchar, y /WMode.
-func (c *cmap) leer(b []byte) {
+// leer interpreta las secciones codespacerange, cidrange, cidchar, notdefrange y notdefchar, y /WMode. usa es el CMap del que parte.
+func (c *cmap) leer(b []byte) (usa string) {
 	const maxRangos = 1 << 20
 	seccion := ""
 	var cad []string
@@ -279,6 +282,8 @@ func (c *cmap) leer(b []byte) {
 				j++
 			}
 			switch string(b[i:j]) {
+			case "usecmap":
+				usa = nombre
 			case "begincodespacerange":
 				seccion = "espacio"
 			case "begincidrange":
@@ -299,6 +304,7 @@ func (c *cmap) leer(b []byte) {
 			i++
 		}
 	}
+	return usa
 }
 
 // siguiente lee un código al principio de s: su CID y cuántos bytes ocupa.

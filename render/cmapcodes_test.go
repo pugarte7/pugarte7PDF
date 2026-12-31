@@ -147,6 +147,26 @@ func TestNotdefMappings(t *testing.T) {
 	}
 }
 
+// The file says which CMap it goes on from, and some writers do not repeat it in the dictionary, as 9.7.5.4 asks.
+func TestUseCMapInFile(t *testing.T) {
+	const own = " usecmap 1 begincidchar <0041> 9 endcidchar"
+	for _, c := range []struct {
+		name, sections string
+		more           pdf.Dict
+		text           string
+		want           []int
+	}{
+		{"Identity-H", "/Identity-H" + own, nil, "0041 0042", []int{9, 0x42}},
+		{"90ms-RKSJ-H", "/90ms-RKSJ-H usecmap 1 begincidchar <42> 9 endcidchar", nil, "41 42 8140", []int{264, 9, 633}},
+		{"the dictionary says another", "/90ms-RKSJ-H" + own, pdf.Dict{"UseCMap": pdf.Name("Identity-H")}, "0041 0042", []int{9, 0x42}},
+		{"unknown", "/Other-H" + own, nil, "0041 0042", []int{9, 0}},
+	} {
+		if got := cids(embeddedCMap(c.sections, c.more), c.text); !slices.Equal(got, c.want) {
+			t.Errorf("%s: CIDs %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // The writing mode is the one that the CMap itself says, 0 if it says none, whatever the one that it uses has (table 120).
 func TestWModeNotInherited(t *testing.T) {
 	const cid = "1 begincidchar <0041> 9 endcidchar"
