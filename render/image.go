@@ -736,14 +736,14 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if err != nil {
 			return nil
 		}
-		_, prm := d.UltimoFiltro(s)
-		r, err = pdf.NuevoLectorCCITT(r, prm, d, w, h)
-		if err != nil {
-			return nil
-		}
 		bpc = 1
 		if !esMascara && (cso == nil || esp.N() != 1) {
 			esp = esGray{}
+		}
+		_, prm := d.UltimoFiltro(s)
+		r, err = pdf.NuevoLectorCCITT(r, prm, d, w, h, restoCCITT(esp, dec, esMascara))
+		if err != nil {
+			return nil
 		}
 	} else if filtro == "JPXDecode" {
 		if r, err = d.Lector(s); err != nil {
@@ -1158,6 +1158,21 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	return img
+}
+
+// restoCCITT: los octetos de las filas que le falten a un CCITT. No se pintan si es una máscara; si no, son del color más claro.
+func restoCCITT(esp EspacioColor, dec []float64, esMascara bool) byte {
+	uno := len(dec) < 2 || dec[0] != 1
+	if !esMascara {
+		dmin, dmax := rangosMuestra(esp, dec, 1, 1)
+		r0, g0, b0 := esp.RGB(dmin)
+		r1, g1, b1 := esp.RGB(dmax)
+		uno = r1+g1+b1 >= r0+g0+b0
+	}
+	if uno {
+		return 0xFF
+	}
+	return 0
 }
 
 // clavesColor: la máscara por clave de color (8.9.6.4). No se pintan las muestras con todos los componentes, sin decodificar, dentro
