@@ -225,7 +225,7 @@ func TestEncodingWinsOverTheFont(t *testing.T) {
 }
 
 // In an encoding dictionary of a TrueType font without BaseEncoding, what /Differences leaves out is StandardEncoding (9.6.6.4), and
-// the codes that has no name for, or those of a symbolic font, go to the cmap as they are.
+// the codes that has no name for go to the cmap as they are. So do all of a symbolic font, whatever its encoding says.
 func TestEncodingDictionaryWithoutBase(t *testing.T) {
 	low, high := [][4]int{{100, 0, 900, 200}}, [][4]int{{100, 700, 900, 900}}
 	glyphs := []boxGlyph{{".notdef", nil}, {"", low}, {"", high}}
@@ -237,7 +237,7 @@ func TestEncodingDictionaryWithoutBase(t *testing.T) {
 	}{
 		{"Unicode", 32, boxCmap{3, 1, map[int]int{0x2019: 1, 0x27: 2, 0x2044: 1, 0xA4: 2, 0x20AC: 2, 0xC9: 1, 'B': 1, 'A': 2}}, "low low none low low"},
 		{"Mac", 32, boxCmap{1, 0, map[int]int{0xD5: 1, 0x27: 2, 0xDA: 1, 0xDB: 2, 0xA4: 2, 0x80: 1, 0x83: 2, 0xC9: 1, 'B': 1, 'A': 2}}, "low low low low low"},
-		{"symbolic", 4, boxCmap{1, 0, map[int]int{0xD5: 2, 0x27: 1, 0xDA: 2, 0xDB: 2, 0xA4: 1, 0x80: 1, 0x83: 2, 0xC9: 1, 'B': 1, 'A': 2}}, "low low low low low"},
+		{"symbolic", 4, boxCmap{1, 0, map[int]int{0xD5: 2, 0x27: 1, 0xDA: 2, 0xDB: 2, 0xA4: 1, 0x80: 1, 0x83: 2, 0xC9: 1, 'B': 1, 'A': 2}}, "low low low low high"},
 	} {
 		font := boxFont{"TrueType", "FontFile2", "/Encoding << /Differences [65 /B] >>", fmt.Sprint("/Flags ", c.flags), boxTrueType(false, []boxCmap{c.cmap}, glyphs...)}
 		d, p := boxDoc(t, "BT /F1 100 Tf 0 900 Td <27A480C941> Tj ET", font)

@@ -222,7 +222,7 @@ func (c *Caches) contar(n int) {
 	}
 	var todas []entrada
 	total := 0
-	c.cadaEntrada(func(v guardable, quitar func()) {
+	ver := func(v guardable, quitar func()) {
 		if g, ok := v.(*copiaPuntos); ok && g.pag == c.pag {
 			return // tienen su propio tope: volver a hacerlas en cada trozo de la página no acabaría nunca
 		}
@@ -230,7 +230,9 @@ func (c *Caches) contar(n int) {
 			todas = append(todas, entrada{v.uso().vez, n, quitar})
 			total += n
 		}
-	})
+	}
+	c.cadaEntrada(ver)
+	entradas(c.fuentes, ver) // de una página a otra se quedan: ocupan poco y volver a leerlas se nota
 	if total <= maxBytesPagina {
 		return
 	}

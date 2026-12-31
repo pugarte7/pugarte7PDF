@@ -66,27 +66,28 @@ func TestLeerJPEGConBasura(t *testing.T) {
 	}
 }
 
-func TestOrdenarGlifos(t *testing.T) {
-	glyf := []byte("aaaabbbbccccdddd")
-	l := func(v ...uint32) []byte {
-		var b []byte
-		for _, x := range v {
-			b = binary.BigEndian.AppendUint32(b, x)
+// Glifos que no están en glyf en el orden de loca.
+func TestGlifosSinOrden(t *testing.T) {
+	glyf := []byte("aaaaaaaaaaaabbbbbbbbbbbbccccccccccccdddddddddddd")
+	sitios := []int{36, 36, 12, 0, 24, 48}
+	for _, larga := range []bool{false, true} {
+		x := tablasTT{"glyf": glyf, "head": make([]byte, 54)}
+		for _, v := range sitios {
+			if larga {
+				x["loca"] = binary.BigEndian.AppendUint32(x["loca"], uint32(v))
+			} else {
+				x["loca"] = binary.BigEndian.AppendUint16(x["loca"], uint16(v/2))
+			}
 		}
-		return b
-	}
-	g, lo := ordenarGlifos(glyf, l(12, 12, 4, 0, 8, 16))
-	var q []string
-	for i := 0; i+8 <= len(lo); i += 4 {
-		q = append(q, string(g[binary.BigEndian.Uint32(lo[i:]):binary.BigEndian.Uint32(lo[i+4:])]))
-	}
-	for i, x := range []string{"", "dddd", "bbbb", "aaaa", "cccc"} {
-		if q[i] != x {
-			t.Errorf("glifo %d: %q, y es %q", i, q[i], x)
+		if larga {
+			x["head"][51] = 1
 		}
-	}
-	if g, _ := ordenarGlifos(glyf, l(0, 4, 8, 12, 16)); &g[0] != &glyf[0] {
-		t.Error("copia una fuente que ya estaba en orden")
+		for g, quiero := range []string{"", "dddd", "bbbb", "aaaa", "cccc"} {
+			d := x.datosGlifo(g)
+			if string(d[:min(len(d), 4)]) != quiero {
+				t.Errorf("larga %v, glifo %d: %q, y es %q", larga, g, d, quiero)
+			}
+		}
 	}
 }
 

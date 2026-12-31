@@ -360,7 +360,7 @@ func (f *Tipo) tieneCID(cid int) bool {
 	if f.prog != nil {
 		return gid < len(f.prog.cs)
 	}
-	return f.sf != nil && gid < f.sf.NumGlyphs()
+	return f.sf != nil && gid < f.sf.ng
 }
 
 // maxRangosCodigo: los rangos de códigos que se leen de un CMap. Los de verdad tienen unos pocos.

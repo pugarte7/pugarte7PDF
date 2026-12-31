@@ -25,6 +25,9 @@ const (
 	maxPasosFuente = 1 << 27 // entre todos los glifos de una
 	maxPasosDoc    = 1 << 29 // entre todas las fuentes de un documento
 	maxPilaTT      = 1 << 14
+	maxPuntosTT    = 1<<16 - 1 // de un glifo con sus piezas: se numeran con 16 bits
+	maxHondoTT     = 64        // piezas dentro de piezas
+	maxCVT         = 1 << 16   // valores de cvt
 	maxGlyf        = 1 << 28
 	minMontadora   = 16 << 10 // octetos de fpgm
 )
@@ -73,13 +76,14 @@ type estadoTT struct {
 var estadoTTInicial = estadoTT{pv: vecTT{1, 0}, fv: vecTT{1, 0}, dv: vecTT{1, 0}, zp: [3]int{1, 1, 1}, vuelta: 1, minimo: 64,
 	corte: 68, voltea: true, base: 9, paso: 3, per: 64, umbal: 32}
 
-// maquinaTT ejecuta los programas de una fuente.
+// maquinaTT junta las piezas de los glifos de una fuente y ejecuta sus programas. Con fun nil, solo lo primero.
 type maquinaTT struct {
 	t       tablasTT
 	ppem    int
 	fun     map[int][]byte
 	ins     map[int][]byte
-	cvt     []int
+	cvt     []int32
+	cvtMia  bool // la cvt es la de todos los glifos hasta que uno escribe en ella
 	mem     map[int]int
 	crep    zonaTT // la zona 0
 	gl      zonaTT
@@ -100,9 +104,9 @@ func abrirMaquinaTT(t tablasTT) *maquinaTT {
 	if m.ppem < 16 {
 		return nil
 	}
-	cvt := t["cvt "]
-	for i := 0; i+2 <= len(cvt); i += 2 {
-		m.cvt = append(m.cvt, 64*int(int16(be.Uint16(cvt[i:]))))
+	m.cvt, m.cvtMia = make([]int32, min(len(t["cvt "])/2, maxCVT)), true
+	for i := range m.cvt {
+		m.cvt[i] = 64 * int32(int16(be.Uint16(t["cvt "][2*i:])))
 	}
 	n := int(be.Uint16(maxp[16:])) + 4
 	m.crep = zonaTT{act: make([]vecTT, n), ori: make([]vecTT, n), toca: make([]uint8, n), curva: make([]bool, n)}
@@ -127,7 +131,7 @@ func abrirMaquinaTT(t tablasTT) *maquinaTT {
 // copia para ejecutar un glifo sin que lo que escriba llegue a los demás.
 func (m *maquinaTT) copia() *maquinaTT {
 	c := *m
-	c.cvt = slices.Clone(m.cvt)
+	c.cvtMia = false
 	c.mem = make(map[int]int, len(m.mem))
 	for k, v := range m.mem {
 		c.mem[k] = v
@@ -140,15 +144,16 @@ func (m *maquinaTT) copia() *maquinaTT {
 
 // ---------------------------------------------------------------- glifos
 
-// datosGlifo son los octetos del glifo g en glyf; nil si está vacío.
+// datosGlifo son los octetos del glifo g en glyf; nil si está vacío. Van de su posición en loca a la siguiente; si los glifos
+// no están en orden, la siguiente no dice dónde acaba, y se deja que lo digan sus propios datos.
 func (t tablasTT) datosGlifo(g int) []byte {
 	be := binary.BigEndian
-	glyf, loca := t["glyf"], t["loca"]
-	if g < 0 || len(t["head"]) < 52 {
+	glyf, loca, head := t["glyf"], t["loca"], t["head"]
+	if g < 0 || len(head) < 52 {
 		return nil
 	}
 	var a, b int
-	if be.Uint16(t["head"][50:]) != 0 {
+	if be.Uint16(head[50:]) != 0 {
 		if 4*g+8 > len(loca) {
 			return nil
 		}
@@ -159,7 +164,10 @@ func (t tablasTT) datosGlifo(g int) []byte {
 		}
 		a, b = 2*int(be.Uint16(loca[2*g:])), 2*int(be.Uint16(loca[2*g+2:]))
 	}
-	if a+10 > b || b > len(glyf) {
+	if b < a || b > len(glyf) {
+		b = len(glyf)
+	}
+	if a+10 > b {
 		return nil
 	}
 	return glyf[a:b]
@@ -168,29 +176,22 @@ func (t tablasTT) datosGlifo(g int) []byte {
 // fantasmas son los cuatro puntos de más de un glifo: origen y avance, en horizontal y en vertical.
 func (m *maquinaTT) fantasmas(g int, d []byte) [4]vecTT {
 	be := binary.BigEndian
-	hhea, hmtx := m.t["hhea"], m.t["hmtx"]
-	av, lsb, xmin := 0, 0, int(int16(be.Uint16(d[2:])))
-	if len(hhea) >= 36 {
-		if n := int(be.Uint16(hhea[34:])); n > 0 && 4*n <= len(hmtx) {
-			k := min(g, n-1)
-			av, lsb = int(be.Uint16(hmtx[4*k:])), int(int16(be.Uint16(hmtx[4*k+2:])))
-			if o := 4*n + 2*(g-n); g >= n && o+2 <= len(hmtx) {
-				lsb = int(int16(be.Uint16(hmtx[o:])))
-			}
-		}
+	av, lsb, hay := m.t.medidas(g)
+	x := 0.0
+	if hay {
+		x = float64(64 * (int(int16(be.Uint16(d[2:]))) - lsb))
 	}
-	x := float64(64 * (xmin - lsb))
 	return [4]vecTT{{x, 0}, {x + float64(64*av), 0}, {}, {}}
 }
 
-// glifo ejecuta el glifo g, con sus piezas, y deja sus puntos y sus fantasmas.
+// glifo junta el glifo g, con sus piezas, lo ejecuta y deja sus puntos y sus fantasmas.
 func (m *maquinaTT) glifo(g, hondo int) (z zonaTT, fan [4]vecTT, err error) {
 	be := binary.BigEndian
 	d := m.t.datosGlifo(g)
 	if d == nil {
 		return z, fan, nil
 	}
-	if m.pasos -= 16; hondo > 6 || m.pasos < 0 {
+	if m.pasos -= 16; hondo > maxHondoTT || m.pasos < 0 {
 		return z, fan, errTT
 	}
 	fan = m.fantasmas(g, d)
@@ -255,7 +256,7 @@ func (m *maquinaTT) glifo(g, hondo int) (z zonaTT, fan [4]vecTT, err error) {
 			if err != nil {
 				return z, fan, err
 			}
-			if len(z.act)+len(p.act) > 1<<15 {
+			if len(z.act)+len(p.act) > maxPuntosTT {
 				return z, fan, errTT
 			}
 			if fl&0x200 != 0 {
@@ -296,7 +297,7 @@ func (m *maquinaTT) glifo(g, hondo int) (z zonaTT, fan [4]vecTT, err error) {
 			prog = d[i+2 : i+2+n]
 		}
 	}
-	if len(prog) == 0 {
+	if len(prog) == 0 || m.fun == nil {
 		return z, fan, nil
 	}
 	n := len(z.act)
@@ -327,7 +328,7 @@ func puntosTT(d []byte, nc int) (z zonaTT, prog []byte, err error) {
 	ant := -1
 	for k := range nc {
 		f := int(be.Uint16(d[10+2*k:]))
-		if f < ant {
+		if f <= ant {
 			return z, nil, errTT
 		}
 		z.fin = append(z.fin, f)
@@ -336,7 +337,7 @@ func puntosTT(d []byte, nc int) (z zonaTT, prog []byte, err error) {
 	n := ant + 1
 	li := int(be.Uint16(d[i:]))
 	i += 2
-	if i+li > len(d) || n > 1<<15 {
+	if i+li > len(d) || n > maxPuntosTT {
 		return z, nil, errTT
 	}
 	prog = d[i : i+li]
@@ -462,7 +463,7 @@ func (t tablasTT) montar(dados *atomic.Int64) tablasTT {
 			g := hay[k]
 			c := m.copia()
 			z, fan, err := c.glifo(g, 0)
-			n := maxPasosGlifo - c.pasos + len(m.crep.act) + len(m.cvt)/8 + 4*len(m.mem)
+			n := maxPasosGlifo - c.pasos + len(m.crep.act) + 4*len(m.mem)
 			pasos -= n
 			if dados != nil {
 				dados.Add(int64(n))
@@ -474,7 +475,7 @@ func (t tablasTT) montar(dados *atomic.Int64) tablasTT {
 	})
 	var glyf []byte
 	loca := make([]byte, 4*(ng+1))
-	k := 0
+	k, crudos := 0, 0
 	for g := range ng {
 		be.PutUint32(loca[4*g:], uint32(len(glyf)))
 		if k == len(hay) || hay[k] != g {
@@ -483,8 +484,9 @@ func (t tablasTT) montar(dados *atomic.Int64) tablasTT {
 		d := hechos[k]
 		if k++; d == nil {
 			d = t.datosGlifo(g)
+			crudos += len(d)
 		}
-		if len(glyf)+len(d) > maxGlyf {
+		if len(glyf)+len(d) > maxGlyf || crudos > 2*len(t["glyf"])+1<<20 {
 			return nil // muchos glifos en los mismos octetos: por separado no caben
 		}
 		glyf = append(glyf, d...)
@@ -578,7 +580,18 @@ func (m *maquinaTT) valorCVT(i int) int {
 	if i < 0 || i >= len(m.cvt) {
 		return 0
 	}
-	return m.cvt[i]
+	return int(m.cvt[i])
+}
+
+func (m *maquinaTT) ponCVT(i, v int) {
+	if i < 0 || i >= len(m.cvt) {
+		return
+	}
+	if !m.cvtMia {
+		m.cvt, m.cvtMia = slices.Clone(m.cvt), true
+		m.gastar(len(m.cvt) / 16)
+	}
+	m.cvt[i] = int32(v)
 }
 
 // largoTT: lo que ocupa la instrucción de p[i], con sus datos.
@@ -928,9 +941,7 @@ func (m *maquinaTT) ejecutar(p []byte, hondo int) error {
 			if o == 0x70 {
 				v *= 64
 			}
-			if k >= 0 && k < len(m.cvt) {
-				m.cvt[k] = v
-			}
+			m.ponCVT(k, v)
 		case o == 0x45:
 			m.mete(m.valorCVT(m.saca()))
 		case o == 0x46 || o == 0x47: // GC
@@ -1317,9 +1328,7 @@ func (m *maquinaTT) delta(o byte) {
 		}
 		d *= 64 >> e.paso
 		if o >= 0x73 {
-			if a >= 0 && a < len(m.cvt) {
-				m.cvt[a] += d
-			}
+			m.ponCVT(a, m.valorCVT(a)+d)
 		} else if z, ok := m.punto(0, a); ok {
 			m.mover(z, a, d)
 		}
