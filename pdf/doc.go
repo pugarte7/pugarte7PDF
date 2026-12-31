@@ -812,9 +812,9 @@ func (d *Doc) valorStm(o any, vistos []int, prof int, quedan *int) any {
 
 // cargar lee el object stream n; vistos son los que se están cargando y lo necesitan.
 func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
-	// Un object stream no puede ir dentro de otro: siempre está tal cual en el fichero.
+	// Un object stream no puede ir dentro de otro: siempre está tal cual en el fichero, aunque la tabla lo dé por libre.
 	var s *Stream
-	if n > 0 && n < len(d.xref) && d.xref[n].tipo == 1 {
+	if n > 0 && n < len(d.xref) {
 		s, _ = d.leerDirecto(n, true).(*Stream)
 	}
 	if s == nil {
