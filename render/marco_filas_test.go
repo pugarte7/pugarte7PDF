@@ -27,8 +27,11 @@ func TestLlenoFilas(t *testing.T) {
 					quiero = quiero && c.A[(y-5)*w+x-3] >= 1
 				}
 			}
-			if rc.lleno(q) != quiero {
-				t.Fatalf("%v en %v: %v", q, c.R, !quiero)
+			if rc.lleno(d) != quiero {
+				t.Fatalf("%v en %v: %v", d, c.R, !quiero)
+			}
+			if d != q && !d.Vacio() && rc.lleno(q) {
+				t.Fatalf("%v se sale de %v", q, c.R)
 			}
 		}
 	}

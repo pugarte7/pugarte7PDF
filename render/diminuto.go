@@ -111,7 +111,7 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	x1, y1 := int(math.Ceil(bx1)), int(math.Ceil(by1))
 	x1, y1 = max(x1, x0+1), max(y1, y0+1)
 	lim, s := it.limite(), it.solid(col)
-	if !it.gs.Rec.libre(IRect{x0, y0, x1, y1}) {
+	if !it.gs.Rec.libre(IRect{x0, y0, x1, y1}.Interseca(lim)) {
 		return it.diminutoEnBorde(IRect{x0, y0, x1, y1}, p, s, alfa)
 	}
 	if x0 < lim.X0 || y0 < lim.Y0 || x1 > lim.X1 || y1 > lim.Y1 {

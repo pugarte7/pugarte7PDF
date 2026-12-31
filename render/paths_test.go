@@ -86,3 +86,76 @@ func TestStrokedCurves(t *testing.T) {
 		}
 	}
 }
+
+// W without a path clips nothing, but a path of one point leaves nothing to paint in.
+func TestClipWithNothingBefore(t *testing.T) {
+	for content, want := range map[string]float32{
+		"W n":                           1,
+		"W* n":                          1,
+		"10 10 80 80 re W n W n":        1,
+		"60 60 80 80 re W n W n":        0,
+		"50 50 m W n":                   0,
+		"W 10 10 80 80 re n":            1,
+		"W 60 60 80 80 re n":            0,
+		"60 60 80 80 re n W n":          1,
+		"q W n Q 10 10 80 80 re W* n h": 1,
+	} {
+		l := pintar30([]byte(content+" 1 0 0 rg 0 0 100 100 re f"), nil)
+		if a := alfa30(l, 50, 50); a != want {
+			t.Errorf("%s: %g in the middle, want %g", content, a, want)
+		}
+	}
+}
+
+// A curve thousands of times bigger than the page goes through its points too, filled, stroked and as a clip.
+func TestHugeCurves(t *testing.T) {
+	const k, at = 0.5522847498, 0.37
+	unit := [8]float64{1, 0, 1, k, k, 1, 0, 1} // a quarter of a circle
+	x, y := enCubica(unit[0], unit[2], unit[4], unit[6], at), enCubica(unit[1], unit[3], unit[5], unit[7], at)
+	nx, ny := x/math.Hypot(x, y), y/math.Hypot(x, y)
+	for _, r := range []float64{1e5, 1e6, 1e7, 1e8} {
+		var c [8]float64 // through the middle of a pixel
+		for i := range c {
+			c[i] = 50.5 + r*(unit[i]-[2]float64{x, y}[i%2])
+		}
+		arc := fmt.Sprintf("%f %f m %f %f %f %f %f %f c ", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7])
+		sector := arc + fmt.Sprintf("%f %f l h ", 50.5-r*x, 50.5-r*y)
+		for _, d := range []struct {
+			name, content string
+			in            [3]bool // painted inside the circle, on the curve and out
+		}{
+			{"stroked", "4 w " + arc + "S", [3]bool{false, true, false}},
+			{"stroked thin", ".3 w " + arc + "S", [3]bool{false, true, false}},
+			{"filled", sector + "f", [3]bool{true, true, false}},
+			{"clip", sector + "W n 0 0 100 100 re f", [3]bool{true, true, false}},
+		} {
+			l := lienzoCon(100, 100, d.content, nil)
+			for i, off := range []float64{-4, -.5, 4} {
+				if d.in[1] && !d.in[0] && i == 1 {
+					off = 0
+				}
+				got := l.P[4*((99-int(50.5+off*ny))*100+int(50.5+off*nx))] < .95
+				if got != d.in[i] {
+					t.Errorf("%s, radius %g: %g px out of the curve something painted is %v, want %v", d.name, r, off, got, d.in[i])
+				}
+			}
+		}
+	}
+}
+
+// Painted at once, the stroke goes over the fill, also over one that covers all of the clip and could wait for another.
+func TestStrokeOverFillOfClip(t *testing.T) {
+	for _, clip := range []string{"5.5 5.5 20 20 re W n ", "4 4 m 28 4 l 26 27 l 4 26 l h W n ", ""} {
+		for _, op := range []string{"B", "B*", "b", "b*"} {
+			l := lienzoCon(30, 30, clip+"1 0 0 rg 0 0 1 RG 10 w 3 3 25 25 re "+op, nil)
+			for _, c := range []struct {
+				x, y int
+				v    [3]float32
+			}{{7, 15, [3]float32{0, 0, 1}}, {15, 7, [3]float32{0, 0, 1}}, {15, 15, [3]float32{1, 0, 0}}} {
+				if v := [3]float32(l.P[4*((29-c.y)*30+c.x):]); v != c.v {
+					t.Errorf("%s with the clip %q: %v at %d, %d, want %v", op, clip, v, c.x, c.y, c.v)
+				}
+			}
+		}
+	}
+}

@@ -42,7 +42,7 @@ func newDasher(e Estilo, total float64, see *Rect) dasher {
 	if f < 0 {
 		f += total
 	}
-	for f > c.pattern[k] || f == c.pattern[k] && f > 0 { // a dash without length at the beginning stays
+	for f > 0 && f >= c.pattern[k]-c.near(f) { // a dash without length at the beginning stays
 		f -= c.pattern[k]
 		k = (k + 1) % len(c.pattern)
 	}
@@ -50,16 +50,25 @@ func newDasher(e Estilo, total float64, see *Rect) dasher {
 	return c
 }
 
+// near is how far from the end of a segment the dashes that end or begin there may seem to do it: lengths do not add up exactly, and past a
+// corner a dash would have a join and its cap would look the other way.
+func (c *dasher) near(length float64) float64 {
+	return 1e-6 * min(length, c.total)
+}
+
 // after is the place in the pattern a distance d further.
 func (c *dasher) after(p dashPhase, d float64) dashPhase {
-	if d > p.left {
+	near := c.near(d)
+	if d > p.left+near {
 		d = math.Mod(d-p.left, c.total)
-		for p.k = (p.k + 1) % len(c.pattern); d > c.pattern[p.k]; p.k = (p.k + 1) % len(c.pattern) {
+		for p.k = (p.k + 1) % len(c.pattern); d > c.pattern[p.k]+near; p.k = (p.k + 1) % len(c.pattern) {
 			d -= c.pattern[p.k]
 		}
 		p.left = c.pattern[p.k]
 	}
-	p.left -= d
+	if p.left -= d; p.left < near {
+		p.left = 0
+	}
 	return p
 }
 
@@ -125,11 +134,11 @@ func (c *dasher) cut(pts []float64, phases []dashPhase, whole func(dash []float6
 			seenA, seenB = tramoVisible(x0, y0, x1, y1, c.see)
 			seenA, seenB = seenA*length, seenB*length
 		}
-		pos, from := 0.0, 0.0
+		pos, from, near := 0.0, 0.0, c.near(length)
 		if len(dash) > 2 {
 			from = -1 // it comes from another segment
 		}
-		for length-pos > p.left {
+		for length-pos > p.left+near {
 			if p.k&1 == 1 && (pos < seenA || pos > seenB) {
 				// In a gap out of sight: as many whole patterns as there are until what is seen, or the end.
 				to := length
@@ -169,7 +178,9 @@ func (c *dasher) cut(pts []float64, phases []dashPhase, whole func(dash []float6
 				p.left = 1e-9 * c.total
 			}
 		}
-		p.left -= length - pos
+		if p.left -= length - pos; p.left < near {
+			p.left = 0
+		}
 		if p.k&1 == 0 {
 			dash = append(dash, x1, y1)
 		}

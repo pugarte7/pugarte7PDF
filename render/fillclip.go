@@ -8,7 +8,7 @@ package render
 func (it *Interprete) fillPath(evenOdd bool) {
 	gs, before := &it.gs, it.gs.Rec
 	if it.recPend == 0 || (it.recPend == 2) != evenOdd || it.soloEstado || it.recorder != nil || !it.dest.bordes && it.dest.grab == nil || it.dest.ko ||
-		gs.Modo != FNormal {
+		gs.Modo != FNormal || it.tr.Vacio() && it.prefijo == nil {
 		it.rellenar(evenOdd)
 		it.finTrazado()
 		return

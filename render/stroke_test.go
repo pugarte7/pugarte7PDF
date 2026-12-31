@@ -1,6 +1,8 @@
 package render
 
 import (
+	"bytes"
+	"fmt"
 	"math"
 	"math/rand"
 	"runtime"
@@ -174,6 +176,23 @@ func TestTrazarDirecto(t *testing.T) {
 	tr.Linea(9, 9)
 	if _, ok := trazarDirecto(&tr, Identidad, Estilo{Ancho: 1}, lim); ok {
 		t.Fatal("un trazo pequeño no va por aquí")
+	}
+}
+
+// Un trazo de cientos de miles de piezas que pasan dos veces por el mismo sitio no pinta más que una vez.
+func TestTrazoEnormeQueSePisa(t *testing.T) {
+	var b bytes.Buffer
+	b.WriteString("0.5 w ")
+	for k := range 1<<19/3 + 1000 {
+		x, y := 2*(k%50), k/50%100
+		fmt.Fprintf(&b, "%d %d.5 m %d %d.5 l %d %d.5 l ", x, y, x+1, y, x, y)
+	}
+	b.WriteString("S")
+	l := pintar30(b.Bytes(), nil)
+	for _, p := range [][2]int{{0, 0}, {20, 50}, {98, 99}, {50, 3}} {
+		if a, hueco := alfa30(l, p[0], p[1]), alfa30(l, p[0]+1, p[1]); a < 0.49 || a > 0.51 || hueco > 0.01 {
+			t.Errorf("en %d, %d: %.3f y al lado %.3f, tenía que ser 0.5 y 0", p[0], p[1], a, hueco)
+		}
 	}
 }
 
