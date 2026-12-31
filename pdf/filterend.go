@@ -15,11 +15,15 @@ func (d *Doc) FilterEnd(s *Stream, size int, ends func(k int) bool) bool {
 	if len(fs) == 0 {
 		return size >= 0 && size <= len(s.Raw) && ends(size)
 	}
-	const margin = 1 << 16 // for the filters that follow, and for data that go on
+	limit := 1 << 16 // of what the first filter gives
+	if size >= 0 {
+		// The filters that follow seldom take more than what they give. Not much more: a page may have thousands of images without an end.
+		limit = 2*size + 1<<10
+	}
 	var decode func(r *bufio.Reader) io.Reader
 	switch fs[0] {
 	case "FlateDecode", "Fl":
-		k := FinFlate(s.Raw, 2*max(size, 0)+margin)
+		k := FinFlate(s.Raw, limit)
 		return k > 0 && ends(k)
 	case "LZWDecode", "LZW":
 		decode = func(r *bufio.Reader) io.Reader { return lzwDe(r, ps[0], d) }
@@ -42,7 +46,7 @@ func (d *Doc) FilterEnd(s *Stream, size int, ends func(k int) bool) bool {
 			return true
 		}
 	}
-	io.CopyN(io.Discard, out, int64(max(size, 0)+margin))
+	io.CopyN(io.Discard, out, int64(limit))
 	k := at()
 	if _, ok := out.(*a85Reader); ok { // it stops at the ~
 		if j := SaltarBlancos(s.Raw, k); j < len(s.Raw) && s.Raw[j] == '>' {
