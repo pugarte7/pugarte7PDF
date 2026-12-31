@@ -547,7 +547,7 @@ func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienz
 	if sh.St == nil {
 		return nil
 	}
-	k := mallaClave{sh.St, ctm, lim}
+	k := mallaClave{sh.St, sh.Esp, ctm, lim}
 	it.c.mu.Lock()
 	l, ok := it.c.mallas[k]
 	if ok && l != nil {
@@ -570,6 +570,7 @@ func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienz
 
 type mallaClave struct {
 	s   *pdf.Stream
+	esp EspacioColor // depende también de los recursos de quien la dibuja
 	ctm Matriz
 	lim IRect
 }

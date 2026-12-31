@@ -181,6 +181,33 @@ func TestMeshData(t *testing.T) {
 	}
 }
 
+// Two contents draw the same mesh in the same place, and only the resources of the first one replace DeviceGray.
+func TestMeshDefaultSpaces(t *testing.T) {
+	var w bitWriter
+	for _, p := range [3][2]uint64{{0, 0}, {0, 255}, {255, 0}} {
+		w.put(0, 8)
+		w.put(p[0], 8)
+		w.put(p[1], 8)
+		w.put(0, 8)
+	}
+	const box = "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Resources << /Shading << /S 7 0 R >> "
+	const red = "[/Separation /X /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1 >>]"
+	for _, c := range []struct {
+		order string
+		want  [3]byte
+	}{{"/A Do", [3]byte{255, 0, 0}}, {"/A Do /B Do", [3]byte{}}, {"/B Do /A Do", [3]byte{255, 0, 0}}} {
+		d, p := docOf(t, "/XObject << /A 5 0 R /B 6 0 R >>",
+			[2]string{"", c.order},
+			[2]string{box + "/ColorSpace << /DefaultGray " + red + " >> >>", "/S sh"},
+			[2]string{box + ">>", "/S sh"},
+			[2]string{"/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 1000 0 1000 0 1]", string(w.b)})
+		b := DibujarPagina(d, p, 100, 100, NuevasCaches())
+		if i := 3 * (80*100 + 20); [3]byte(b[i:i+3]) != c.want {
+			t.Errorf("%s: %v, want %v", c.order, b[i:i+3], c.want)
+		}
+	}
+}
+
 // Patches read by several threads, in batches, are the ones that reading them in a row gives.
 func TestSharedPatchEdges(t *testing.T) {
 	r := rand.New(rand.NewSource(7))
