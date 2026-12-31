@@ -481,6 +481,10 @@ func mezclar(d []float32, cs [3]float32, as float32, modo Fusion) {
 	d[3] = ab + as - ab*as
 }
 
+// casiNada es un cuarto de nivel de 255: lo que las cuentas pueden dejar de más o de menos en un fondo negro, blanco o gris del todo, donde
+// algunos modos saltan de un color a otro.
+const casiNada = 1.0 / 1024
+
 func fundir(cb, cs [3]float32, modo Fusion) [3]float32 {
 	var r [3]float32
 	if modo >= FHue {
@@ -510,7 +514,7 @@ func fundir(cb, cs [3]float32, modo Fusion) [3]float32 {
 		case FLighten:
 			v = max(b, s)
 		case FColorDodge:
-			if b == 0 {
+			if b < casiNada {
 				v = 0
 			} else if s >= 1 {
 				v = 1
@@ -518,7 +522,7 @@ func fundir(cb, cs [3]float32, modo Fusion) [3]float32 {
 				v = min(1, b/(1-s))
 			}
 		case FColorBurn:
-			if b >= 1 {
+			if b > 1-casiNada {
 				v = 1
 			} else if s <= 0 {
 				v = 0
@@ -601,7 +605,7 @@ func setSat(c [3]float32, s float32) [3]float32 {
 		i0, i1 = i1, i0
 	}
 	var r [3]float32
-	if c[i2] > c[i0] {
+	if c[i2]-c[i0] > casiNada {
 		r[i1] = (c[i1] - c[i0]) * s / (c[i2] - c[i0])
 		r[i2] = s
 	}
