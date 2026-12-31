@@ -43,3 +43,23 @@ func TestPSDepth(t *testing.T) {
 		t.Errorf("long body: %v, want 4", out[0])
 	}
 }
+
+// A long body takes no more memory than the numbers it holds at once.
+func TestPSBuffers(t *testing.T) {
+	dom := []float64{0, 1000}
+	f := CompilarPS([]byte("{dup 0 gt {"+strings.Repeat("0.5 mul 2 add ", 2000)+"} if}"), dom, dom).(*funcionPS)
+	const n = 64
+	l := f.lote(n)
+	l.S = append(l.S, l.pedir())
+	for i := range l.S[0] {
+		l.S[0][i] = 900
+	}
+	s := &f.tramos[0]
+	s.periodo[0].ejecutar(l, s.params[0], n)
+	if len(f.tramos) != 1 || len(l.S) != 1 || l.S[0][n-1] != 4 {
+		t.Fatalf("%d stretches, %v", len(f.tramos), l.S)
+	}
+	if k := len(l.libres); k > 8 {
+		t.Errorf("%d buffers", k)
+	}
+}
