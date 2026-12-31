@@ -241,6 +241,8 @@ func unlike(a, b []byte) (n, worst int) {
 var waysCases = []struct{ name, content string }{
 	{"clip that leaves nothing", "708 594 m 1012 970 l 419 304 l W* f* 829 141 474 430 re W f* -50 -50 1100 1100 re f"},
 	{"cut with a fill pending", "199 141 155 136 re W n -50 -50 1100 1100 re f 170 130 150 150 re W n 0 0 50 50 re f"},
+	{"no current point", "100 100 700 300 re B* 100 900 900 200 v b"},
+	{"no current point after a skip", "406 797 401 165 re B* 959 725 918 220 v b"},
 }
 
 func TestSameInAllWays(t *testing.T) {
@@ -267,6 +269,17 @@ func TestOpenPathWithLittleRoom(t *testing.T) {
 	for piece := 1140; piece < 1240; piece += 20 {
 		if n, worst := unlike(want, way{piece: piece, limit: 500}.draw(t, content, 100)); n > 0 {
 			t.Errorf("pieces of %d: %d values differ, up to %d levels", piece, n, worst)
+		}
+	}
+}
+
+// A segment with no current point is an error (8.5.2.1), and leaves nothing.
+func TestNoCurrentPoint(t *testing.T) {
+	blank := way{}.draw(t, "n", 100)
+	for _, c := range []string{"900 900 l 900 100 l S", "100 100 900 900 900 100 c f", "900 900 900 100 v f", "100 900 900 100 y S",
+		"100 100 m 100 900 l n 900 900 900 100 v f", "100 100 800 800 re n 500 900 l 900 100 l S"} {
+		if n, _ := unlike(blank, way{}.draw(t, c, 100)); n > 0 {
+			t.Errorf("%s: %d values painted", c, n)
 		}
 	}
 }

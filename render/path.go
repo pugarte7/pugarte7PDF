@@ -103,9 +103,10 @@ func (t *Trazado) Mover(x, y float64) {
 	t.hay = true
 }
 
+// Sin punto actual, Linea y Curva no hacen nada: es un error (8.5.2.1). Así, además, un trazado no depende de dónde acabó el
+// anterior, que por bandas quizá se ha saltado (ver saltos.go).
 func (t *Trazado) Linea(x, y float64) {
 	if !t.hay {
-		t.Mover(x, y)
 		return
 	}
 	if t.ligero {
@@ -121,7 +122,7 @@ func (t *Trazado) Linea(x, y float64) {
 
 func (t *Trazado) Curva(x1, y1, x2, y2, x3, y3 float64) {
 	if !t.hay {
-		t.Mover(x1, y1)
+		return
 	}
 	if t.ligero {
 		t.nl++
