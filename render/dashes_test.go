@@ -136,3 +136,38 @@ func TestFinelyDashedLetter(t *testing.T) {
 		t.Errorf("%.3f, want .5", most)
 	}
 }
+
+// Where a dash begins or ends at a corner there is no join and its cap looks along its own line, though the lengths do not add up exactly: the
+// line is like one for each side.
+func TestDashesAtCorners(t *testing.T) {
+	directions := [][2]float64{{1, 0}, {.6, .8}, {-.8, .6}, {-.6, -.8}, {0, 1}, {.8, -.6}, {.6, -.8}, {0, -1}, {-1, 0}, {-.6, .8}}
+	for _, caps := range []string{"0 J", "1 J", "2 J"} {
+		for _, phase := range []string{"0", "2.1"} { // the dashes begin at the corners, or end there
+			var line, sides strings.Builder
+			x, y := 50.1, 50.1
+			fmt.Fprintf(&line, "%.2f %.2f m ", x, y)
+			for i := range 40 {
+				v, length := directions[(i*7+i/10)%10], 4.2*float64(1+i%4)
+				a, b := x+v[0]*length, y+v[1]*length
+				if a < 10 || a > 90 || b < 10 || b > 90 {
+					a, b = x-v[0]*length, y-v[1]*length
+				}
+				fmt.Fprintf(&line, "%.4f %.4f l ", a, b)
+				fmt.Fprintf(&sides, "%.4f %.4f m %.4f %.4f l ", x, y, a, b)
+				x, y = a, b
+			}
+			state := "10 0 0 10 0 0 cm 1.5 w 9 M " + caps + " [2.1] " + phase + " d "
+			one, many := drawnAt(t, 500, "", state+line.String()+"S"), drawnAt(t, 500, "", state+sides.String()+"S")
+			bad := 0
+			for i := range 500 * 500 {
+				x, y := float64(2*(i%500)+1), float64(2*(i/500)+1)
+				if v := one(x, y)[0] - many(x, y)[0]; v > 40 || v < -40 {
+					bad++
+				}
+			}
+			if bad > 0 {
+				t.Errorf("%s, phase %s: %d pixels are not those of the sides on their own", caps, phase, bad)
+			}
+		}
+	}
+}
