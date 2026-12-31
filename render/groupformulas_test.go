@@ -311,10 +311,7 @@ func TestKnockoutPageByPoints(t *testing.T) {
 	d, p := docOf(t, "/ExtGState << /H << /ca .5 >> >> /XObject << /X 5 0 R >> >> /Group << /S /Transparency /K true", objs...)
 	c := NuevasCaches()
 	b := DibujarPagina(d, p, 100, 100, c)
-	byPoints := false
-	for k := range c.gruposRem {
-		byPoints = byPoints || k.puntos > 0
-	}
+	byPoints := len(c.copias) > 0
 	if i := 3 * (50*100 + 50); !byPoints || !pareceA([3]int{int(b[i]), int(b[i+1]), int(b[i+2])}, [3]int{128, 128, 255}) {
 		t.Errorf("by points %v, where the squares overlap %v", byPoints, b[i:i+3])
 	}

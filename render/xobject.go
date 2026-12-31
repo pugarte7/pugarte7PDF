@@ -412,7 +412,7 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 	}
 	k := claveMascara{g: g, alfa: d.Nombre(sm["S"]) == "Alpha", recursos: reflect.ValueOf(it.recursos).Pointer(), ctm: it.gs.CTM, lim: it.limite(),
 		puntos: it.puntos, fino: it.gs.Estilo.fino, sobre: it.sobre, alDoble: it.alDoble, enGlifo: it.enGlifo}
-	if bc := d.Nums(sm["BC"]); len(bc) > 0 {
+	if bc := numsHasta(d, sm["BC"], maxNumerosFuncion); len(bc) > 0 {
 		k.bc = fmt.Sprint(bc)
 	}
 	if tr := sm["TR"]; tr != nil {

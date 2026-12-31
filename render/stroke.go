@@ -573,15 +573,14 @@ func (l *Lineas) fuera(x0, y0, x1, y1 float64) bool {
 // cortan por dentro y se unen por fuera: el contorno solo se pisa donde el tramo es más corto que lo que habría que
 // cortarle, o donde el trazo vuelve sobre sí mismo.
 type bordesTrazo struct {
-	l        *Lineas
-	m        Matriz
-	hw, esc  float64
-	lado     float64 // 1 si el borde a queda a la izquierda de la marcha en el espacio del trazado, -1 si a la derecha
-	abierto  bool
-	ax, ay   float64 // por dónde va cada borde, en píxeles
-	bx, by   float64
-	a0x, a0y float64 // y dónde empezó
-	b0x, b0y float64
+	l       *Lineas
+	m       Matriz
+	hw, esc float64
+	lado    float64 // 1 si el borde a queda a la izquierda de la marcha en el espacio del trazado, -1 si a la derecha
+	abierto bool
+	ax, ay  float64 // por dónde va cada borde, en píxeles
+	bx, by  float64
+	ini     [4]float64 // y dónde empezaron el a y el b
 }
 
 func (c *bordesTrazo) va(x, y float64) {
@@ -615,7 +614,7 @@ func (c *bordesTrazo) hasta(ax, ay, bx, by float64) {
 	c.abierto = true
 	c.ax, c.ay = c.m.Aplicar(ax, ay)
 	c.bx, c.by = c.m.Aplicar(bx, by)
-	c.a0x, c.a0y, c.b0x, c.b0y = c.ax, c.ay, c.bx, c.by
+	c.ini = [4]float64{c.ax, c.ay, c.bx, c.by}
 }
 
 // extremo empieza (con la dirección d dada al revés) o acaba el contorno en la punta (x, y) del trazo, con su remate.
@@ -719,10 +718,10 @@ func (c *bordesTrazo) esquina(x, y, d0x, d0y, l0, d1x, d1y, l1 float64, e *Estil
 	}
 }
 
-// cierra une los bordes con donde empezaron.
-func (c *bordesTrazo) cierra() {
-	c.l.Add(c.ax, c.ay, c.a0x, c.a0y)
-	c.l.Add(c.b0x, c.b0y, c.bx, c.by)
+// cierra une los bordes con donde empezó el contorno de la primera esquina: el de ahora puede ser otro, si en medio hay tramos que no se ven.
+func (c *bordesTrazo) cierra(ini [4]float64) {
+	c.l.Add(c.ax, c.ay, ini[0], ini[1])
+	c.l.Add(ini[2], ini[3], c.bx, c.by)
 	c.abierto = false
 }
 
@@ -821,6 +820,7 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 		dx, dy, ln := tramoTrazo(pts, segs-1)
 		c.esquina(pts[0], pts[1], dx, dy, ln, d0x, d0y, l0, &e, enCurva(pts[0]))
 	}
+	ini := c.ini
 	for k := range segs {
 		x1, y1 := pts[0], pts[1]
 		if k+1 < n {
@@ -836,7 +836,7 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 		if k == segs-1 {
 			switch {
 			case junta:
-				c.cierra()
+				c.cierra(ini)
 			case ve0 && cerrada:
 				c.extremo(x1, y1, d0x, d0y, 0, fino)
 			case ve0:
