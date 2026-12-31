@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"testing"
 
 	"gopdf/pdf"
@@ -122,6 +123,52 @@ func TestImageWithoutSpace(t *testing.T) {
 	} {
 		if v := puntoDe(t, 50, 50, "/XObject << /I7 7 0 R /I8 8 0 R /I9 9 0 R /I10 10 0 R /I11 11 0 R /I13 13 0 R >>", page+use+c.content, objs...); !pareceA(v, c.want) {
 			t.Errorf("%s: %v instead of %v", c.content, v, c.want)
+		}
+	}
+}
+
+// A mesh whose numbers do not have one of the sizes of tables 82 to 84 is not valid.
+func TestMeshBits(t *testing.T) {
+	green, red := [3]int{0, 255, 0}, [3]int{255, 0, 0}
+	for _, c := range []struct {
+		kind, flag, coordinate, component int
+		want                              [3]int
+	}{
+		{4, 8, 8, 8, red}, {4, 2, 8, 8, red}, {4, 0, 8, 8, green}, {4, 3, 8, 8, green}, {4, 16, 8, 8, green}, {4, 8, 7, 8, green}, {4, 8, 0, 8, green}, {4, 8, 8, 7, green},
+		{4, 8, 8, 24, green}, {5, 0, 8, 8, red}, {5, 0, 9, 8, green}, {6, 8, 8, 8, red}, {6, 1, 8, 8, green}, {7, 8, 8, 8, red}, {7, 12, 8, 8, green},
+	} {
+		var w bitWriter
+		put := func(points [][2]float64, colours int) {
+			for i, p := range points {
+				if c.kind == 4 || i == 0 && c.kind > 5 {
+					w.put(0, c.flag)
+				}
+				w.put(uint64(p[0]), c.coordinate)
+				if w.put(uint64(p[1]), c.coordinate); colours == 0 {
+					w.put(1<<c.component-1, c.component)
+				}
+				if c.kind == 4 {
+					w.pad()
+				}
+			}
+			for range colours {
+				w.put(1<<c.component-1, c.component)
+			}
+		}
+		switch c.kind {
+		case 4:
+			put([][2]float64{{0, 0}, {120, 0}, {0, 120}}, 0)
+		case 5:
+			put([][2]float64{{0, 0}, {120, 0}, {0, 120}, {120, 120}}, 0)
+		case 6:
+			put(outline(0, 0, 99)[:12], 4)
+		case 7:
+			put(outline(0, 0, 99), 4)
+		}
+		mesh := stream(fmt.Sprintf("/ShadingType %d /ColorSpace [/Separation /T /DeviceRGB %s] /BitsPerFlag %d /BitsPerCoordinate %d /BitsPerComponent %d /VerticesPerRow 2 /Decode [0 %d 0 %[6]d 0 1]",
+			c.kind, plainRed, c.flag, c.coordinate, c.component, 1<<c.coordinate-1), string(w.b))
+		if v := puntoDe(t, 30, 30, "/Shading << /S 7 0 R >>", "0 1 0 rg 0 0 100 100 re f /S sh", mesh); !pareceA(v, c.want) {
+			t.Errorf("type %d, bits %d, %d and %d: %v instead of %v", c.kind, c.flag, c.coordinate, c.component, v, c.want)
 		}
 	}
 }

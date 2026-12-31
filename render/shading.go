@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -485,7 +486,9 @@ func nuevoLectorMalla(d *pdf.Doc, sh *Sombreado, datos []byte, ctm Matriz) (*lec
 		l.paleta, esp = p, p.base
 		l.ncomp = esp.N()
 	}
-	if len(l.dec) < 4+2*l.nums || l.bpf < 0 || l.bpf > 32 || l.bpc <= 0 || l.bpc > 32 || l.bpcomp <= 0 || l.bpcomp > 32 {
+	// Los bits que puede haber son los de las tablas 82 a 84. La de tipo 5 no lleva banderas.
+	if len(l.dec) < 4+2*l.nums || !slices.Contains([]int{1, 2, 4, 8, 12, 16, 24, 32}, l.bpc) || !slices.Contains([]int{1, 2, 4, 8, 12, 16}, l.bpcomp) ||
+		sh.Tipo != 5 && !slices.Contains([]int{2, 4, 8}, l.bpf) {
 		return nil, nil
 	}
 	l.maxC, l.maxK = math.Pow(2, float64(l.bpc))-1, math.Pow(2, float64(l.bpcomp))-1
