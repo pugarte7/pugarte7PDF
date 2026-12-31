@@ -682,7 +682,7 @@ func (rc *Recorte) cobertura() *Cobertura {
 		rc.Cov = rc.hecho.cobertura()
 	}
 	if rc.Cov != nil && rc.Cov.fb == nil {
-		rc.Cov.fb = &fondoBorde{padre: rc.padre}
+		rc.Cov.fb = &fondoBorde{de: rc, padre: rc.padre}
 	}
 	if rc.multihilo {
 		rc.Cov.retener() // ahora, que aún no la tiene ningún otro hilo

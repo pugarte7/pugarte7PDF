@@ -146,6 +146,9 @@ type trabajoTrozo struct {
 	pend       *pinturaPend
 	dejarPend  bool
 	pendActual bool // en el recorte con el que acabó
+	// Los recortes con los que acabó (ver enlazar).
+	rec  *Recorte
+	pila []Estado
 	// suelta: el trozo ya no le hace falta a quien llama (son tres: la pasada de estado, el trabajador y
 	// el ensamblador; el último devuelve el búfer de fichas).
 	suelta func()
@@ -161,6 +164,7 @@ type interPar struct {
 	trabajos  chan *trabajoTrozo
 	orden     chan *trabajoTrozo
 	fin       chan struct{}
+	acabado   *trabajoTrozo // el último ensamblado
 	wg        sync.WaitGroup
 	cerrado   bool
 	ultimo    *trabajoTrozo // el último repartido, aún sin aprobar
@@ -368,6 +372,7 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 			devolverCola(q)
 		}
 		tb.grab, tb.peso = grab.grab, grab.grab.peso
+		grab.grab = &grabacion{} // los recortes del trozo duran más que lo grabado (ver enlazar)
 		ip.sumarGrabado(tb.peso)
 		tb.suelta() // el ensamblador ya no necesita las fichas
 	} else {
@@ -435,6 +440,8 @@ func (ip *interPar) ensamblar() {
 		ip.ensamblado(pintado, siguiente)
 	}
 	for tb := range ip.orden {
+		ip.enlazar(&tb.ini.gs, tb.ini.pila)
+		ip.acabado = tb
 		// Mientras espera al trozo, en cuanto el lienzo acaba de pintar algo se le da lo pendiente.
 		aprobado, partes := tb.aprobado, chan grabacion(nil)
 		for esperando := true; esperando; {
@@ -503,8 +510,36 @@ func (ip *interPar) repetir(tb *trabajoTrozo) {
 	}
 }
 
+// enlazar dice a los recortes del estado gs y de los guardados en pila, que son los de la pasada de estado, cuáles son en el último trozo
+// ensamblado, que ha hecho los suyos: lo que había en los bordes antes de pintar con ellos (ver fondoBorde) está en aquellos.
+func (ip *interPar) enlazar(gs *Estado, pila []Estado) {
+	tb := ip.acabado
+	if tb == nil {
+		return
+	}
+	mismo := func(a, b *Recorte) {
+		if a != nil && b != nil && a != b && a.igual != b && b.previo == nil {
+			b.previo = a
+		}
+	}
+	mismo(tb.rec, gs.Rec)
+	// Los q seguidos sin cambios se guardan juntos, y no siempre en los dos sitios.
+	for i, j, x, y := 0, 0, 0, 0; i < len(tb.pila) && j < len(pila); {
+		a, b := &tb.pila[i], &pila[j]
+		mismo(a.Rec, b.Rec)
+		xa, yb := x+int(a.veces), y+int(b.veces)
+		if xa <= yb {
+			i, x = i+1, xa+1
+		}
+		if yb <= xa {
+			j, y = j+1, yb+1
+		}
+	}
+}
+
 func (tb *trabajoTrozo) guardarPend(h *Interprete) {
 	h.releaseGlyphs()
+	tb.rec, tb.pila = h.gs.Rec, h.pila
 	tb.pend, h.pend = h.pend, nil
 	tb.pendActual = tb.pend != nil && tb.pend.rc == h.gs.Rec
 	if tb.pend != nil {
@@ -520,6 +555,7 @@ func (ip *interPar) terminar(k int) {
 	}
 	ip.cerrar()
 	it := ip.it
+	ip.enlazar(&it.gs, it.pila)
 	it.soloEstado = false
 	if it.tr.ligero {
 		abierto := !it.tr.Vacio()
@@ -581,7 +617,7 @@ func (ip *interPar) cortar() ([64]operando, int) {
 	if previo != nil && previo.pend != nil {
 		it.pend = previo.pend
 		if previo.pendActual {
-			it.sinMarco() // como lo dejó quien la aplazó (ver aplazarRelleno)
+			it.sinMarco() // como al aplazarla
 			it.pend.rc = it.gs.Rec
 		}
 	}

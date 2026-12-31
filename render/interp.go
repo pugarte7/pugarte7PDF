@@ -43,6 +43,7 @@ type Recorte struct {
 	copia  *Recorte
 	igual  *Recorte // el marco del que es copia, mientras no se estreche: tienen la misma cobertura
 	padre  *Recorte // el recorte dentro del que se hizo este, si no era un rectángulo de píxeles enteros (ver bordes.go)
+	previo *Recorte // este mismo, como lo hizo y lo usó otro trozo del contenido (ver enlazar)
 }
 
 // Color de relleno o de trazo.
