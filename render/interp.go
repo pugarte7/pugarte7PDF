@@ -591,9 +591,13 @@ finEnt:
 			}
 		}
 	}
-	// Basura pegada al número (p. ej. "1.2.3"): se ignora.
-	for j < len(b) && pdf.EsRegular(b[j]) {
-		j++
+	if j < len(b) && pdf.EsRegular(b[j]) {
+		e, k := pdf.Exponente(b, j)
+		v *= e
+		// Basura pegada al número (p. ej. "1.2.3"): se ignora.
+		for j = k; j < len(b) && pdf.EsRegular(b[j]); {
+			j++
+		}
 	}
 	if neg {
 		v = -v

@@ -3,6 +3,7 @@ package pdf
 import (
 	"bytes"
 	"errors"
+	"math"
 	"strconv"
 )
 
@@ -47,6 +48,30 @@ func SaltarBlancos(b []byte, i int) int {
 	return i
 }
 
+// Exponente lee en b[i:] el de un número como 1e-05: no vale en PDF (7.3.3), pero así los escriben algunos programas, y sin él
+// un cero de una matriz sería un 1. Devuelve la potencia de 10 y la posición siguiente, que es i si no lo hay.
+func Exponente(b []byte, i int) (float64, int) {
+	if i >= len(b) || b[i]|0x20 != 'e' {
+		return 1, i
+	}
+	j, neg := i+1, false
+	if j < len(b) && (b[j] == '+' || b[j] == '-') {
+		neg = b[j] == '-'
+		j++
+	}
+	ini, e := j, 0
+	for ; j < len(b) && b[j] >= '0' && b[j] <= '9'; j++ {
+		e = min(10*e+int(b[j]-'0'), 38) // no hay reales mayores (anexo C)
+	}
+	if j == ini || j < len(b) && EsRegular(b[j]) {
+		return 1, i
+	}
+	if neg {
+		e = -e
+	}
+	return math.Pow10(e), j
+}
+
 // LeerNumero lee un número PDF en b[i:]. Devuelve el valor (int o float64) y la posición siguiente.
 func LeerNumero(b []byte, i int) (any, int, bool) {
 	j := i
@@ -89,10 +114,17 @@ func LeerNumero(b []byte, i int) (any, int, bool) {
 		if err != nil {
 			f = 0
 		}
-		return f, j, true
+		e, j := Exponente(b, j)
+		return f * e, j, true
 	}
 	if dig == 0 {
 		return nil, i, false
+	}
+	if e, k := Exponente(b, j); k > j {
+		if neg {
+			ent = -ent
+		}
+		return float64(ent) * e, k, true
 	}
 	if dig >= 18 {
 		f, err := strconv.ParseFloat(string(b[i:j]), 64)
