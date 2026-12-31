@@ -182,7 +182,7 @@ func (it *Interprete) hacerCopia(can Matriz, w, h int, recursos pdf.Dict, conten
 	dibujar := func(l *Lienzo, solo bool) {
 		h := new(Interprete)
 		*h = *base
-		h.dest, h.soloEstado, h.soloCopias, h.covs = l, solo, solo, &covsBanda{}
+		h.dest, h.soloEstado, h.soloCopias, h.covs, h.mascaras = l, solo, solo, &covsBanda{}, new(memoMascaras)
 		h.gs.Estilo.Guiones = slices.Clone(base.gs.Estilo.Guiones)
 		h.tomarMemoria()
 		defer h.devolverMemoria()
