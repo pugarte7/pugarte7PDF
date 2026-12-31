@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/bits"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -1036,7 +1037,20 @@ func (it *Interprete) lineasRelleno() *Lineas {
 // 11.7.4.4: como en un grupo de exclusión): bajo el trazo se ve el fondo y no el relleno, así que este se pinta sin lo
 // que el trazo va a cubrir.
 func (it *Interprete) rellenarYTrazar(parImpar bool) {
-	if !it.soloEstado && it.trazoTransparente() {
+	if gs := &it.gs; !it.soloEstado && !it.dest.ko && it.trazoTransparente() { // en un grupo de exclusión ya lo quita el lienzo
+		if gs.alfaForma && (gs.AlfaT < 1 || gs.Mascara != nil) {
+			// El trazo solo quita la parte que tapa: hace falta el grupo.
+			it.materializar()
+			if r := it.cajaTrazo().Pixeles().Interseca(it.limite()); !it.tr.Vacio() && !r.Vacio() {
+				tr := Trazado{Ops: slices.Clone(it.tr.Ops), P: slices.Clone(it.tr.P), hay: it.tr.hay}
+				gs.Mascara.entera().retener()
+				it.knockedOut(r, func(h *Interprete) {
+					h.tr = tr
+					h.rellenarYTrazar(parImpar)
+				})
+			}
+			return
+		}
 		it.hueco = it.coberturaTrazo()
 	}
 	it.rellenar(parImpar)
@@ -1354,6 +1368,13 @@ func solapeFino(ps []Polilinea) float64 {
 	return union / suma
 }
 
+// cajaTrazo contiene el trazo del trazado actual.
+func (it *Interprete) cajaTrazo() Rect {
+	e, escala, r := &it.gs.Estilo, it.gs.CTM.EscalaMax(), it.tr.Caja(it.gs.CTM)
+	ext := e.Ancho*escala/2 + e.Ancho*escala*e.Inglete + 2
+	return Rect{r.X0 - ext, r.Y0 - ext, r.X1 + ext, r.Y1 + ext}
+}
+
 func (it *Interprete) trazar() {
 	if it.soloEstado {
 		return
@@ -1366,9 +1387,7 @@ func (it *Interprete) trazar() {
 	if lim.Vacio() {
 		return
 	}
-	ext := it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()/2 + it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()*it.gs.Estilo.Inglete + 2
-	caja := it.tr.Caja(it.gs.CTM)
-	caja = Rect{caja.X0 - ext, caja.Y0 - ext, caja.X1 + ext, caja.Y1 + ext}
+	caja := it.cajaTrazo()
 	if caja.Pixeles().Interseca(lim).Vacio() {
 		return
 	}
