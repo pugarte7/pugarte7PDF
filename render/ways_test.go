@@ -240,6 +240,7 @@ func unlike(a, b []byte) (n, worst int) {
 // waysCases are contents that once came out different in some way. The tokens are separated by one space.
 var waysCases = []struct{ name, content string }{
 	{"clip that leaves nothing", "708 594 m 1012 970 l 419 304 l W* f* 829 141 474 430 re W f* -50 -50 1100 1100 re f"},
+	{"cut with a fill pending", "199 141 155 136 re W n -50 -50 1100 1100 re f 170 130 150 150 re W n 0 0 50 50 re f"},
 }
 
 func TestSameInAllWays(t *testing.T) {
