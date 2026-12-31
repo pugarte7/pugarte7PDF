@@ -84,33 +84,27 @@ func TestNestedFunctions(t *testing.T) {
 	}
 }
 
-// A sampled function takes the memory of its data, not that of its /Size, and what is missing counts as 0.
+// A sampled function takes the memory of its data, not that of its /Size: with less than that it is not valid.
 func TestSampledFunctionMemory(t *testing.T) {
 	st := &pdf.Stream{Raw: []byte{255, 51, 0, 102}, Dict: pdf.Dict{"BitsPerSample": 8, "Size": pdf.Array{1 << 22}}}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	f := NuevasCaches().leerMuestreada(&pdf.Doc{}, st, []float64{0, 1<<22 - 1}, []float64{0, 1})
 	runtime.ReadMemStats(&after)
-	if f == nil {
-		t.Fatal("not read")
+	if f != nil {
+		t.Error("valid with 4 samples of 4 million")
 	}
 	if n := after.TotalAlloc - before.TotalAlloc; n > 8<<20 {
 		t.Errorf("%d bytes reserved for 4 of data", n)
 	}
-	for x, want := range map[float64]float64{0: 1, 1: .2, .5: .6, 3: .4, 4: 0, 1 << 21: 0} {
-		var out [1]float64
-		if f.Eval([]float64{x}, out[:]); math.Abs(out[0]-want) > 1e-9 {
-			t.Errorf("at %v: %v instead of %v", x, out[0], want)
-		}
-	}
 }
 
-// Samples of every size, also when the data end in the middle of one; other sizes do not exist (table 39).
+// Samples of every size, with no more data than they need; other sizes do not exist (table 39).
 func TestBitsPerSample(t *testing.T) {
-	data := make([]byte, 64)
+	data := make([]byte, 7*3*2*4)
 	rand.New(rand.NewSource(1)).Read(data)
 	for bits := range 40 {
-		st := &pdf.Stream{Raw: data[:61], Dict: pdf.Dict{"BitsPerSample": bits, "Size": pdf.Array{7, 3}}}
+		st := &pdf.Stream{Raw: data[:min((42*bits+7)/8, len(data))], Dict: pdf.Dict{"BitsPerSample": bits, "Size": pdf.Array{7, 3}}}
 		f := NuevasCaches().leerMuestreada(&pdf.Doc{}, st, []float64{0, 6, 0, 2}, []float64{0, 1, 0, 1})
 		if valid := slices.Contains([]int{1, 2, 4, 8, 12, 16, 24, 32}, bits); (f != nil) != valid {
 			t.Fatalf("%d bits: valid %v", bits, f != nil)
@@ -121,10 +115,7 @@ func TestBitsPerSample(t *testing.T) {
 		for i := range 42 {
 			v := 0.0
 			for b := i * bits; b < (i+1)*bits; b++ {
-				v *= 2
-				if b < 61*8 {
-					v += float64(data[b/8] >> (7 - b%8) & 1)
-				}
+				v = 2*v + float64(data[b/8]>>(7-b%8)&1)
 			}
 			var out [2]float64
 			f.Eval([]float64{float64(i / 2 % 7), float64(i / 14)}, out[:])

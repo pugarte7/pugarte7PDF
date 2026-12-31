@@ -184,7 +184,7 @@ const (
 	maxPilaPS    = 1000  // números en la pila; la norma pide 100
 )
 
-// analizarPS lee el programa. Devuelve el cuerpo del bloque exterior.
+// analizarPS lee el programa. Devuelve el cuerpo del bloque exterior, y false si no se entiende o no está entero.
 //
 // Los programas largos suelen repetir las mismas líneas: si una línea ya salió antes y solo abría y
 // cerraba sus propios bloques, se copian sus elementos (los bloques se comparten) en vez de volver a
@@ -269,7 +269,7 @@ func analizarPS(b []byte) ([]psItem, bool) {
 		case c == '}':
 			i++
 			if len(inicios) == 0 {
-				return sinVacia(plano), true
+				return sinVacia(plano), empezado
 			}
 			ini := inicios[len(inicios)-1]
 			inicios = inicios[:len(inicios)-1]
@@ -294,11 +294,7 @@ func analizarPS(b []byte) ([]psItem, bool) {
 		}
 		plano = append(plano, it)
 	}
-	if len(inicios) > 0 {
-		// Bloques sin cerrar: como antes, solo cuenta lo que había antes del primero de ellos.
-		plano = plano[:inicios[0]]
-	}
-	return sinVacia(plano), empezado
+	return nil, false // le falta el final
 }
 
 // elementoPS lee una palabra del programa: un operador o un número.
