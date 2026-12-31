@@ -913,10 +913,10 @@ func (it *Interprete) mascaraConRecorte() *Cobertura {
 	if rc.esRect() {
 		return it.gs.Mascara
 	}
-	if it.memoMasc.rc == rc && it.memoMasc.m == it.gs.Mascara {
+	cov := rc.cobertura() // y no rc, que se estrecha en el sitio
+	if it.memoMasc.rec == cov && it.memoMasc.m == it.gs.Mascara {
 		return it.memoMasc.res
 	}
-	cov := rc.cobertura()
 	res := &Cobertura{R: cov.R, A: append([]float32(nil), cov.A...)}
 	defer func() { res.rec = cov }()
 	if it.gs.Mascara != nil {
@@ -925,7 +925,7 @@ func (it *Interprete) mascaraConRecorte() *Cobertura {
 			res = &Cobertura{}
 		}
 	}
-	it.memoMasc.rc, it.memoMasc.m, it.memoMasc.res = rc, it.gs.Mascara, res
+	it.memoMasc.rec, it.memoMasc.m, it.memoMasc.res = cov, it.gs.Mascara, res
 	return res
 }
 

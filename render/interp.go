@@ -199,9 +199,7 @@ type Interprete struct {
 	}
 	// Última combinación de recorte y máscara suave (grupos cacheados).
 	memoMasc struct {
-		rc  *Recorte
-		m   *Cobertura
-		res *Cobertura
+		rec, m, res *Cobertura
 	}
 	// Interpretación por trozos (ver interpar.go). soloEstado: la pasada que solo lleva el estado, sin
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con

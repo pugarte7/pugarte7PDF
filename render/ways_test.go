@@ -285,6 +285,8 @@ func TestNarrowedClips(t *testing.T) {
 		{"box that shrinks", "0 0 m 1000 0 l 0 1000 l h W n 100 100 200 200 re 800 800 100 100 re W n q 1000 0 0 1000 0 0 cm /I1 Do Q",
 			"100 100 200 200 re W n q 1000 0 0 1000 0 0 cm /I1 Do Q"},
 		{"nothing left", curve + " W n 172 267 m 844 853 l W n q 1000 0 0 1000 0 0 cm /I1 Do Q", "n"},
+		{"group after another clip", curve + " W n q 2 0 0 2 100 100 cm /X7 Do Q 150 200 m 400 500 l 600 250 l W n 2 0 0 2 150 150 cm /X7 Do",
+			curve + " W n q 2 0 0 2 100 100 cm /X7 Do Q q 150 200 m 400 500 l 600 250 l W n 2 0 0 2 150 150 cm /X7 Do Q"},
 	} {
 		if n, worst := unlike(way{}.draw(t, c.same, 200), way{}.draw(t, c.content, 200)); worst > 1 {
 			t.Errorf("%s: %d values differ, up to %d levels", c.name, n, worst)
