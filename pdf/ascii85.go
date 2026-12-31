@@ -1,6 +1,9 @@
 package pdf
 
 import (
+	"bufio"
+	"encoding/binary"
+	"io"
 	"runtime"
 	"sync"
 )
@@ -162,4 +165,78 @@ func decode85(b []byte) []byte {
 		}
 	})
 	return out
+}
+
+// a85Reader undoes an ASCII85Decode little by little. It reads nothing past the group that completes what it is asked for: see
+// FilterEnd.
+type a85Reader struct {
+	r    *bufio.Reader
+	v    uint32 // the group being read
+	k    int    // and how many characters of it there are
+	pend []byte // what did not fit
+	end  bool
+}
+
+func (a *a85Reader) Read(out []byte) (int, error) {
+	n := copy(out, a.pend)
+	a.pend = a.pend[n:]
+	for n < len(out) && !a.end {
+		if a.k == 0 {
+			b, _ := a.r.Peek(max(1, a.r.Buffered()))
+			i, o := groups85(out[n:], b)
+			a.r.Discard(i)
+			if n += o; i > 0 {
+				continue
+			}
+		}
+		c, err := a.r.ReadByte()
+		t := class85[c]
+		switch {
+		case err != nil || t == end85 || t == zeros85 && a.k > 0:
+			a.end = true
+		case t == zeros85:
+			a.pend = make([]byte, 4)
+		case t == digit85:
+			a.v = a.v*85 + uint32(c-'!')
+			a.k++
+		}
+		if a.k == 5 || a.end && a.k > 1 {
+			for k := a.k; k < 5; k++ {
+				a.v = a.v*85 + 84
+			}
+			a.pend = binary.BigEndian.AppendUint32(nil, a.v)[:a.k-1]
+			a.v, a.k = 0, 0
+		}
+		m := copy(out[n:], a.pend)
+		a.pend = a.pend[m:]
+		n += m
+	}
+	if n == 0 && len(out) > 0 {
+		return 0, io.EOF
+	}
+	return n, nil
+}
+
+// groups85 decodes the groups b starts with that are whole, with nothing in between, and fit in out: nearly all of them. It
+// returns how much it reads and how much it writes.
+func groups85(out, b []byte) (i, o int) {
+	for i < len(b) && o+4 <= len(out) {
+		q := out[o : o+4 : o+4]
+		if b[i] == 'z' {
+			q[0], q[1], q[2], q[3] = 0, 0, 0, 0
+			i, o = i+1, o+4
+			continue
+		}
+		if i+5 > len(b) {
+			break
+		}
+		g := b[i : i+5 : i+5]
+		a, b, c, d, e := g[0]-'!', g[1]-'!', g[2]-'!', g[3]-'!', g[4]-'!'
+		if a >= 85 || b >= 85 || c >= 85 || d >= 85 || e >= 85 {
+			break
+		}
+		binary.BigEndian.PutUint32(q, ((uint32(a)*85+uint32(b))*85+uint32(c))*(85*85)+uint32(d)*85+uint32(e))
+		i, o = i+5, o+4
+	}
+	return
 }

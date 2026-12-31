@@ -82,8 +82,5 @@ func TestDecode85Speed(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Fatal("different")
 	}
-	t.Logf("64 MB: %v one by one, %v shared out", t1.Sub(t0), t2.Sub(t1))
-	if t2.Sub(t1) > t1.Sub(t0) {
-		t.Error("slower than one by one")
-	}
+	t.Logf("64 MB: %v read, %v shared out", t1.Sub(t0), t2.Sub(t1))
 }

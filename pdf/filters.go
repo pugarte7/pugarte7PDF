@@ -405,58 +405,6 @@ func (h *hexReader) Read(out []byte) (int, error) {
 	return n, nil
 }
 
-type a85Reader struct {
-	r    *bufio.Reader
-	pend []byte
-	fin  bool
-}
-
-func (a *a85Reader) Read(out []byte) (int, error) {
-	for len(a.pend) == 0 {
-		if a.fin {
-			return 0, io.EOF
-		}
-		var grupo [5]byte
-		k := 0
-		for k < 5 {
-			c, err := a.r.ReadByte()
-			t := class85[c]
-			if err != nil || t == end85 || t == zeros85 && k > 0 {
-				a.fin = true
-				break
-			}
-			if t == zeros85 {
-				a.pend = append(a.pend, 0, 0, 0, 0)
-				break
-			}
-			if t == blank85 {
-				continue
-			}
-			grupo[k] = c - '!'
-			k++
-		}
-		if k == 0 {
-			continue
-		}
-		n := k
-		for ; k < 5; k++ {
-			grupo[k] = 84
-		}
-		v := uint32(0)
-		for _, g := range grupo {
-			v = v*85 + uint32(g)
-		}
-		b := []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
-		if n < 5 {
-			b = b[:n-1]
-		}
-		a.pend = append(a.pend, b...)
-	}
-	c := copy(out, a.pend)
-	a.pend = a.pend[c:]
-	return c, nil
-}
-
 type rlReader struct {
 	r    *bufio.Reader
 	pend []byte
