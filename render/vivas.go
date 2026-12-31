@@ -2,8 +2,6 @@ package render
 
 import (
 	"slices"
-
-	"gopdf/pdf"
 )
 
 // Operadores vivos de un trozo.
@@ -254,15 +252,15 @@ func (it *Interprete) valenVivas(t *fichas) bool {
 	return true
 }
 
-// espaciosVivos dice si existen los espacios de los cs y CS vivos de t: uno que no existe deja el color que hubiera, y lo que
-// lo ponía se ha dado por muerto.
+// espaciosVivos dice si valen los espacios de los cs y CS vivos de t: uno que no vale deja el color que hubiera, y lo que lo
+// ponía se ha dado por muerto.
 func (it *Interprete) espaciosVivos(t *fichas, b []byte) bool {
 	for _, j := range t.vivas {
 		o := t.ops[j]
 		if c := claseDe[uint8(o.cod)]; c != clEspRell && c != clEspTrazo || uint8(o.cod>>8) == 0 {
 			continue
 		}
-		if x := t.operandoOtro(b, int(o.x)-1); x.t == tNombre && !it.c.hayEspacio(it.doc, pdf.Name(x.s), it.recursos) {
+		if x := t.operandoOtro(b, int(o.x)-1); it.espacioDe(&x) == nil {
 			return false
 		}
 	}

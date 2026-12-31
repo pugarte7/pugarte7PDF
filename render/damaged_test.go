@@ -75,3 +75,25 @@ func TestListOfOneFunction(t *testing.T) {
 		t.Errorf("%v instead of %v", direct, want)
 	}
 }
+
+// A colour space that cannot be understood is not one: cs leaves the colour as it was, and images and shadings with it are not painted.
+// A soft mask still counts: it can only be gray.
+func TestUnusableSpaces(t *testing.T) {
+	const page = "0 1 0 rg 0 0 100 100 re f "
+	green := [3]int{0, 255, 0}
+	for _, space := range []string{"/Nope", "[/Nope]", "[]", "3", "/Lab", "[/ICCBased null]", "[/ICCBased 8 0 R]", "[/ICCBased 9 0 R]",
+		"[/Indexed /DeviceRGB 255]", "[/Indexed /Nope 1 <FF00000000FF>]", "[/Indexed [/Indexed /DeviceRGB 1 <FF00000000FF>] 1 <0100>]", "[/Indexed /Pattern 1 <0100>]",
+		"[/Separation /T /DeviceRGB]", "[/Separation /T /Nope " + plainRed + "]", "[/Separation /T /Pattern " + plainRed + "]", "[/DeviceN [] /DeviceRGB " + plainRed + "]"} {
+		resources := "/ColorSpace << /X " + space + " >> /XObject << /I 7 0 R /J 10 0 R >> /Shading << /S << /ShadingType 2 /ColorSpace " + space +
+			" /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1 >> >> >>"
+		image := stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace "+space, "\xff\x00\x00")
+		for _, content := range []string{"/X cs 0 0 100 100 re f", "0 1 0 RG /X CS 200 w 0 0 m 100 100 l S", "q 100 0 0 100 0 0 cm /I Do Q", "/S sh", "q 100 0 0 100 0 0 cm /J Do Q",
+			"q 100 0 0 100 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /X /F /AHx ID FF0000> EI Q"} {
+			if v := puntoDe(t, 50, 50, resources, page+content, image, stream("/N 2", "xx"), stream("", "xx"),
+				stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 11 0 R", "\xff\x00\x00"),
+				stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace "+space, "\x00")); !pareceA(v, green) {
+				t.Errorf("%s, %s: %v instead of %v", space, content, v, green)
+			}
+		}
+	}
+}

@@ -398,7 +398,7 @@ func (l *lectorEspacio) dispositivo(e EspacioColor, nombre pdf.Name) EspacioColo
 	}
 	s := l.c.espacio(l.d, o, nil)
 	switch s.(type) {
-	case esLab, *esIndexado, esPatron:
+	case nil, esLab, *esIndexado, esPatron:
 		return e
 	}
 	if s.N() != e.N() {
@@ -418,9 +418,11 @@ func (l *lectorEspacio) nombrado(n pdf.Name) (any, bool) {
 	return o, ok
 }
 
+// leer da el espacio que describe o, o nil si no se entiende. Con uno así ningún lector pinta una imagen ni un sombreado, y cs y CS
+// no hacen nada.
 func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 	if prof > 10 {
-		return esRGB{}
+		return nil
 	}
 	d := l.d
 	switch v := d.Resolver(o).(type) {
@@ -436,6 +438,8 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 			return l.dispositivo(esRGB{}, "DefaultRGB")
 		case "DeviceCMYK", "CMYK":
 			return l.dispositivo(esCMYK{}, "DefaultCMYK")
+		case "CalGray":
+			return esGray{}
 		case "CalRGB":
 			return esRGB{}
 		case "Pattern":
@@ -443,7 +447,7 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 		}
 	case pdf.Array:
 		if len(v) == 0 {
-			return esGray{}
+			return nil
 		}
 		switch nombre := d.Nombre(v[0]); nombre {
 		case "DeviceGray", "G":
@@ -452,6 +456,7 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 			if len(v) > 1 {
 				return leerCal(d, v[1], 1)
 			}
+			return esGray{}
 		case "DeviceRGB", "RGB":
 			return l.dispositivo(esRGB{}, "DefaultRGB")
 		case "CalRGB":
@@ -469,16 +474,20 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 		case "ICCBased":
 			if len(v) > 1 {
 				if s := d.Str(v[1]); s != nil {
-					e := l.conPerfil(s, prof)
-					return deICC(e, numsHasta(d, s.Dict["Range"], 2*e.N()))
+					if e := l.conPerfil(s, prof); e != nil {
+						return deICC(e, numsHasta(d, s.Dict["Range"], 2*e.N()))
+					}
 				}
 			}
-			return esRGB{}
 		case "Indexed", "I":
 			if len(v) < 4 {
-				return esGray{}
+				return nil
 			}
 			base := l.leer(v[1], prof+1)
+			switch base.(type) {
+			case nil, *esIndexado, esPatron:
+				return nil
+			}
 			hi, _ := pdf.Int(d.Resolver(v[2]))
 			// La tabla se recuerda con el espacio: solo lo que se puede usar de ella.
 			hi = min(max(hi, 0), 255)
@@ -493,13 +502,17 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 			return &esIndexado{base: base, hival: hi, tabla: tabla}
 		case "Separation", "DeviceN":
 			if len(v) < 4 {
-				return esGray{}
+				return nil
 			}
 			tintas := []any{v[1]}
 			if nombre == "DeviceN" {
 				tintas = d.Arr(v[1])
 			}
-			e := &esSeparacion{n: max(len(tintas), 1), alt: l.leer(v[2], prof+1), f: l.c.funcion(d, v[3]), ninguno: len(tintas) > 0}
+			alt := l.leer(v[2], prof+1)
+			if _, ok := alt.(esPatron); ok || alt == nil || len(tintas) == 0 {
+				return nil
+			}
+			e := &esSeparacion{n: len(tintas), alt: alt, f: l.c.funcion(d, v[3]), ninguno: true}
 			for _, t := range tintas {
 				e.ninguno = e.ninguno && d.Nombre(t) == "None"
 			}
@@ -515,10 +528,11 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 			return esPatron{}
 		}
 	}
-	return esGray{}
+	return nil
 }
 
-// conPerfil da el espacio con que se pinta un ICCBased: el del perfil s o, si no se entiende, el alternativo o el de dispositivo.
+// conPerfil da el espacio con que se pinta un ICCBased: el del perfil s o, si no se entiende, el alternativo o el de dispositivo. nil
+// si ni siquiera dice de cuántos componentes es.
 func (l *lectorEspacio) conPerfil(s *pdf.Stream, prof int) EspacioColor {
 	n, _ := pdf.Int(l.d.Resolver(s.Dict["N"]))
 	if e := l.c.espacioICC(l.d, s, n); e != nil {
@@ -527,17 +541,19 @@ func (l *lectorEspacio) conPerfil(s *pdf.Stream, prof int) EspacioColor {
 	if alt := s.Dict["Alternate"]; alt != nil {
 		// Si no cuadra con /N (o se refiere a sí mismo), manda /N.
 		otro := lectorEspacio{c: l.c, d: l.d} // no es de los que cambian los recursos
-		if e := otro.leer(alt, prof+1); e.N() == n || n != 1 && n != 3 && n != 4 {
+		if e := otro.leer(alt, prof+1); e != nil && (e.N() == n || n != 1 && n != 3 && n != 4) {
 			return e
 		}
 	}
 	switch n {
 	case 1:
 		return esGray{}
+	case 3:
+		return esRGB{}
 	case 4:
 		return esCMYK{}
 	}
-	return esRGB{}
+	return nil
 }
 
 // funcInversa: 1 - x (para la separación /All).

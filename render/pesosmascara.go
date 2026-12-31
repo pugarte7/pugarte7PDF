@@ -144,7 +144,9 @@ func (it *Interprete) opacidades(s *pdf.Stream, explicita bool) (bpc int, t *[25
 	}
 	var esp EspacioColor = esGray{}
 	if cs := d.Resolver(s.Dict["ColorSpace"]); cs != nil {
-		esp = it.c.espacio(d, cs, nil) // sin los recursos: ver decodificar
+		if e := it.c.espacio(d, cs, nil); e != nil { // sin los recursos: ver decodificar
+			esp = e
+		}
 	}
 	bpc, _ = pdf.Int(d.Resolver(s.Dict["BitsPerComponent"]))
 	if foto || bpc <= 0 {

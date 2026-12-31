@@ -583,7 +583,9 @@ func (it *Interprete) octetosImagen(s *pdf.Stream) int {
 	}
 	bits, _ := pdf.Int(it.doc.Resolver(s.Dict["BitsPerComponent"]))
 	if cs := it.doc.Resolver(s.Dict["ColorSpace"]); cs != nil {
-		bits *= max(it.c.espacio(it.doc, cs, it.recursos).N(), 1)
+		if e := it.c.espacio(it.doc, cs, it.recursos); e != nil {
+			bits *= max(e.N(), 1)
+		}
 	}
 	return min(w*h*max(bits, 1)/8, maxImagenEntera)
 }
@@ -661,7 +663,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if cso != nil {
 			esp = it.c.espacio(d, abreviaturaEspacio(cso), recursos)
 		}
-		if sinColor(esp) {
+		if esp == nil || sinColor(esp) {
 			return nil
 		}
 	}
@@ -922,9 +924,13 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			gm = g // los mismos píxeles
 		}
 		gm.prestada = true
-		m := m
+		m, suyo := m, sinMascaras(d, m.Dict)
+		if cs := d.Resolver(suyo["ColorSpace"]); cs != nil && it.c.espacio(d, cs, nil) == nil {
+			suyo = maps.Clone(suyo)
+			suyo["ColorSpace"] = pdf.Name("DeviceGray") // el que tiene que ser (tabla 145)
+		}
 		// Sin recursos: sus muestras son opacidades, y /DefaultGray no las cambia.
-		mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, pdf.Dict{}, repetida) })
+		mascara = aLaVez(func() *imagenDec { return it.decodificar(m, suyo, gm, pdf.Dict{}, repetida) })
 	}
 	if m != nil && (mw != w || mh != h) {
 		leerMascara() // a la vez que el color: no dependen una del otro
@@ -1613,7 +1619,11 @@ func (it *Interprete) largoEnLinea(dic pdf.Dict) int {
 		if cs == nil {
 			return -1
 		}
-		n = it.c.espacio(it.doc, abreviaturaEspacio(cs), it.recursos).N()
+		e := it.c.espacio(it.doc, abreviaturaEspacio(cs), it.recursos)
+		if e == nil {
+			return -1
+		}
+		n = e.N()
 	}
 	if !medible(w, h) || bpc <= 0 || bpc > 16 {
 		return -1
