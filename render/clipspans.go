@@ -693,7 +693,7 @@ func (rc *Recorte) cobertura() *Cobertura {
 
 // esRect: el recorte es exactamente el rectángulo R.
 func (rc *Recorte) esRect() bool {
-	return rc == nil || (rc.tr == nil && rc.Cov == nil && rc.marco == nil)
+	return rc == nil || rc.tr == nil && rc.marco == nil && rc.Cov == nil // Cov, la última: en los otros la pone cualquier hilo
 }
 
 // recortarTramos interseca el recorte con el trazado actual usando intervalos. Devuelve falso si el

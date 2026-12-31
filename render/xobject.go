@@ -46,6 +46,9 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	}
 	gs.recCortado = false // solo cuenta para it, y su recorte puede no estar aquí
 	it.vaciarPend()
+	if it.dest.grab != nil { // puede que pinte más tarde, y con el recorte de ahora
+		compartirRecorte(gs.Rec)
+	}
 	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, llama: it, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos, soloForma: it.soloForma, soloAlfa: it.soloAlfa,
 		soloEstado: it.soloCopias, soloCopias: it.soloCopias, previas: it.previas}
 	if h.vivos = it.vivos; dest == it.dest {
@@ -58,7 +61,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	if it.puntos > 0 {
 		h.covs = it.covs // en un azulejo, lo de dentro de los grupos acaba también con él
 	}
-	h.activos, h.trabajo = it.activos, it.trabajo
+	h.activos, h.trabajo, h.mascaras = it.activos, it.trabajo, it.mascaras
 	if recursos["Pattern"] != nil {
 		h.inicio = &inicioContenido{gs: gs}
 	}
@@ -168,13 +171,12 @@ func (it *Interprete) porFranjas(s *pdf.Stream, lim IRect, dibujar func(lim IRec
 	}
 }
 
-// trabajoPagina: lo gastado en una página (o en una banda), los contenidos que ya se han ejecutado dentro de otros y las máscaras.
+// trabajoPagina: lo gastado en una página (o en una banda) y los contenidos que ya se han ejecutado dentro de otros.
 type trabajoPagina struct {
-	gastado  atomic.Int64
-	negados  atomic.Int64 // ver negar
-	vistos   sync.Map
-	mascaras memoMascaras
-	guiones  atomic.Pointer[ultimosGuiones] // ver huella
+	gastado atomic.Int64
+	negados atomic.Int64 // ver negar
+	vistos  sync.Map
+	guiones atomic.Pointer[ultimosGuiones] // ver huella
 }
 
 // repite dice si lo que se está ejecutando es una repetición (ver activo).
@@ -405,7 +407,7 @@ type mascHecha struct {
 	vez int // la última que se pidió
 }
 
-// memoMascaras: las máscaras de una página, de una banda o de un azulejo. Un contenido las elige una y otra vez, y con máscaras dentro
+// memoMascaras: las máscaras de una página, de una banda, de un azulejo o de una copia. Un contenido las elige una y otra vez, y con máscaras dentro
 // de máscaras cada nivel que usa dos multiplicaría por dos el trabajo de todos los de dentro.
 type memoMascaras struct {
 	mu      sync.Mutex
@@ -438,8 +440,7 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 			k.tr = reflect.ValueOf(sm).Pointer()
 		}
 	}
-	t := it.trabajo
-	m := &t.mascaras
+	t, m := it.trabajo, it.mascaras
 	m.mu.Lock()
 	m.vez++
 	if h := m.hechas[k]; h != nil {
@@ -938,10 +939,10 @@ func (it *Interprete) mascaraConRecorte() *Cobertura {
 	if rc.esRect() {
 		return it.gs.Mascara
 	}
-	if it.memoMasc.rc == rc && it.memoMasc.m == it.gs.Mascara {
+	cov := rc.cobertura() // y no rc, que se estrecha en el sitio
+	if it.memoMasc.rec == cov && it.memoMasc.m == it.gs.Mascara {
 		return it.memoMasc.res
 	}
-	cov := rc.cobertura()
 	res := &Cobertura{R: cov.R, A: append([]float32(nil), cov.A...)}
 	defer func() { res.rec = cov }()
 	if it.gs.Mascara != nil {
@@ -950,7 +951,7 @@ func (it *Interprete) mascaraConRecorte() *Cobertura {
 			res = &Cobertura{}
 		}
 	}
-	it.memoMasc.rc, it.memoMasc.m, it.memoMasc.res = rc, it.gs.Mascara, res
+	it.memoMasc.rec, it.memoMasc.m, it.memoMasc.res = cov, it.gs.Mascara, res
 	return res
 }
 

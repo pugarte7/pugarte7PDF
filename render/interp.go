@@ -159,9 +159,11 @@ type Interprete struct {
 	prof    int
 	activos *activo        // ver entrar
 	trabajo *trabajoPagina // ver gastar
-	enGlifo bool           // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
-	c       *Caches
-	txt     textoActivo
+	// mascaras: las ya hechas. Las sueltan todas a la vez (ver soltarMarcos), así que solo son de los que acaban juntos.
+	mascaras *memoMascaras
+	enGlifo  bool // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
+	c        *Caches
+	txt      textoActivo
 	// Para grupos de transparencia: el lienzo donde está todo el dispositivo.
 	pagina IRect
 	// borde: dónde acaba la página en dest, en píxeles (ver escalas), o cero si dest no es el lienzo de la página.
@@ -201,9 +203,7 @@ type Interprete struct {
 	}
 	// Última combinación de recorte y máscara suave (grupos cacheados).
 	memoMasc struct {
-		rc  *Recorte
-		m   *Cobertura
-		res *Cobertura
+		rec, m, res *Cobertura
 	}
 	// Interpretación por trozos (ver interpar.go). soloEstado: la pasada que solo lleva el estado, sin
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con
@@ -240,7 +240,7 @@ const maxPila = 1 << 18
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(trabajoPagina), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(trabajoPagina), mascaras: new(memoMascaras), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	return it
@@ -322,7 +322,7 @@ func (it *Interprete) soltarMarcos() {
 		}
 		it.covs.l = nil
 	}
-	it.trabajo.mascaras.soltar()
+	it.mascaras.soltar()
 }
 
 func estadoInicial(ctm Matriz, rec *Recorte) Estado {
@@ -1667,6 +1667,11 @@ func (it *Interprete) recortar(parImpar bool) {
 	it.liso.vale = false
 	if rc := it.gs.Rec; it.gs.recCortado && (rc.tr != nil || rc.marco != nil) {
 		it.recorteCortado = true
+		// En secuencia se estrecharía en el sitio, pero aún lo tiene algo grabado (o es de otro trozo): se estrecha otro igual.
+		it.gs.Rec = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, padre: rc}
+		if p := it.pend; p != nil && p.rc == rc {
+			p.rc = it.gs.Rec
+		}
 	}
 	it.gs.recCortado = false
 	lim := it.dest.R

@@ -101,8 +101,9 @@ func TestKeepAndAddPoints(t *testing.T) {
 	}
 }
 
-// copiesPage: a page of 100 x 100 with /X, seven levels of four blended copies each that end in a white square, and content.
-func copiesPage(t *testing.T, content string) (*pdf.Doc, *pdf.Pagina) {
+// copiesPage: a page of 100 x 100 with /X, seven levels of four blended copies each that end in a white square, and content. The extra
+// objects go from number 13 on.
+func copiesPage(t *testing.T, content string, extra ...string) (*pdf.Doc, *pdf.Pagina) {
 	t.Helper()
 	group := func(inside int) string {
 		c := ""
@@ -115,7 +116,7 @@ func copiesPage(t *testing.T, content string) (*pdf.Doc, *pdf.Pagina) {
 	for i := range 7 {
 		objs = append(objs, group(5+i))
 	}
-	d := pdfAnotaciones(t, "", objs...)
+	d := pdfAnotaciones(t, "", append(objs, extra...)...)
 	p, err := d.Pagina(1)
 	if err != nil {
 		t.Fatal(err)
@@ -259,6 +260,28 @@ func TestAfterCopies(t *testing.T) {
 		}
 		if edge := at(img, 5, 50); strings.HasPrefix(c.content, "10") != (edge == "[255 255 255]") && !strings.Contains(c.content, "/D") {
 			t.Errorf("%s: %s out of the clip", c.content, edge)
+		}
+	}
+}
+
+// What a copy uses is let go of when it is done, but not the masks of the group it is for: here, in the cell of a pattern.
+func TestMaskWhileCopying(t *testing.T) {
+	defer func(v int) { ladoPuntosFijo = v }(ladoPuntosFijo)
+	ladoPuntosFijo = 8
+	d, p := copiesPage(t, "/X Do 1 g 0 0 100 100 re f /Y Do /Y Do",
+		form("/BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>", "1 g 0 0 50 100 re f"),
+		"<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 20 /YStep 20 /Resources << /XObject << /X 12 0 R >> >> /Length 24 >>\nstream\n.19 0 0 .19 0 0 cm /X Do\nendstream",
+		form("/BBox [0 0 100 100] /Group << /S /Transparency /I true >> /Resources << /Pattern << /P 14 0 R >> /ExtGState << /S << /SMask << /S /Luminosity /G 13 0 R >> >> >> >>",
+			"/S gs /Pattern cs /P scn 0 0 100 100 re f"))
+	p.Recursos["XObject"].(pdf.Dict)["Y"] = pdf.Ref{N: 15}
+	cs := NuevasCaches()
+	img := DibujarPagina(d, p, 100, 100, cs)
+	if len(cs.copias) == 0 {
+		t.Fatal("not drawn point by point")
+	}
+	for _, x := range []int{25, 75} { // the mask lets the left half through
+		if got := fmt.Sprint(img[3*(51*100+x):][:3]); (got == "[255 255 255]") != (x == 75) {
+			t.Errorf("%s at %d", got, x)
 		}
 	}
 }

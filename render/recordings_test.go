@@ -17,7 +17,8 @@ func drawInPieces(t *testing.T, resources, content string, piece, limit int, obj
 	t.Helper()
 	oldU, oldMin, oldMax, oldLimit := umbralLexPar, trozoMin, trozoMax, maxGrabado
 	umbralLexPar, trozoMin, trozoMax = 1<<16, piece, piece
-	maxGrabado, picoGrabado = limit, 0
+	maxGrabado = limit
+	picoGrabado.Store(0)
 	defer func() { umbralLexPar, trozoMin, trozoMax, maxGrabado = oldU, oldMin, oldMax, oldLimit }()
 	d, p := docOf(t, resources, append([][2]string{{"", content}}, objs...)...)
 	pieces := cuentaInterPar.Load()
@@ -25,7 +26,7 @@ func drawInPieces(t *testing.T, resources, content string, piece, limit int, obj
 	if cuentaInterPar.Load() == pieces {
 		t.Fatal("not interpreted in pieces")
 	}
-	return out, picoGrabado
+	return out, int(picoGrabado.Load())
 }
 
 // A piece that records too much stops while it does, not when it is finished: a few MB of content may give GBs.

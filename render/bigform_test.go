@@ -184,22 +184,23 @@ func TestRecordedPiecesHaveALimit(t *testing.T) {
 	var want []byte
 	for _, limit := range []int{1 << 40, 2 << 20, 0} {
 		d, p := docOf(t, "/ExtGState << /Half << /CA .5 >> >>", [2]string{"", b.String()})
-		maxGrabado, picoGrabado = limit, 0
+		maxGrabado = limit
+		picoGrabado.Store(0)
 		before := cuentaInterPar.Load()
 		out := DibujarPagina(d, p, 300, 300, NuevasCaches())
 		if cuentaInterPar.Load() == before {
 			t.Fatal("not interpreted in pieces")
 		}
-		t.Logf("limit %d MB: up to %.1f MB recorded", limit>>20, float64(picoGrabado)/(1<<20))
+		t.Logf("limit %d MB: up to %.1f MB recorded", limit>>20, float64(picoGrabado.Load())/(1<<20))
 		if want == nil {
 			want = out
-			if picoGrabado < 18<<20 {
-				t.Errorf("only %d bytes were waiting: nothing is tested", picoGrabado)
+			if picoGrabado.Load() < 18<<20 {
+				t.Errorf("only %d bytes were waiting: nothing is tested", picoGrabado.Load())
 			}
 		} else if !bytes.Equal(want, out) {
 			t.Errorf("limit %d: another drawing", limit)
-		} else if picoGrabado > limit+12<<20 {
-			t.Errorf("limit %d: %d bytes recorded", limit, picoGrabado)
+		} else if picoGrabado.Load() > int64(limit+12<<20) {
+			t.Errorf("limit %d: %d bytes recorded", limit, picoGrabado.Load())
 		}
 	}
 }
@@ -265,19 +266,20 @@ func TestHeavyPieceHasALimit(t *testing.T) {
 		for _, limit := range []int{1 << 40, 2 << 20} {
 			d, p := docOf(t, "/ExtGState << /H << /ca .5 >> >> /XObject << /X 5 0 R >>", [2]string{"", b.String()},
 				[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /I true >> ", "0 0 1 rg 0 0 200 200 re f 1 0 0 rg 100 100 200 200 re f"})
-			maxGrabado, picoGrabado = limit, 0
+			maxGrabado = limit
+			picoGrabado.Store(0)
 			before := cuentaInterPar.Load()
 			out := DibujarPagina(d, p, 200, 200, NuevasCaches())
 			if cuentaInterPar.Load() == before {
 				t.Fatal("not interpreted in pieces")
 			}
-			t.Logf("%s, limit %d MB: up to %.1f MB recorded", name, limit>>20, float64(picoGrabado)/(1<<20))
+			t.Logf("%s, limit %d MB: up to %.1f MB recorded", name, limit>>20, float64(picoGrabado.Load())/(1<<20))
 			if want == nil {
 				want = out
 			} else if !bytes.Equal(want, out) {
 				t.Errorf("%s, limit %d: another drawing", name, limit)
-			} else if picoGrabado > 8*limit {
-				t.Errorf("%s, limit %d: %d bytes recorded", name, limit, picoGrabado)
+			} else if picoGrabado.Load() > int64(8*limit) {
+				t.Errorf("%s, limit %d: %d bytes recorded", name, limit, picoGrabado.Load())
 			}
 		}
 	}

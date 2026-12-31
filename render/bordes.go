@@ -56,8 +56,11 @@ func (rec *Cobertura) bordes() *fondoBorde {
 	f := rec.fb
 	f.una.Do(func() {
 		w, h := rec.R.W(), rec.R.H()
-		llenas := nuevasFilasLlenas(rec).x
 		f.ini = make([]int32, h+1)
+		if h == 0 {
+			return // un recorte en el que no queda nada
+		}
+		llenas := nuevasFilasLlenas(rec).x
 		ext := make([][2]int32, h) // columnas primera y última con algo
 		trozos := make([][]int32, h)
 		paralelo(0, h, w*h/4, func(ya, yb int) {

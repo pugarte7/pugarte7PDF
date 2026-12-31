@@ -3,6 +3,7 @@ package render
 import (
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 )
 
@@ -47,5 +48,25 @@ func TestTeselaFiltrada(t *testing.T) {
 		if dif > 0.01 {
 			t.Errorf("girada %v: se apartan %v de media", ang, dif)
 		}
+	}
+}
+
+// Filtrar otra vez la misma tesela da lo mismo hasta el último bit.
+func TestTeselaFiltradaIgual(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	const lado, n = 4, 4
+	px := make([]float32, 4*lado*n*lado*n)
+	for i := range px {
+		px[i] = r.Float32()
+	}
+	s, c := math.Sincos(0.4)
+	var antes []float32
+	for range 20 {
+		f := &fuenteTesela{t: &tesela{w: lado * n, h: lado * n, px: px}, inv: Matriz{c, s, -s, c, 0, 0}, xs: lado, ys: lado, n: n}
+		px := f.filtrar().px
+		if antes != nil && !slices.Equal(antes, px) {
+			t.Fatal("cambia de una vez a otra")
+		}
+		antes = px
 	}
 }

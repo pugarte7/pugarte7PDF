@@ -227,8 +227,8 @@ func (it *Interprete) readCell(p *Patron, col *Color, pt int) *cellShapes {
 	c.units = units
 	r := &cellRecorder{}
 	i := it.celda(p, col, pt, &Lienzo{R: IRect{0, 0, cellUnits, cellUnits}}, flat, nil)
-	i.enCopia, i.recorder = true, r
-	i.Ejecutar(content)
+	i.enCopia, i.recorder, i.cont = true, r, content
+	i.ejecutarSeguido(content) // never in pieces, whatever their size: there is no canvas to put them together
 	if r.failed {
 		return c
 	}
