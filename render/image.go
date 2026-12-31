@@ -9,6 +9,7 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopdf/pdf"
@@ -89,6 +90,11 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	borde := ctm
 	if img.exacta && it.sinPareja(s) {
 		borde = bordeSuave(exacta, ctm, pix, it.pagina)
+	}
+	if !img.blanda { // through it, a pixel covered twice would show
+		if b := it.coverSeams(ctm); b != ctm {
+			borde, lim = b, it.limite().Interseca(Rect{0, 0, 1, 1}.Transformar(b).Pixeles())
+		}
 	}
 	it.dibujarImagen(img, ctm, borde, lim, pix)
 }
@@ -1153,11 +1159,12 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		img.conMascara, img.blanda = true, opacidadJPX(d, dic) != 0
 	} else if mascara != nil {
 		if m := mascara(); m != nil {
-			if img.conMascara, img.blanda = true, !esStencil; mate == nil && (tx.propias || ty.propias || !m.exacta) {
+			if img.conMascara = true; mate == nil && (tx.propias || ty.propias || !m.exacta) {
 				img.aparte = newMaskGrid(m, tx, ty, esStencil)
 			} else {
 				img.ponerMascara(m, tx, ty, esStencil)
 			}
+			img.blanda = !esStencil && (img.aparte != nil || !img.opaca) // si no, no tapa nada
 			if mate != nil && !quitado {
 				img.quitarMate(mateRGB)
 			}
@@ -1363,7 +1370,6 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
 // ponerMascara multiplica el alfa de la imagen, que tiene las salidas tx x ty, por el de la máscara m. Si m no está ya repartida en
 // ellas, a cada una le toca la media de su trozo.
 func (img *imagenDec) ponerMascara(m *imagenDec, tx, ty ejeMascara, esStencil bool) {
-	img.opaca = false
 	canal := 0 // gris
 	if esStencil {
 		canal = 3 // ya invertido: 1 donde se pinta
@@ -1387,16 +1393,25 @@ func (img *imagenDec) ponerMascara(m *imagenDec, tx, ty ejeMascara, esStencil bo
 			}
 		}
 	}
+	var tapa atomic.Bool
 	paralelo(0, ty.n, tx.n*ty.n, func(ya, yb int) {
 		a := make([]float32, tx.n)
+		menor := float32(1)
 		for y := ya; y < yb; y++ {
 			opacidades(y, a)
 			o := img.px[4*y*tx.n:][:4*tx.n]
 			for x, v := range a {
 				o[4*x+3] *= v
+				menor = min(menor, v)
 			}
 		}
+		if menor < 1 {
+			tapa.Store(true)
+		}
 	})
+	if tapa.Load() {
+		img.opaca = false
+	}
 	poolPix.guardar(m.px) // nadie más la tiene
 }
 
@@ -1545,7 +1560,9 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			}
 		}
 		if img := it.decodificar(st, dic, g, it.recursos, false); img != nil {
-			it.dibujarImagen(img, ctm, ctm, lim, pix)
+			borde := it.coverSeams(ctm)
+			lim = it.limite().Interseca(Rect{0, 0, 1, 1}.Transformar(borde).Pixeles())
+			it.dibujarImagen(img, ctm, borde, lim, pix)
 		}
 	}
 	return fin + 2
