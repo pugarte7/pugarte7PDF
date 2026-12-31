@@ -1092,7 +1092,7 @@ func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte) bool {
 			}
 			i++
 		} else {
-			cid, n := f.cm.siguiente(s[i:])
+			cid, n := f.codigo(s[i:])
 			v := f.letraDiminuta(cid)
 			l = &v
 			if n == 1 && s[i] == 32 {

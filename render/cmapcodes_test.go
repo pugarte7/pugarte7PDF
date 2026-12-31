@@ -147,6 +147,24 @@ func TestNotdefMappings(t *testing.T) {
 	}
 }
 
+// Letters too small to show their shapes advance like the others: here, as the notdef mapping of codes whose glyph is missing.
+func TestNotdefWidthOfTinyText(t *testing.T) {
+	const cmap = "1 begincodespacerange <00> <FF> endcodespacerange 2 begincidchar <41> 60000 <42> 1 endcidchar 1 beginnotdefrange <00> <FF> 2 endnotdefrange"
+	for _, size := range []int{1, 4} {
+		d, p := docOf(t, "/Font << /F 5 0 R >>",
+			[2]string{"", fmt.Sprintf("BT /F %d Tf 0 100 Td <%s> Tj /F 100 Tf <42> Tj ET", size, strings.Repeat("41", 200/size))},
+			[2]string{"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding 6 0 R /DescendantFonts [7 0 R] >>"},
+			[2]string{"/Type /CMap /CMapName /P", cmap},
+			[2]string{"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> " +
+				"/DW 500 /W [2 [2000]] /FontDescriptor << /Type /FontDescriptor /FontName /X /Flags 4 /FontFile2 8 0 R >> >>"},
+			[2]string{"/Filter /FlateDecode", deflated(montarTT(bars(3), 0))})
+		b := DibujarPagina(d, p, 1000, 1000, NuevasCaches())
+		if at := 3 * ((999-130)*1000 + 415); b[at] > 128 {
+			t.Errorf("size %d: the letter after them is not in its place", size)
+		}
+	}
+}
+
 // The file says which CMap it goes on from, and some writers do not repeat it in the dictionary, as 9.7.5.4 asks.
 func TestUseCMapInFile(t *testing.T) {
 	const own = " usecmap 1 begincidchar <0041> 9 endcidchar"
