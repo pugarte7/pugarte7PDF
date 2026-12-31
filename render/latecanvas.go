@@ -17,9 +17,7 @@ func (it *Interprete) cellCanvas(r IRect) *Lienzo {
 
 // Groups and masks may have the box of the page and paint very little. Their canvas is also late, until it is known which part of it is enough,
 // if it has at least minFitted pixels and what is painted on it does not take more than maxRecorded bytes.
-var minFitted = 1 << 15
-
-const maxRecorded = 1 << 18
+var minFitted, maxRecorded = 1 << 15, 1 << 18
 
 // fittedCanvas gives a canvas for a group or a mask. It starts transparent, or with what start puts in it.
 func (it *Interprete) fittedCanvas(r IRect, start func(c *Lienzo)) *Lienzo {

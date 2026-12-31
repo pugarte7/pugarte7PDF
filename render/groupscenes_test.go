@@ -988,13 +988,14 @@ var sceneWays = []struct {
 	}},
 	{"fitted canvases by pieces", func() { umbralLexPar, trozoMin, trozoMax, minFitted = 1, 48, 48, 0 }},
 	{"fitted canvases by strips", func() { maxNido, minFitted = 1<<17, 0 }},
+	{"fitted canvases that wake halfway", func() { minFitted, maxRecorded = 0, 1000 }},
 }
 
 func sceneWay(k int) (undo func()) {
-	a, b, c, d, e, f, g, h, i, j, l := minPixCopias, bytesBanda, maxPocosBandas, maxEstimadoBandas, umbralLexPar, trozoMin, trozoMax, maxNido, lateDepth, maxEnSitio, minFitted
+	a, b, c, d, e, f, g, h, i, j, l, m := minPixCopias, bytesBanda, maxPocosBandas, maxEstimadoBandas, umbralLexPar, trozoMin, trozoMax, maxNido, lateDepth, maxEnSitio, minFitted, maxRecorded
 	sceneWays[k].set()
 	return func() {
-		minPixCopias, bytesBanda, maxPocosBandas, maxEstimadoBandas, umbralLexPar, trozoMin, trozoMax, maxNido, lateDepth, maxEnSitio, minFitted = a, b, c, d, e, f, g, h, i, j, l
+		minPixCopias, bytesBanda, maxPocosBandas, maxEstimadoBandas, umbralLexPar, trozoMin, trozoMax, maxNido, lateDepth, maxEnSitio, minFitted, maxRecorded = a, b, c, d, e, f, g, h, i, j, l, m
 	}
 }
 
