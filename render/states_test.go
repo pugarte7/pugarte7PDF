@@ -61,3 +61,20 @@ func TestFixedColourInPieces(t *testing.T) {
 		}
 	}
 }
+
+// A segment needs a current point: without one it draws nothing, and does not go on from the path before.
+func TestNoCurrentPoint(t *testing.T) {
+	for _, content := range []string{
+		"0 0 l 1000 0 l 1000 1000 l f",
+		"0 1000 1000 1000 1000 0 c 0 0 l f",
+		"0 1000 1000 0 y f",
+		"0 0 m n 1000 0 l 1000 1000 l f",
+		"0 0 9 9 re f 0 1000 1000 0 v f",
+		"50 w 0 0 l 1000 1000 l S",
+	} {
+		d, _ := docOf(t, "", [2]string{"", "1 0 0 rg " + content})
+		if at := drawn(t, d, 100, 100); at(50, 50) != white || at(70, 60) != white {
+			t.Errorf("%s: %v and %v", content, at(50, 50), at(70, 60))
+		}
+	}
+}
