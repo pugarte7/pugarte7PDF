@@ -770,7 +770,10 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	} else if filtro == "JBIG2Decode" && s != nil {
 		if jb = it.c.leer(repetida, leidaClave{s, w, h, 1}, func() *imagenLeida {
-			return &imagenLeida{bits: leerJBIG2(d, s, w, h)}
+			if pag := leerJBIG2(d, s, w, h); pag != nil {
+				return &imagenLeida{bits: filasJBIG2(pag, w, h)}
+			}
+			return &imagenLeida{}
 		}).bits; jb == nil {
 			return nil
 		}

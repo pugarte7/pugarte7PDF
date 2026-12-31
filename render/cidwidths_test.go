@@ -1,6 +1,7 @@
 package render
 
 import (
+	"math"
 	"math/rand"
 	"testing"
 
@@ -89,6 +90,24 @@ func TestCIDMetrics(t *testing.T) {
 		for i := range 90 {
 			check(i)
 			check(maxCID - i)
+		}
+	}
+}
+
+// The letters of a font that takes the place of another are drawn as wide as /W says.
+func TestSubstituteWidths(t *testing.T) {
+	f := cidFont(&pdf.Doc{}, "Identity-H", pdf.Array{65, pdf.Array{400}, 66, 66, 800, 97, pdf.Array{400}}, nil)
+	g := cidFont(&pdf.Doc{}, "Identity-H", pdf.Array{65, pdf.Array{800}, 66, 66, 400, 97, pdf.Array{400}}, nil)
+	wide := func(f *Tipo, code int) float64 {
+		b := f.glifoDe(code).caja
+		return b.X1 - b.X0
+	}
+	for _, c := range []struct {
+		code int
+		want float64
+	}{{65, 2}, {66, 0.5}, {97, 1}} {
+		if got := wide(g, c.code) / wide(f, c.code); math.Abs(got-c.want) > 0.01 {
+			t.Errorf("glyph of %d: %.3f times as wide, want %v", c.code, got, c.want)
 		}
 	}
 }

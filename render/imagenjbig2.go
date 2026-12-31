@@ -6,9 +6,8 @@ import (
 	"io"
 )
 
-// leerJBIG2 decodifica una imagen JBIG2Decode (ISO 32000 7.4.7) de w x h muestras. Da solo lo que ocupa su página, que
-// /Width y /Height pueden decir lo que quieran, con el negro a 1: así lo que la página no cubre, blanco, son ceros.
-func leerJBIG2(d *pdf.Doc, s *pdf.Stream, w, h int) *filasBits {
+// leerJBIG2 decodifica una imagen JBIG2Decode (ISO 32000 7.4.7) de w x h muestras.
+func leerJBIG2(d *pdf.Doc, s *pdf.Stream, w, h int) *jbig2.Imagen {
 	r, err := d.Lector(s)
 	if err != nil {
 		return nil
@@ -22,10 +21,13 @@ func leerJBIG2(d *pdf.Doc, s *pdf.Stream, w, h int) *filasBits {
 			}
 		}
 	}
-	im, err := jbig2.Decodificar(raw, comunes, w, h)
-	if err != nil {
-		return nil
-	}
+	im, _ := jbig2.Decodificar(raw, comunes, w, h)
+	return im
+}
+
+// filasJBIG2 da las filas de una imagen de w x h muestras. Son solo las de su página, que /Width y /Height pueden decir lo que
+// quieran, con el negro a 1: así lo que la página no cubre, blanco, son ceros.
+func filasJBIG2(im *jbig2.Imagen, w, h int) *filasBits {
 	return &filasBits{w: min(w, im.W), h: min(h, im.H), ceros: true, de: im.Fila, ocupa: im.Octetos}
 }
 
