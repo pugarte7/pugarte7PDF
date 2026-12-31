@@ -707,6 +707,7 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 					col.r, col.g, col.b = pe.base.RGB(v)
 				}
 			}
+			it.makeTile(col)
 			return
 		}
 		// Búfer del intérprete, no de la pila: por la interfaz del espacio se escaparía, y serían 256 bytes

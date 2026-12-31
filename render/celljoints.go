@@ -23,7 +23,7 @@ func (c *Lienzo) putJoints(js []joint) {
 	if len(js) == 0 {
 		return
 	}
-	c.vaciarCola()
+	c.finish()
 	c.ultimo = nil
 	for _, j := range js {
 		copy(c.P[j.pix:], j.v[:])
@@ -92,7 +92,11 @@ func (it *Interprete) joints(p *Patron, col *Color, pt int, dest *Lienzo, zone I
 			return t.muestraTesela(o[0], o[1], du[0], du[1], dv[0], dv[1], jointScale)
 		}
 		pix := 4 * ((y-dest.R.Y0)*dest.R.W() + x - dest.R.X0)
-		back, v := dest.P[pix:][:4], read(s)
+		v := read(s)
+		var back [4]float32
+		if !dest.late { // on that one there is nothing yet
+			copy(back[:], dest.P[pix:])
+		}
 		if s.sobre[0] != nil {
 			black, white := read(s.sobre[0]), read(s.sobre[1])
 			for i := range 3 {

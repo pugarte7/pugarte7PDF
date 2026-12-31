@@ -28,6 +28,7 @@ type Lienzo struct {
 	// otro (ver interpar.go). retenido: lo usa una grabación, no se libera.
 	grab     *grabacion
 	retenido bool
+	late     bool // graba lo suyo hasta que haga falta (ver latecanvas.go)
 	// ko: lienzo de un grupo de exclusión, con su fondo inicial baseKO (nil: transparente). Ver grupos.go.
 	ko     bool
 	baseKO []float32
@@ -209,6 +210,7 @@ type Pintura struct {
 
 // Componer pinta la fuente donde dice la cobertura (nil = todo lim).
 func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
+	c.lighten()
 	if c.grab != nil {
 		cov.retener()
 		p.Mascara.retener()
@@ -598,6 +600,7 @@ func setSat(c [3]float32, s float32) [3]float32 {
 
 // ComponerLienzo compone un grupo (lienzo premultiplicado) sobre c.
 func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *Cobertura, lim IRect) {
+	c.lighten()
 	if c.grab != nil {
 		g.vaciarCola()
 		g.retenido = true

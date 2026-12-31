@@ -116,8 +116,9 @@ func overPixel(d, res []float32, own, k float32, mode Fusion) {
 	mezclar(d, cs, k*own, mode)
 }
 
-// overBackdrop paints with the coverage cov a group that is not isolated, which draw draws on a copy of what is behind.
-func (it *Interprete) overBackdrop(cov *Cobertura, alfa float32, draw func(it *Interprete)) {
+// overBackdrop paints in zone, with the coverage cov if there is one, a group that is not isolated, which draw draws on a copy of what is
+// behind.
+func (it *Interprete) overBackdrop(cov *Cobertura, zone IRect, alfa float32, draw func(it *Interprete)) {
 	p := Pintura{Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()}
 	if it.dest.grab != nil { // it will be drawn later
 		cov.retener()
@@ -126,7 +127,7 @@ func (it *Interprete) overBackdrop(cov *Cobertura, alfa float32, draw func(it *I
 	h := it.subinterprete(it.dest, it.gs, it.recursos)
 	h.prof = it.prof
 	it.dest.directo(func(d *Lienzo) {
-		r := d.R.Interseca(cov.R)
+		r := d.R.Interseca(zone)
 		if p.Mascara != nil {
 			r = r.Interseca(p.Mascara.R)
 		}

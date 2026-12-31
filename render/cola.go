@@ -651,6 +651,7 @@ func (c *Lienzo) vaciarYConvertir(out []byte) {
 func (c *Lienzo) vaciarColaAsinc() {
 	if c.grab != nil {
 		c.sellar()
+		c.lighten()
 		return
 	}
 	if sinColaAsinc {

@@ -396,11 +396,12 @@ func (it *Interprete) cajaPintada(p *Patron, col *Color, pt int, caja Rect) Rect
 			break
 		}
 		k := lado / max(ancho, alto)
-		l := NuevoLienzo(IRect{0, 0, int(math.Ceil(ancho * k)), int(math.Ceil(alto * k))})
+		l := it.cellCanvas(IRect{0, 0, int(math.Ceil(ancho * k)), int(math.Ceil(alto * k))})
 		h := it.celda(p, col, pt, l, Matriz{k, 0, 0, k, -caja.X0 * k, -caja.Y0 * k}, nil)
 		h.enCopia = true
 		h.recortarCaja([]float64{caja.X0, caja.Y0, caja.X1, caja.Y1})
 		h.Ejecutar(contenido)
+		l.finish()
 		r := IRect{l.R.X1, l.R.Y1, -1, -1}
 		for i := 3; i < len(l.P); i += 4 {
 			if l.P[i] > 0 {
@@ -425,16 +426,20 @@ func (it *Interprete) cajaPintada(p *Patron, col *Color, pt int, caja Rect) Rect
 
 // variantes da la celda de w x h texeles que pinta dibujar y, si se funde con la página, también sobre negro y sobre blanco.
 func (it *Interprete) variantes(p *Patron, w, h int, dibujar func(l *Lienzo)) *tesela {
-	hacer := func(l *Lienzo) *tesela {
+	hacer := func(preparar func(l *Lienzo)) *tesela {
+		l := it.cellCanvas(IRect{0, 0, w, h})
+		if preparar != nil {
+			l.directo(preparar)
+		}
 		dibujar(l)
+		l.finish()
 		return &tesela{w: w, h: h, px: l.P}
 	}
-	t := hacer(NuevoLienzo(IRect{0, 0, w, h}))
+	t := hacer(nil)
 	if usaFusion(it.doc, p.Recursos, map[*pdf.Stream]bool{}) {
 		for i := range t.sobre {
-			l, v := NuevoLienzo(IRect{0, 0, w, h}), float32(i)
-			l.Llenar(v, v, v)
-			t.sobre[i] = hacer(l)
+			v := float32(i)
+			t.sobre[i] = hacer(func(l *Lienzo) { l.Llenar(v, v, v) })
 		}
 		t.desigual = usaModo(it.doc, p.Recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool { return !evenBlend(n) })
 	}
@@ -487,9 +492,7 @@ func (it *Interprete) mejorDirecto(p *Patron, r IRect) bool {
 		return false
 	}
 	D := p.M.Mul(p.Base)
-	xs, _ := it.doc.Num(p.Dict["XStep"])
-	ys, _ := it.doc.Num(p.Dict["YStep"])
-	sx, sy := math.Hypot(D[0], D[1])*math.Abs(xs), math.Hypot(D[2], D[3])*math.Abs(ys)
+	sx, sy := it.medidaCelda(p, D)
 	if !celdaDirecta(D, sx, sy) {
 		return false
 	}
@@ -508,6 +511,13 @@ func (it *Interprete) mejorDirecto(p *Patron, r IRect) bool {
 	}
 	it.directas[p.St] += celdas + 1
 	return true
+}
+
+// medidaCelda: los píxeles que mide una celda de p, que D lleva al dispositivo.
+func (it *Interprete) medidaCelda(p *Patron, D Matriz) (sx, sy float64) {
+	xs, _ := it.doc.Num(p.Dict["XStep"])
+	ys, _ := it.doc.Num(p.Dict["YStep"])
+	return math.Hypot(D[0], D[1]) * math.Abs(xs), math.Hypot(D[2], D[3]) * math.Abs(ys)
 }
 
 // celdaDirecta: las celdas de sx x sy píxeles salen mejor dibujadas en su sitio.
@@ -1135,12 +1145,18 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	// en orden es lo mismo que componer el lienzo intermedio, que es opaco donde se pintó.
 	px, py := math.Hypot(D[0], D[1]), math.Hypot(D[2], D[3]) // píxeles por unidad
 	contiguas := math.Abs(cb.X1-cb.X0-xs)*px < 0.01 && math.Abs(cb.Y1-cb.Y0-ys)*py < 0.01
-	directo := (!contiguas || it.dest.grab == nil) && alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && coberturaLlena(cov)
+	zona, llena := cov.R, coberturaLlena(cov)
+	directo := (!contiguas || it.dest.grab == nil) && alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && llena
+	if directo || llena && it.prof >= lateDepth {
+		// No hace falta más, y dentro de estas celdas puede haber muchas otras (ver latecanvas.go).
+		cov.Soltar()
+		cov = nil
+	}
 	celdas := func(it *Interprete, dest *Lienzo, rec *Recorte) {
 		var js []joint
 		if contiguas {
 			dest.vaciarCola()
-			js = it.joints(p, col, pt, dest, cov.R, Rect{cb.X0, cb.Y0, cb.X0 + xs, cb.Y0 + ys})
+			js = it.joints(p, col, pt, dest, zona, Rect{cb.X0, cb.Y0, cb.X0 + xs, cb.Y0 + ys})
 		}
 		for i := i0; i <= i1; i++ {
 			for j := j0; j <= j1; j++ {
@@ -1155,20 +1171,21 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 		dest.putJoints(js)
 	}
 	if directo {
-		celdas(it, it.dest, &Recorte{R: cov.R})
+		celdas(it, it.dest, &Recorte{R: zona})
 		return
 	}
 	if usaFusion(d, p.Recursos, map[*pdf.Stream]bool{}) {
-		it.overBackdrop(cov, alfa, func(it *Interprete) { celdas(it, it.dest, nil) })
+		it.overBackdrop(cov, zona, alfa, func(it *Interprete) { celdas(it, it.dest, nil) })
 		return
 	}
-	dest := NuevoLienzo(cov.R)
+	dest := it.cellCanvas(zona)
 	celdas(it, dest, nil)
-	dest.vaciarCola()
+	dest.finish()
 	if it.dest.grab != nil {
 		dest.retenido = true
+		it.dest.grab.peso += 4 * len(dest.P)
 	}
-	it.dest.Componer(cov, cov.R, Pintura{Fuente: &fuenteLienzo{dest}, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
+	it.dest.Componer(cov, zona, Pintura{Fuente: &fuenteLienzo{dest}, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara.entera()})
 	dest.Liberar()
 }
 
