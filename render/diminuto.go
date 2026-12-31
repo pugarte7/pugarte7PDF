@@ -152,7 +152,7 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	for i, v := range celdas {
 		celdas[i] = min(v, 1)
 	}
-	if it.dest.encolarCeldas(IRect{x0, y0, x1, y1}, celdas, s, alfa, nil) {
+	if it.dest.encolarCeldas(IRect{x0, y0, x1, y1}, celdas, s, alfa, nil, false) {
 		return true
 	}
 	it.dest.directo(IRect{x0, y0, x1, y1}, func(d *Lienzo) {
@@ -193,6 +193,11 @@ func (it *Interprete) diminutoEnBorde(r IRect, p []float64, col Solida, alfa flo
 	if lim.W()*lim.H() > len(cel) {
 		return false
 	}
+	dentro := false
+	if o := it.gs.Rec.forma; o != nil {
+		p = append(make([]float64, 0, 2*maxTiny), p...) // quien llama aún lo quiere entero
+		dentro = o.cut(p) || o.has(p)
+	}
 	k := 0
 	for y := lim.Y0; y < lim.Y1; y++ {
 		for x := lim.X0; x < lim.X1; x++ {
@@ -204,7 +209,7 @@ func (it *Interprete) diminutoEnBorde(r IRect, p []float64, col Solida, alfa flo
 			k++
 		}
 	}
-	return it.dest.encolarCeldas(lim, cel[:k], col, alfa, rc)
+	return it.dest.encolarCeldas(lim, cel[:k], col, alfa, rc, dentro)
 }
 
 // areaEnCelda: área (sin signo) de la parte del polígono p dentro del cuadrado [cx, cx+1] x [cy, cy+1], uno de los

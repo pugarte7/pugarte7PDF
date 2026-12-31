@@ -36,6 +36,7 @@ type textoActivo struct {
 	recorte *Trazado    // trazados acumulados para los modos de recorte
 	mancha  *Interprete // si son demasiados, el que los pinta en un lienzo aparte (ver sumarAlRecorte)
 	dentro  bool
+	espera  bool // algo de más adelante en este objeto de texto deja ver lo que tiene debajo (ver turnsTranslucent)
 }
 
 // copia da t con su propio recorte: el de t sigue creciendo.
@@ -1298,7 +1299,7 @@ func (it *Interprete) rellenarLineas(l *Lineas, lim IRect, alfa float32) {
 		return
 	}
 	if cov := Rasterizar(l, lim, false); cov != nil {
-		it.pintar(it.conRecorte(cov), &it.gs.Relleno, alfa)
+		it.pintar(it.conRecorte(cov, false), &it.gs.Relleno, alfa)
 	}
 }
 
@@ -1369,6 +1370,11 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int) {
 		relleno, trazo = false, false
 	}
 	if trazo && relleno && it.trazoTransparente() && !it.dest.ko { // ahí ya lo quita el lienzo
+		if r := caja.Pixeles().Interseca(lim); it.trazoEnGrupo(r) {
+			it.gs.Mascara.entera().retener()
+			it.knockedOut(r, func(h *Interprete) { h.pintarGlifo(tr, m, modo&3) })
+			return
+		}
 		it.trazandoGlifo(tr, m, func() { it.hueco = it.coberturaTrazo() })
 	}
 	if relleno && it.hueco == nil {
@@ -1390,8 +1396,8 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int) {
 		if it.hueco == nil {
 			it.rellenarLineas(l, lim, it.gs.AlfaR)
 		} else if cov := Rasterizar(l, lim, false); cov != nil {
-			quitar(cov, it.hueco)
-			it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
+			it.quitarHueco(cov)
+			it.pintar(it.conRecorte(cov, false), &it.gs.Relleno, it.gs.AlfaR)
 		}
 	}
 	it.hueco = nil

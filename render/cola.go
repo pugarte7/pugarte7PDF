@@ -58,8 +58,17 @@ const (
 const (
 	mirarVueltas = 0x80
 	unContorno   = 0x40
-	soloModo     = unContorno - 1
+	dentroRec    = 0x20 // lo que cubre cae dentro del recorte, que no le quita nada (ver clipoutline.go)
+	soloModo     = dentroRec - 1
 )
+
+// marca da m si b, y si no, nada.
+func marca(m int, b bool) int {
+	if b {
+		return m
+	}
+	return 0
+}
 
 // cajaCola es un IRect en 16 bytes.
 type cajaCola struct{ x0, y0, x1, y1 int32 }
@@ -341,7 +350,7 @@ func (c *Lienzo) recorteCola(q *colaFranjas, rec *Cobertura) uint16 {
 
 // recortar multiplica la cobertura cov de la fila y, desde la columna x, por el recorte de e.
 func (q *colaFranjas) recortar(e *elemCola, cov []float32, x, y int) {
-	if e.rec == 0 {
+	if e.rec == 0 || e.modo&dentroRec != 0 {
 		return
 	}
 	c := q.recs[e.rec-1]
@@ -386,7 +395,7 @@ func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa
 	if tinta && !sinGrupos {
 		grupo = int32(len(q.elems))
 		if n := len(q.elems); n > 0 {
-			if p := &q.elems[n-1]; p.grupo >= 0 && p.col == col && (p.modo^uint8(modo))&soloModo == 0 && p.rec == nr {
+			if p := &q.elems[n-1]; p.grupo >= 0 && p.col == col && (p.modo^uint8(modo))&(soloModo|dentroRec) == 0 && p.rec == nr {
 				grupo = p.grupo
 			}
 		}
@@ -420,7 +429,7 @@ func (c *Lienzo) encolarLleno(col Solida) bool {
 }
 
 // encolarCeldas guarda una cobertura ya calculada (w x h celdas desde r.X0, r.Y0).
-func (c *Lienzo) encolarCeldas(r IRect, cel []float32, col Solida, alfa float32, rec *Cobertura) bool {
+func (c *Lienzo) encolarCeldas(r IRect, cel []float32, col Solida, alfa float32, rec *Cobertura, dentro bool) bool {
 	if sinCola || c.ko {
 		return false
 	}
@@ -428,7 +437,7 @@ func (c *Lienzo) encolarCeldas(r IRect, cel []float32, col Solida, alfa float32,
 	nr := c.recorteCola(q, rec)
 	s0 := len(q.cel)
 	q.cel = append(q.cel, cel...)
-	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.cel)), tipo: elemCeldas, col: col, alfa: alfa, grupo: -1, rec: nr})
+	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.cel)), tipo: elemCeldas, modo: uint8(marca(dentroRec, dentro)), col: col, alfa: alfa, grupo: -1, rec: nr})
 	q.coste += 8 + len(cel)
 	if len(q.recs) >= 1<<15 || q.coste > maxCosteCola || len(q.cel) > 1<<24 {
 		c.vaciarColaAsinc()
@@ -466,7 +475,7 @@ func (c *Lienzo) encolarPoligono(r IRect, p []float64, col Solida, alfa float32)
 		var cel [4]float32
 		areasEnCeldas(p, r, &cel)
 		if w*h > 2 {
-			return c.encolarCeldas(r, cel[:], col, alfa, nil)
+			return c.encolarCeldas(r, cel[:], col, alfa, nil, false)
 		}
 		q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(math.Float32bits(cel[0])), s1: int32(math.Float32bits(cel[1])),
 			tipo: elemPar, col: col, alfa: alfa, grupo: -1})

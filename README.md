@@ -62,8 +62,6 @@ condiciones y, si no se cumplen, sigue el normal. Estas decisiones conviene cono
   hechas de formas opacas; las demás se dibujan enteras.
 - **Bucles que se repiten.** Al evaluar una función PostScript, un píxel deja de iterar antes de tiempo solo si su estado se
   repite bit a bit.
-- **Texto Type 3 invisible.** Con `3 Tr` no se pinta, como dice la norma (§9.3.6), aunque la prueba `type3_modo` de la arena
-  espera lo contrario ([issue 186](https://github.com/devruso-php-caca/pdf-arena/issues/186)).
 
 ## Pruebas
 

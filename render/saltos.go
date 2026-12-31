@@ -106,8 +106,8 @@ func (g *guiaSaltos) mirar(s *saltosContenido, i int, espera *time.Duration) int
 
 // posTexto es lo que cambia en el texto activo al mostrar una cadena.
 type posTexto struct {
-	tm, tlm Matriz
-	dentro  bool
+	tm, tlm        Matriz
+	dentro, espera bool
 }
 
 // claveSaltos: el contenido y todo lo que decide qué filas toca. (El color y el recorte no: solo pueden quitar.)
@@ -240,7 +240,7 @@ func (a *apunteSaltos) nota(r Rect) {
 func (a *apunteSaltos) todo() { a.y0, a.y1 = filaMin, filaMax }
 
 func (a *apunteSaltos) pos(ta *textoActivo) int32 {
-	a.s.textos = append(a.s.textos, posTexto{ta.tm, ta.tlm, ta.dentro})
+	a.s.textos = append(a.s.textos, posTexto{ta.tm, ta.tlm, ta.dentro, ta.espera})
 	return int32(len(a.s.textos) - 1)
 }
 
@@ -424,7 +424,7 @@ func (it *Interprete) saltar(i, k int) (int, int, int) {
 				continue // se acaba de apuntar: el sitio no lo tenemos
 			}
 			p := &s.textos[x.texto]
-			it.txt.tm, it.txt.tlm, it.txt.dentro = p.tm, p.tlm, p.dentro
+			it.txt.tm, it.txt.tlm, it.txt.dentro, it.txt.espera = p.tm, p.tlm, p.dentro, p.espera
 		}
 		if x.y0 <= x.y1 {
 			it.pintarFondo() // de haberlo pintado, el fondo iría delante

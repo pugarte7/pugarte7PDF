@@ -89,7 +89,7 @@ func (it *Interprete) sombreado(nombre pdf.Name) {
 			// Girada: no llega a todos los píxeles del rectángulo que la contiene.
 			l := NuevasLineas()
 			l.caja(r, m)
-			if cov = it.conRecorte(Rasterizar(l, lim, false)); cov == nil {
+			if cov = it.conRecorte(Rasterizar(l, lim, false), false); cov == nil {
 				return
 			}
 			lim = cov.R

@@ -659,7 +659,7 @@ func (it *Interprete) recuperarRecortes() {
 		}
 		c := copias[rc]
 		if c == nil {
-			c = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, compartido: true, padre: rc}
+			c = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, compartido: true, padre: rc, forma: rc.forma}
 			if rc.tr == nil && rc.marco == nil {
 				c.Cov = rc.Cov
 			}

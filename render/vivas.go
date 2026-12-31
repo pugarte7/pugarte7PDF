@@ -48,7 +48,7 @@ const (
 // Clase de cada código, y cuántos números lleva si es de los que fijan algo entero.
 var claseDe [256]claseOp
 var numsDe [256]uint8
-var codMueve, codRect = codigoTrazado("m"), codigoTrazado("re")
+var codMueve, codRect, codBT = codigoTrazado("m"), codigoTrazado("re"), codigoTrazado("BT")
 
 // codigoTrazado: como codDe, para antes de que estén hechas las tablas.
 func codigoTrazado(n string) uint8 { return uint8(slices.Index(nombresOp, n)) }
@@ -263,6 +263,9 @@ func (it *Interprete) ejecutarVivas(t *fichas, b []byte, ops *[64]operando, m in
 			ni, xi, m = int(t.ops[j-1].n), int(t.ops[j-1].x), 0
 		}
 		op := opDe(b, t.ini, o)
+		if uint8(o.cod) == codBT {
+			it.txt.espera = it.turnsTranslucent(b[t.ini+int(o.pos>>8)+int(o.pos&255):])
+		}
 		var hecho bool
 		if m, ni, xi, hecho = it.fichasOperandos(t, b, int(o.n), int(o.x), ni, xi, ops, m, op); !hecho {
 			it.operador(op, ops[:m])

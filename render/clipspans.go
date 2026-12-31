@@ -733,7 +733,8 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 	for syHi > syLo && base.ini[syHi-1-base.sy0] == base.ini[syHi-base.sy0] {
 		syHi--
 	}
-	nuevo := tramosDeTrazado(it.tr.Aplanar(it.gs.CTM, tolAplanado), lim, parImpar, syLo, syHi, it.trTemp)
+	ps := it.tr.Aplanar(it.gs.CTM, tolAplanado)
+	nuevo := tramosDeTrazado(ps, lim, parImpar, syLo, syHi, it.trTemp)
 	it.trTemp = nuevo
 	var quitado func(sy int, x0, x1 float64)
 	if p := it.pend; p != nil && p.rc == rc && rc != nil {
@@ -751,7 +752,7 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 		return true
 	}
 	t := intersecar(base, nuevo, nil, nil)
-	it.gs.Rec = &Recorte{R: t.caja(), tr: t, dueño: it, padre: padreDe(rc)}
+	it.gs.Rec = &Recorte{R: t.caja(), tr: t, dueño: it, padre: padreDe(rc), forma: rc.outlineWith(ps)}
 	return true
 }
 
