@@ -425,6 +425,9 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		tam /= 2
 	}
 	if pocos {
+		if len(contenido) >= umbralLexPar {
+			return nil // entera se interpreta por trozos a la vez, y cada uno una vez (ver interpar.go)
+		}
 		tam /= 2 // para que haya bandas que repartir
 	}
 	alto := max(16, tam/(16*wpx))

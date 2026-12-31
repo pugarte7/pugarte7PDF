@@ -204,10 +204,10 @@ func trasPintar(b []byte, q, lim int) int {
 }
 
 // umbralLexPar: tamaño a partir del cual el contenido se lee en paralelo.
-var umbralLexPar = 8 << 20
+var umbralLexPar = 1 << 19
 
 // Tamaño de los trozos (las pruebas los hacen diminutos para tener miles de límites entre trozos).
-var trozoMin, trozoMax = 1 << 20, 1 << 20
+var trozoMin, trozoMax = 1 << 17, 1 << 20
 
 // sinMapaSep: leer todas las fichas de una en una (para comparar).
 var sinMapaSep = os.Getenv("GOPDF_SINMAPA") != ""
