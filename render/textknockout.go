@@ -100,7 +100,14 @@ func (it *Interprete) releaseGlyphs() {
 	l := it.held
 	gs, txt, notes := it.gs, it.txt, it.apunte
 	it.held, it.txt.dentro, it.apunte = nil, false, nil // so nothing is held again; the rows are already noted
-	next, first := overlapping(l, it.dest.R)
+	view := it.dest.R
+	for i := range l {
+		if l[i].objects { // its box may be wrong: the groups have to be the same in all the bands
+			view = view.Une(it.pagina)
+			break
+		}
+	}
+	next, first := overlapping(l, view)
 	for i := range l {
 		switch {
 		case !first[i]:
