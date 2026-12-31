@@ -580,6 +580,7 @@ func (ip *interPar) cortar() ([64]operando, int) {
 	if previo != nil && previo.pend != nil {
 		it.pend = previo.pend
 		if previo.pendActual {
+			it.sinMarco() // como lo dejó quien la aplazó (ver aplazarRelleno)
 			it.pend.rc = it.gs.Rec
 		}
 	}
