@@ -1193,6 +1193,8 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 		return
 	}
 	if !it.soloForma && it.c.usos(d, p.Recursos)&usoFusion != 0 {
+		ahora := *col // puede que se dibujen más tarde, con otro color ya puesto
+		col = &ahora
 		it.overBackdrop(cov, zona, alfa, forma, func(it *Interprete) { celdas(it, it.dest, nil) })
 		return
 	}
