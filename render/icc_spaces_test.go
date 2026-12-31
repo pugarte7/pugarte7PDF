@@ -193,3 +193,14 @@ func TestICCCoarseTable(t *testing.T) {
 		}
 	}
 }
+
+// The black of a profile of lights is taken to that of the screen only with the table of the relative intent, as the other readers do.
+func TestICCBlackOfLights(t *testing.T) {
+	table := iccTable(3, 5, func(c []float64) [3]float64 { return [3]float64{30 + 70*min(c[0], c[1], c[2]), 0, 0} })
+	for name, want := range map[string][3]int{"A2B0": {71, 71, 71}, "A2B1": {}} {
+		profile := stream("/N 3", iccProfile("RGB ", "Lab ", iccTag{name, table}))
+		if p := puntoDe(t, 50, 50, "/ColorSpace << /A [/ICCBased 7 0 R] >>", "/A cs 0 0 0 scn"+wholePage, profile); !pareceA(p, want) {
+			t.Errorf("%s: %v instead of %v", name, p, want)
+		}
+	}
+}
