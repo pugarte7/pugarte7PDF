@@ -663,8 +663,8 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		if cso != nil {
 			esp = it.c.espacio(d, abreviaturaEspacio(cso), recursos)
-		} else if filtro != "JPXDecode" {
-			return nil // solo los JPX traen el suyo (tabla 89)
+		} else if filtro != "JPXDecode" && filtro != "JBIG2Decode" {
+			return nil // hace falta, salvo en los JPX (tabla 89); un JBIG2 lo pintan sin él mupdf y pdfium
 		}
 		if esp == nil || sinColor(esp) {
 			return nil

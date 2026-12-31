@@ -100,11 +100,12 @@ func TestUnusableSpaces(t *testing.T) {
 	}
 }
 
-// Table 89: an image needs its colour space, and without one no reader paints it. A stencil has none, and that of a soft mask is known.
+// Table 89: an image needs its colour space, and without one no reader paints it. A stencil has none, and that of a soft mask is known;
+// a JBIG2 is black and white, and other readers paint it.
 func TestImageWithoutSpace(t *testing.T) {
 	const page, use = "0 1 0 rg 0 0 100 100 re f ", "0 0 1 rg 100 0 0 100 0 0 cm "
 	const image = "/Subtype /Image /Width 1 /Height 1 "
-	green, blue := [3]int{0, 255, 0}, [3]int{0, 0, 255}
+	green, blue, black := [3]int{0, 255, 0}, [3]int{0, 0, 255}, [3]int{}
 	objs := []string{
 		stream(image+"/BitsPerComponent 8", "\xff\x00\x00"),
 		stream(image+"/BitsPerComponent 8 /ColorSpace 99 0 R", "\xff\x00\x00"),
@@ -114,15 +115,16 @@ func TestImageWithoutSpace(t *testing.T) {
 		stream(image+"/BitsPerComponent 8", "\xff"),
 		stream(image+"/BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 14 0 R", "\x00\x00\xff"),
 		stream(image+"/BitsPerComponent 8", "\x00"),
+		stream(image+"/BitsPerComponent 1 /Filter /JBIG2Decode", jbig2Page(1, 1)),
 	}
 	for _, c := range []struct {
 		content string
 		want    [3]int
 	}{
-		{"/I7 Do", green}, {"/I8 Do", green}, {"/I9 Do", green}, {"/I10 Do", blue}, {"/I11 Do", blue}, {"/I13 Do", green},
+		{"/I7 Do", green}, {"/I8 Do", green}, {"/I9 Do", green}, {"/I10 Do", blue}, {"/I11 Do", blue}, {"/I13 Do", green}, {"/I15 Do", black},
 		{"BI /W 1 /H 1 /BPC 8 /F /AHx ID FF> EI", green}, {"BI /W 1 /H 1 /IM true /F /AHx ID 00> EI", blue},
 	} {
-		if v := puntoDe(t, 50, 50, "/XObject << /I7 7 0 R /I8 8 0 R /I9 9 0 R /I10 10 0 R /I11 11 0 R /I13 13 0 R >>", page+use+c.content, objs...); !pareceA(v, c.want) {
+		if v := puntoDe(t, 50, 50, "/XObject << /I7 7 0 R /I8 8 0 R /I9 9 0 R /I10 10 0 R /I11 11 0 R /I13 13 0 R /I15 15 0 R >>", page+use+c.content, objs...); !pareceA(v, c.want) {
 			t.Errorf("%s: %v instead of %v", c.content, v, c.want)
 		}
 	}
