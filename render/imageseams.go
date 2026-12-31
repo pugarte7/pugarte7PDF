@@ -40,7 +40,7 @@ func newTurnedSides(m Matriz) turnedSides {
 	return u
 }
 
-// meets tells if the side k of n is, for a stretch, a side of u with u on the other hand.
+// meets tells if the side k of n, or a stretch of it, is a side of u with u on the other hand, or the other way round.
 func (n *turnedSides) meets(k int, u *turnedSides) bool {
 	a, b := n.p[k], n.p[(k+1)%4]
 	dx, dy := b[0]-a[0], b[1]-a[1]
@@ -56,8 +56,8 @@ func (n *turnedSides) meets(k int, u *turnedSides) bool {
 			continue // both on the same hand, or square to it
 		}
 		from, to := max(0, min(s, t)), min(l, max(s, t))
-		if to-from < min(1, l/2) {
-			continue
+		if to-from < min(1, l/2) || to-from < min(l, math.Abs(s-t))-2*tolSeam {
+			continue // the pieces of a picture share a whole side of one of them
 		}
 		// How far the other side is from this one at both ends of the stretch.
 		p, q := (c[1]-a[1])*dx-(c[0]-a[0])*dy, (d[1]-a[1])*dx-(d[0]-a[0])*dy

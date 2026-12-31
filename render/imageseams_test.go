@@ -18,7 +18,7 @@ func TestTurnedPiecesLeaveNoSeams(t *testing.T) {
 		for i := range n * n {
 			fmt.Fprintf(&s, "q %[1]f 0 0 %[1]f %f %f cm %s Q\n", 1/float64(n), float64(i%n)/float64(n), float64(i/n)/float64(n), piece)
 		}
-		b, _ := drawOf(t, 200, "/XObject << /Plain 5 0 R /Masked 6 0 R >>", append([][2]string{{"", s.String()}}, objs...)...)
+		b, _ := drawOf(t, 200, "/XObject << /Plain 5 0 R /Masked 6 0 R /White 7 0 R >>", append([][2]string{{"", s.String()}}, objs...)...)
 		return b
 	}
 	ink := func(b []byte) (dark float64) {
@@ -31,6 +31,10 @@ func TestTurnedPiecesLeaveNoSeams(t *testing.T) {
 		m := Matriz{}
 		fmt.Sscan(turn, &m[0], &m[1], &m[2], &m[3], &m[4], &m[5])
 		inv, _ := m.Inversa()
+		// Two that only meet by chance, for a part of their sides, are not pieces: the second one takes nothing from the first.
+		if whole, met := ink(draw(turn, "/Plain Do", 1)), ink(draw(turn, "/Plain Do 1 0 0 1 .4 -1 cm /White Do", 1)); whole-met > 20 {
+			t.Errorf("turned %q: %.1f pixels of ink, %.1f by a neighbour", turn, whole, met)
+		}
 		for name, piece := range pieces {
 			b := draw(turn, piece, 5)
 			for i := range 200 * 200 {
