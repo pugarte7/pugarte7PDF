@@ -84,7 +84,8 @@ func TestUnusableSpaces(t *testing.T) {
 	green := [3]int{0, 255, 0}
 	for _, space := range []string{"/Nope", "[/Nope]", "[]", "3", "/Lab", "[/ICCBased null]", "[/ICCBased 8 0 R]", "[/ICCBased 9 0 R]",
 		"[/Indexed /DeviceRGB 255]", "[/Indexed /Nope 1 <FF00000000FF>]", "[/Indexed [/Indexed /DeviceRGB 1 <FF00000000FF>] 1 <0100>]", "[/Indexed /Pattern 1 <0100>]",
-		"[/Separation /T /DeviceRGB]", "[/Separation /T /Nope " + plainRed + "]", "[/Separation /T /Pattern " + plainRed + "]", "[/DeviceN [] /DeviceRGB " + plainRed + "]"} {
+		"[/Separation /T /DeviceRGB]", "[/Separation /T /Nope " + plainRed + "]", "[/Separation /T /Pattern " + plainRed + "]", "[/DeviceN [] /DeviceRGB " + plainRed + "]",
+		"[/Separation /T /DeviceRGB null]", "[/DeviceN [/T /U] /DeviceRGB 99 0 R]", "[/Indexed /DeviceRGB 1 99 0 R]"} {
 		resources := "/ColorSpace << /X " + space + " >> /XObject << /I 7 0 R /J 10 0 R >> /Shading << /S << /ShadingType 2 /ColorSpace " + space +
 			" /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1 >> >> >>"
 		image := stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace "+space, "\xff\x00\x00")

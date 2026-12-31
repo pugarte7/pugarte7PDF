@@ -349,10 +349,6 @@ func (e *esSeparacion) RGB(c []float64) (float32, float32, float32) {
 	if e.ninguno {
 		return 1, 1, 1
 	}
-	if e.f == nil || e.alt == nil {
-		v := float32(1 - recortar(c[0], 0, 1))
-		return v, v, v
-	}
 	var buf [16]float64
 	n := max(e.alt.N(), e.f.NumSalidas())
 	out := buf[:]
@@ -498,6 +494,8 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 				tabla = []byte(t[:min(len(t), largo)])
 			case *pdf.Stream:
 				tabla, _ = pdf.DecodificarHasta(t, d, largo)
+			default:
+				return nil
 			}
 			return &esIndexado{base: base, hival: hi, tabla: tabla}
 		case "Separation", "DeviceN":
@@ -519,6 +517,9 @@ func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 			if nombre == "Separation" && d.Nombre(v[1]) == "All" {
 				e.alt = esGray{}
 				e.f = &funcInversa{}
+			}
+			if e.f == nil && !e.ninguno {
+				return nil
 			}
 			return e
 		case "Pattern":
