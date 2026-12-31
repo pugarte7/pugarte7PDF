@@ -15,13 +15,13 @@ func TestImageUnderOtherDefaults(t *testing.T) {
 		// The channels of a colour, moved one place.
 		moved = "/ColorSpace << /DefaultRGB [/DeviceN [/X /Y /Z] /DeviceRGB 10 0 R] /Own [/DeviceN [/X /Y /Z] /DeviceRGB 10 0 R] >>"
 	)
-	red, green := [3]int{255, 0, 0}, [3]int{0, 255, 0}
+	red, green, blue := [3]int{255, 0, 0}, [3]int{0, 255, 0}, [3]int{0, 0, 255}
 	for _, c := range []struct {
 		space, other string // the image's space, and the resources of the second form
 		want         [2][3]int
 	}{
 		{"/DeviceRGB", "", [2][3]int{green, red}},
-		{"/Own", "/ColorSpace << /Own /DeviceRGB >>", [2][3]int{green, red}},
+		{"/Own", "/ColorSpace << /Own /DeviceRGB >>", [2][3]int{blue, red}}, // its alternate space is the default one too
 	} {
 		for _, first := range []string{"/A Do /B Do", "/B Do /A Do"} {
 			_, at := drawOf(t, 100, "/XObject << /A 5 0 R /B 6 0 R >>",

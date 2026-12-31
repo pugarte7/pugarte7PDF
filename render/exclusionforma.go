@@ -46,6 +46,10 @@ func (it *Interprete) formaPatron(cov *Cobertura, col *Color) *Lienzo {
 
 // pintadoOpaco pinta un color con esa cobertura en un lienzo aparte, todo opaco.
 func (it *Interprete) pintadoOpaco(cov *Cobertura, col *Color) *Lienzo {
+	if !cov.retenida { // con ella se pinta después otra vez
+		cov.retenida = true
+		defer func() { cov.retenida = false }()
+	}
 	l, gs := NuevoLienzo(cov.R), it.gs
 	gs.AlfaR, gs.AlfaT, gs.Modo, gs.Mascara = 1, 1, FNormal, nil
 	h := it.subinterprete(l, gs, it.recursos)

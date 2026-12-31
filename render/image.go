@@ -1375,7 +1375,7 @@ func (img *imagenDec) ponerMascara(m *imagenDec, tx, ty ejeMascara, esStencil bo
 			a[x] = k[4*i+canal]
 		}
 	}
-	if m.exacta {
+	if m.exacta || m.cx == img.cx && m.cy == img.cy {
 		opacidades = func(y int, a []float32) {
 			k := m.px[4*y*m.w:][:4*m.w]
 			for x := range a {

@@ -37,9 +37,13 @@ func composite(c0 [3]float64, a0 float64, parts []part, isolated, ko bool) (c [3
 		if e.parts != nil {
 			cs, fj, aj = composite(cb, ab, e.parts, e.isolated, e.ko)
 		}
-		fs, as := fj, aj*e.constant*e.mask
+		mask := e.mask
+		if e.kind == "masked image" || e.kind == "keyed image" {
+			mask = 1 // its own mask takes the place of the one in the graphics state (11.6.4.3)
+		}
+		fs, as := fj, aj*e.constant*mask
 		if e.alphaIsShape {
-			fs *= e.constant * e.mask
+			fs *= e.constant * mask
 		}
 		b32 := fundir([3]float32{float32(cb[0]), float32(cb[1]), float32(cb[2])}, [3]float32{float32(cs[0]), float32(cs[1]), float32(cs[2])}, nombresFusion[e.mode])
 		before, was := ci, ai
@@ -147,7 +151,7 @@ func (s *scene) write(parts []part) (resources, content string) {
 			if e.shape == 0 {
 				box = fmt.Sprintf("%d 0 %d %[2]d", step/2, step/4)
 			}
-			n := s.add(fmt.Sprintf("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 %d %[1]d] /XStep %[1]d /YStep %[1]d /Resources << /ExtGState << /A << /ca %.4f >> >> >>", step, e.alpha),
+			n := s.add(fmt.Sprintf("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 %d %[1]d] /XStep %[1]d /YStep %[1]d /Resources << /ExtGState << /A << /ca %.4f /AIS false >> >> >>", step, e.alpha),
 				fmt.Sprintf("/A gs %s rg %s re f", rgb, box))
 			patterns += fmt.Sprintf("/P%d %d 0 R ", i, n)
 			fmt.Fprintf(&b, "/Pattern cs /P%d scn 0 0 1000 1000 re f Q\n", i)
