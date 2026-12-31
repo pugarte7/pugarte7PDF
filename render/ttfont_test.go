@@ -457,6 +457,27 @@ func TestStyleByName(t *testing.T) {
 	}
 }
 
+// A directory that gives loca fewer bytes than it has does not take the last glyphs away, unless another table is there.
+func TestShortLoca(t *testing.T) {
+	program := montarTT(bars(4).with("cmap", cmapTable(subtable{3, 1, format4(map[int]int{'A': 1, 'B': 2, 'C': 3})})).with("prep", []byte{0, 0, 0, 0}), 0)
+	entry := func(b []byte, name string) []byte { return b[bytes.Index(b, []byte(name)):][:16] }
+	for _, less := range []int{0, 1, 4, 8} {
+		b := slices.Clone(program)
+		size := entry(b, "loca")[12:]
+		binary.BigEndian.PutUint32(size, binary.BigEndian.Uint32(size)-uint32(less))
+		if got := barsWith(t, fontObjects(5, 32, "/Encoding /WinAnsiEncoding", b), "A", "B", "C"); got != "1 2 3" {
+			t.Errorf("%d bytes less: %s, want 1 2 3", less, got)
+		}
+	}
+	b := slices.Clone(program)
+	at := binary.BigEndian.Uint32(entry(b, "loca")[8:])
+	binary.BigEndian.PutUint32(entry(b, "loca")[12:], 12)
+	binary.BigEndian.PutUint32(entry(b, "prep")[8:], at+12)
+	if got := barsWith(t, fontObjects(5, 32, "/Encoding /WinAnsiEncoding", b), "A", "B", "C"); got != "1 - -" {
+		t.Errorf("another table in the middle: %s, want 1 - -", got)
+	}
+}
+
 // OpenType allows 16 to 16384 units per em. A font that says otherwise is damaged: its letters could cover the page.
 func TestUnitsPerEm(t *testing.T) {
 	for units, want := range map[int]bool{0: false, 1: false, 15: false, 16: true, 16384: true, 16385: false, 40000: false} {
