@@ -585,7 +585,10 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		if nombres[code] == "" {
 			switch {
 			case f.susti || f.cmaps == nil:
-				r = rune(winAnsi[code])
+				// Lo que no tiene nombre no es nada; una TrueType sin /Encoding iría por su cmap, que no está.
+				if d.Nombre(fd["Subtype"]) == "TrueType" && d.Resolver(fd["Encoding"]) == nil {
+					r = rune(winAnsi[code])
+				}
 			case !simbolica && f.cmaps.unicode != nil && code >= ' ':
 				r = rune(code) // va tal cual a la cmap, también a la Unicode
 			}
@@ -662,7 +665,13 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	// Anchos de las 14 estándar si no vienen: los de sus métricas; lo que no esté en ellas, los de la fuente Go.
 	if len(f.anchos) == 0 && f.sf != nil {
 		if f.susti {
-			if t := metricaEstandar(base); t != nil {
+			t := metricaEstandar(base)
+			if f.falta == 0 { // un código sin carácter deja el hueco de .notdef, que en las 14 estándar es el del espacio
+				if f.falta = f.sf.avance(f.sf.cmaps.runa(' ')) / float64(f.sf.upem) * 1000; t != nil {
+					f.falta = float64(t[' '])
+				}
+			}
+			if t != nil {
 				for code := 0; code < 256; code++ {
 					r := f.runas[code]
 					if nombres[code] == ".notdef" { // sin glifo, pero el hueco es el de su código
