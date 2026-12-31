@@ -142,3 +142,20 @@ func TestHugeCurves(t *testing.T) {
 		}
 	}
 }
+
+// Painted at once, the stroke goes over the fill, also over one that covers all of the clip and could wait for another.
+func TestStrokeOverFillOfClip(t *testing.T) {
+	for _, clip := range []string{"5.5 5.5 20 20 re W n ", "4 4 m 28 4 l 26 27 l 4 26 l h W n ", ""} {
+		for _, op := range []string{"B", "B*", "b", "b*"} {
+			l := lienzoCon(30, 30, clip+"1 0 0 rg 0 0 1 RG 10 w 3 3 25 25 re "+op, nil)
+			for _, c := range []struct {
+				x, y int
+				v    [3]float32
+			}{{7, 15, [3]float32{0, 0, 1}}, {15, 7, [3]float32{0, 0, 1}}, {15, 15, [3]float32{1, 0, 0}}} {
+				if v := [3]float32(l.P[4*((29-c.y)*30+c.x):]); v != c.v {
+					t.Errorf("%s with the clip %q: %v at %d, %d, want %v", op, clip, v, c.x, c.y, c.v)
+				}
+			}
+		}
+	}
+}

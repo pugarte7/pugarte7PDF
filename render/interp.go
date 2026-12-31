@@ -1037,6 +1037,7 @@ func (it *Interprete) rellenarYTrazar(parImpar bool) {
 		it.hueco.Soltar()
 		it.hueco = nil
 	}
+	it.vaciarPend() // el relleno va debajo
 	it.trazar()
 }
 
