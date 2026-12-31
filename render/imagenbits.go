@@ -162,12 +162,16 @@ type filasBits struct {
 	val        [2]muestraBit
 	cortes     []corteBit
 	libres     sync.Pool // *filaDeBits
-	una        sync.Once
 	// Si no es nil, la imagen es de un octeto por canal, y no de un bit: sus filas, sin reducir, y el perfil que lleva sus
 	// colores a los de salida.
 	oct *filasImagen
 	icc *esICC
-	px  []float32 // la imagen entera, si ha hecho falta
+	// La imagen entera, si ha hecho falta: sus píxeles o, si es de un octeto por canal, sus muestras.
+	una  sync.Once
+	px   []float32
+	todo []byte
+	mas  atomic.Int64 // octetos que ocupa
+	c    *Caches      // donde está guardada
 }
 
 func (f *filasBits) fila(y int) []byte {
@@ -199,22 +203,53 @@ func (f *filasBits) coger(img *imagenDec) *filaDeBits {
 	return &filaDeBits{f: f, r: nuevoReductorBits(img, f.w, f.val, f.cortes), px: make([]float32, 8*img.w), j: [2]int{-1, -1}}
 }
 
-// entera da todos los píxeles, para una imagen girada.
+// entera da todos los píxeles de una imagen de un bit, para pintarla girada.
 func (f *filasBits) entera(img *imagenDec) []float32 {
 	f.una.Do(func() {
 		t := &imagenDec{w: img.w, h: img.h, cx: img.cx, cy: img.cy, px: make([]float32, 4*img.w*img.h)}
-		if f.oct != nil {
-			f.oct.copiar(t, f.w, f.h)
-			if f.icc != nil {
-				f.icc.convertir(t.px)
-			}
-		} else {
-			f.llegan.esperar(f.h - 1)
-			f.reducir(t)
-		}
+		f.llegan.esperar(f.h - 1)
+		f.reducir(t)
 		f.px = t.px
+		f.crecer(4 * len(f.px))
 	})
 	return f.px
+}
+
+// muestras da las de una imagen de un octeto por canal, para pintarla girada, y cuántos canales tienen. Van fila tras
+// fila y en los colores de salida.
+func (f *filasBits) muestras(img *imagenDec) ([]byte, int) {
+	n := f.oct.n
+	if f.icc != nil {
+		n = 3
+	}
+	f.una.Do(func() {
+		if f.icc == nil {
+			if f.todo = f.oct.todas(f.w, f.h); f.oct.todo == nil {
+				f.crecer(len(f.todo))
+			}
+			return
+		}
+		f.todo = make([]byte, n*f.w*f.h)
+		paralelo(0, f.h, 8*f.w*f.h, func(ya, yb int) {
+			b := f.coger(img)
+			defer f.libres.Put(b)
+			for y := ya; y < yb; y++ {
+				p, o := b.fila(img, y), f.todo[n*y*f.w:n*(y+1)*f.w]
+				for x := range f.w {
+					o[n*x], o[n*x+1], o[n*x+2] = aByte(p[4*x]), aByte(p[4*x+1]), aByte(p[4*x+2])
+				}
+			}
+		})
+		f.crecer(len(f.todo))
+	})
+	return f.todo, n
+}
+
+func (f *filasBits) crecer(n int) {
+	f.mas.Store(int64(n))
+	if f.c != nil {
+		f.c.crecido(n)
+	}
 }
 
 func (b *filaDeBits) fila(img *imagenDec, j int) []float32 {

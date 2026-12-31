@@ -3,6 +3,7 @@ package render
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"io"
 	"maps"
 	"math"
@@ -14,8 +15,23 @@ import (
 )
 
 type imgClave struct {
-	s *pdf.Stream
-	g rejilla
+	s        *pdf.Stream
+	g        rejilla
+	espacios string
+}
+
+// claveDe da la clave de la imagen s, leída como dice g, en un contenido con esos recursos.
+func claveDe(d *pdf.Doc, s *pdf.Stream, g rejilla, recursos pdf.Dict) imgClave {
+	k := imgClave{s: s, g: g}
+	if cs := d.Dic(recursos["ColorSpace"]); len(cs) > 0 {
+		// Los que sustituyen a los de dispositivo (8.6.5.6) y el suyo, si lo llama por su nombre: con otros sale de otro color.
+		for _, n := range [...]pdf.Name{"DefaultGray", "DefaultRGB", "DefaultCMYK", d.Nombre(s.Dict["ColorSpace"])} {
+			if o, ok := cs[n]; ok {
+				k.espacios += fmt.Sprint(n, o)
+			}
+		}
+	}
+	return k
 }
 
 // imagenDec es una imagen decodificada (quizá reducida): RGBA no premultiplicado.
@@ -29,7 +45,8 @@ type imagenDec struct {
 	invX, invY bool
 	suave      bool // pide /Interpolate
 	opaca      bool // toda: el alfa de cada elemento es 1
-	blanda     bool // su alfa es el de una máscara suave: opacidad, y no forma
+	conMascara bool // la suya, que sustituye a la del estado gráfico
+	blanda     bool // y es suave: su alfa es opacidad, y no forma
 	cx, cy     *cortesEje
 	bits       *filasBits // en vez de px (ver rejilla.porFilas)
 	ven        ventana    // si no es la imagen entera
@@ -85,17 +102,14 @@ func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix, ven IRect
 	}
 	fw, fh := math.Hypot(ctm[0], ctm[1]), math.Hypot(ctm[2], ctm[3])
 	g := rejillaBloques(w, h, fw, fh)
-	mk := d.Str(s.Dict["SMask"])
-	if mk == nil {
-		mk = d.Str(s.Dict["Mask"])
+	mk, _ := mascaraImagen(d, s.Dict)
+	mw, mh := medidas(d, mk)
+	// Potencias de dos, para que los usos de tamaño parecido compartan la imagen en la caché.
+	if g.rx == 1 && mw > w {
+		g.mx = potenciaDeDos(fw)
 	}
-	if mk != nil && g.rx == 1 && g.ry == 1 {
-		mw, _ := pdf.Int(d.Resolver(mk.Dict["Width"]))
-		mh, _ := pdf.Int(d.Resolver(mk.Dict["Height"]))
-		if mw > w || mh > h {
-			// Potencias de dos, para que los usos de tamaño parecido compartan la imagen en la caché.
-			g.mx, g.my = potenciaDeDos(fw), potenciaDeDos(fh)
-		}
+	if g.ry == 1 && mh > h {
+		g.my = potenciaDeDos(fh)
 	}
 	if inv, ok := exacta.Inversa(); ok {
 		if ge, ok := rejillaExacta(w, h, exacta, inv, pix, ladoExacta); ok {
@@ -103,17 +117,36 @@ func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix, ven IRect
 		}
 	}
 	g.porFilas = true
-	if inv, ok := ctm.Inversa(); ok && w > minVentana/h && !esJPX(d, s) && mascaraIgual(d, s, w, h) {
+	if inv, ok := ctm.Inversa(); !ok {
+	} else if mk != nil {
+		// Con máscara no se guarda por filas: 16 octetos por muestra de cada una.
+		if tope := minVentana / 8; w > tope/h && !esJPX(d, s) || mw > tope/max(mh, 1) {
+			g = g.asomar(w, h, mw, mh, tope, inv, ven)
+		}
+	} else if w > minVentana/h && !esJPX(d, s) {
 		bpc, _ := pdf.Int(d.Resolver(s.Dict["BitsPerComponent"]))
 		if f, _ := d.UltimoFiltro(s); f == "CCITTFaxDecode" || f == "CCF" || f == "JBIG2Decode" || d.Resolver(s.Dict["ImageMask"]) == true {
 			bpc = 1
 		}
-		if mk != nil {
-			bpc = 8 // con máscara no se guarda empaquetada
+		if bpc != 1 || w*h > minVentanaBits {
+			g = g.asomar(w, h, 0, 0, minVentana, inv, ven)
 		}
-		g = g.asomar(w, h, bpc, inv, ven)
 	}
 	return g, true
+}
+
+// medible: una imagen de w x h muestras se puede leer. Cada lado puede ser muy largo, pero no los dos.
+func medible(w, h int) bool {
+	const lado, todas = 1 << 24, 1 << 40
+	return w > 0 && h > 0 && w <= lado && h <= lado && w*h <= todas
+}
+
+func medidas(d *pdf.Doc, s *pdf.Stream) (w, h int) {
+	if s != nil {
+		w, _ = pdf.Int(d.Resolver(s.Dict["Width"]))
+		h, _ = pdf.Int(d.Resolver(s.Dict["Height"]))
+	}
+	return w, h
 }
 
 // bordeSuave da exacta con los lados que llegan al filo de la página (no al de la banda) como en ajustada: allí el píxel puede salirse de la
@@ -138,9 +171,9 @@ func bordeSuave(exacta, ajustada Matriz, pix, pagina IRect) Matriz {
 	return m
 }
 
-// sinPareja: ninguna otra imagen de los recursos del contenido tiene el ancho o el alto de s. Los trozos en que se parte una
-// imagen comparten uno de los dos con sus vecinos; una sin pareja no es un trozo, no hay rendija que pueda quedar, y su
-// borde se suaviza como el de cualquier figura (ver ajustarPixeles).
+// sinPareja: s se pinta una sola vez, y ninguna otra imagen de los recursos del contenido tiene su ancho o su alto. Los trozos en
+// que se parte una imagen comparten uno de los dos con sus vecinos; una sin pareja no es un trozo, no hay rendija que pueda quedar,
+// y su borde se suaviza como el de cualquier figura (ver ajustarPixeles).
 func (it *Interprete) sinPareja(s *pdf.Stream) bool {
 	lados := func(s *pdf.Stream) (int, int) {
 		w, _ := pdf.Int(it.doc.Resolver(s.Dict["Width"]))
@@ -158,7 +191,44 @@ func (it *Interprete) sinPareja(s *pdf.Stream) bool {
 			n++
 		}
 	}
-	return n == 1 // ella misma
+	return n == 1 /* ella misma */ && !it.seRepite(s)
+}
+
+// seRepite dice si el contenido en curso pinta s más de una vez, o si a él lo pintan más de una vez.
+func (it *Interprete) seRepite(s *pdf.Stream) bool {
+	for n := 0; it != nil && n < 8; n++ {
+		veces := 0
+		for nombre, o := range it.doc.Dic(it.recursos["XObject"]) {
+			if it.doc.Str(o) == s {
+				b := it.cont
+				if it.flujo != nil {
+					b = it.flujo.Todo()
+				}
+				veces += contarDo(b, nombre)
+			}
+		}
+		if veces != 1 || it.activos == nil {
+			return veces > 1
+		}
+		s, it = it.activos.s, it.llama
+	}
+	return false
+}
+
+// contarDo cuenta los /nombre Do de b, hasta dos.
+func contarDo(b []byte, nombre pdf.Name) (n int) {
+	busca := []byte("/" + nombre)
+	for n < 2 {
+		i := bytes.Index(b, busca)
+		if i < 0 {
+			break
+		}
+		b = b[i+len(busca):]
+		if c := bytes.TrimLeft(b, "\x00\t\n\f\r "); len(c) < len(b) && len(c) >= 2 && c[0] == 'D' && c[1] == 'o' {
+			n++
+		}
+	}
+	return n
 }
 
 // ajustarPixeles estira hacia fuera, hasta píxeles enteros, el rectángulo en que cae una imagen que no está torcida. Es
@@ -269,6 +339,9 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 	if p.Blanda = img.blanda; img.blanda && it.soloForma && !it.gs.alfaForma {
 		p.Fuente = Solida{}
 	}
+	if img.conMascara {
+		p.Mascara = nil // nunca cuentan las dos (11.6.4.3)
+	}
 	it.dest.Componer(cov, lim, p)
 }
 
@@ -341,9 +414,13 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 	if f.filaNitida(y, x0, x1, out) {
 		return
 	}
+	recta := f.inv[1] == 0 // toda la fila cae a la misma altura de la imagen
+	if !recta && im.bits != nil && im.bits.oct != nil {
+		f.filaGirada(y, x0, x1, out)
+		return
+	}
 	py := float64(y) + 0.5
 	W, H := float64(im.w), float64(im.h)
-	recta := f.inv[1] == 0 // toda la fila cae a la misma altura de la imagen
 	// px son las filas de la imagen desde la j0: todas, o las dos que hacen falta.
 	px, j0 := im.px, 0
 	if im.bits != nil {
@@ -435,12 +512,109 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 	defer it.pagadoUnaVez(time.Now())
 	c := it.c
-	k := imgClave{s, g}
-	return unaVez(c, c.imagenes, k, func() *imagenDec { return it.decodificar(s, s.Dict, g, nil) }, func(img *imagenDec) {
+	k := claveDe(it.doc, s, g, it.recursos)
+	return unaVez(c, c.imagenes, k, func() *imagenDec {
+		m, _ := mascaraImagen(it.doc, s.Dict)
+		defer c.leyendo.reservar(it.octetosImagen(s) + it.octetosImagen(m))()
+		return it.decodificar(s, s.Dict, g, nil, c.otraVez(s))
+	}, func(img *imagenDec) {
 		if img != nil {
 			c.marcar(&img.usada)
 		}
 	})
+}
+
+// imagenLeida es una imagen sin reducir, como la da su filtro. Se guarda la que se lee más de una vez, en otro sitio o a otro
+// tamaño. Nadie la cambia.
+type imagenLeida struct {
+	usada
+	datos []byte
+	foto  *imagenJPEG // si es un JPEG
+	bits  *filasBits  // si es un JBIG2; quien la use, una copia (ver otra)
+	// Si es una máscara, sus opacidades (ver leerPesos).
+	pesos *pesosMascara
+	opaca bool
+}
+
+// leidaClave: w x h muestras de tantos bits o, si bits no es positivo, las opacidades que una máscara da a una imagen de w x h.
+type leidaClave struct {
+	s          *pdf.Stream
+	w, h, bits int
+}
+
+func (l *imagenLeida) uso() usada { return l.usada }
+
+func (l *imagenLeida) octetos() int {
+	n := cap(l.datos)
+	if l.foto != nil {
+		n += l.foto.octetos()
+	}
+	if l.bits != nil {
+		n += l.bits.ocupa
+	}
+	if l.pesos != nil {
+		n += cap(l.pesos.a)
+	}
+	return n
+}
+
+// otraVez dice si la imagen s ya se ha leído, y lo apunta.
+func (c *Caches) otraVez(s *pdf.Stream) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	otra := c.vistas[s]
+	c.vistas[s] = true
+	return otra
+}
+
+// leer da lo que da hacer y, si es de una imagen que se repite, lo guarda para la próxima.
+func (c *Caches) leer(repetida bool, k leidaClave, hacer func() *imagenLeida) *imagenLeida {
+	if !repetida {
+		return hacer()
+	}
+	return unaVez(c, c.leidas, k, hacer, func(l *imagenLeida) { c.marcar(&l.usada) })
+}
+
+// octetosImagen: lo que ocupan, más o menos, las muestras de s sin reducir.
+func (it *Interprete) octetosImagen(s *pdf.Stream) int {
+	w, h := medidas(it.doc, s)
+	if w <= 0 || h <= 0 || w > 1<<40/h {
+		return 0
+	}
+	bits, _ := pdf.Int(it.doc.Resolver(s.Dict["BitsPerComponent"]))
+	if cs := it.doc.Resolver(s.Dict["ColorSpace"]); cs != nil {
+		bits *= max(it.c.espacio(it.doc, cs, it.recursos).N(), 1)
+	}
+	return min(w*h*max(bits, 1)/8, maxImagenEntera)
+}
+
+// lecturas cuenta los octetos de las imágenes que se están leyendo: muchas grandes a la vez no caben en memoria.
+type lecturas struct {
+	mu      sync.Mutex
+	hay     *sync.Cond
+	octetos int
+}
+
+// maxLeyendo: los de todas a la vez, como mucho. Una que pase ella sola se lee cuando no haya otra.
+const maxLeyendo = 128 << 20
+
+// reservar espera a que quepan n más, y devuelve lo que hay que llamar al acabar.
+func (l *lecturas) reservar(n int) func() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hay == nil {
+		l.hay = sync.NewCond(&l.mu)
+	}
+	for l.octetos > 0 && l.octetos+n > maxLeyendo {
+		l.hay.Wait()
+	}
+	l.octetos += n
+	return func() {
+		l.mu.Lock()
+		l.octetos -= n
+		l.mu.Unlock()
+		l.hay.Broadcast()
+	}
 }
 
 func (it *Interprete) entero(dic pdf.Dict, largo, corto pdf.Name) int {
@@ -455,12 +629,11 @@ func (it *Interprete) entero(dic pdf.Dict, largo, corto pdf.Name) int {
 // minReducirParalelo: octetos comprimidos a partir de los que una imagen se infla y reduce a la vez.
 var minReducirParalelo = 32 << 20
 
-// decodificar lee una imagen (de XObject o en línea). datos, si no es nil, son los bytes en línea.
-func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recursos pdf.Dict) *imagenDec {
+// decodificar lee una imagen (de XObject o en línea). repetida: ver Caches.leer.
+func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recursos pdf.Dict, repetida bool) *imagenDec {
 	porFilasBits, porFilasOct := g.porFilas, g.porFilas
 	prestada := g.prestada
 	g.porFilas, g.prestada = false, false // las máscaras, no
-	pedida := g
 	d := it.doc
 	get := func(largo, corto pdf.Name) any {
 		if v, ok := dic[largo]; ok {
@@ -470,7 +643,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	w, _ := pdf.Int(get("Width", "W"))
 	h, _ := pdf.Int(get("Height", "H"))
-	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 {
+	if !medible(w, h) {
 		return nil
 	}
 	esMascara, _ := get("ImageMask", "IM").(bool)
@@ -501,20 +674,44 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	var enMemoria []byte      // los píxeles, si están ya enteros
 	var porFilas *filasImagen // o quien da cualquier fila
 	var foto *imagenJPEG
+	comun := false // foto está guardada, y otros la leen
 	if filtro == "DCTDecode" || filtro == "DCT" {
-		r, err = d.Lector(s)
-		if err != nil {
-			return nil
+		leerFoto := func() *imagenJPEG {
+			r, err := d.Lector(s)
+			if err != nil {
+				return nil
+			}
+			raw, _ := io.ReadAll(r)
+			m, err := leerJPEG(raw, w, h, g)
+			if err != nil {
+				return nil
+			}
+			_, prm := d.UltimoFiltro(s)
+			if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok {
+				m.colorTransform(ct != 0)
+			}
+			return m
 		}
-		raw, _ := io.ReadAll(r)
-		if foto, err = leerJPEG(raw, w, h, g); err != nil {
-			return nil
+		foto = it.c.leer(repetida, leidaClave{s, w, h, 8}, func() *imagenLeida {
+			m := leerFoto()
+			if repetida && m != nil && (m.esc > 0 || m.g != g) {
+				m = nil // así de grande, llega reducida para quien la pide: no vale para otros
+			}
+			return &imagenLeida{foto: m}
+		}).foto
+		if comun = repetida && foto != nil; comun {
+			suya := *foto
+			foto = &suya
+		} else {
+			if foto == nil {
+				foto = leerFoto()
+			}
+			if foto == nil {
+				return nil
+			}
+			g = foto.g
 		}
-		_, prm := d.UltimoFiltro(s)
-		if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok {
-			foto.colorTransform(ct != 0)
-		}
-		w, h, bpc, g = foto.w, foto.h, 8, foto.g
+		w, h, bpc = foto.w, foto.h, 8
 		if foto.nc == 2 && esp.N() != 2 {
 			foto.nc = 1 // nadie dice qué es el segundo
 		}
@@ -572,9 +769,12 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			enMemoria = jp.px
 		}
 	} else if filtro == "JBIG2Decode" && s != nil {
-		if jb = leerJBIG2(d, s, w, h); jb == nil {
+		if jb = it.c.leer(repetida, leidaClave{s, w, h, 1}, func() *imagenLeida {
+			return &imagenLeida{bits: leerJBIG2(d, s, w, h)}
+		}).bits; jb == nil {
 			return nil
 		}
+		jb = jb.otra()
 		bpc = 1
 		if !esMascara && esp.N() != 1 {
 			esp = esGray{}
@@ -600,8 +800,8 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		n = 1
 		esp = esGray{}
 	}
-	ven := g.ven
-	g.ven = ventana{}
+	ven, venMascara := g.ven, g.venMascara
+	g.ven, g.venMascara = ventana{}, ventana{}
 	if ven.w != w || ven.h != h || jp != nil {
 		ven = ventana{} // los datos miden otra cosa que el diccionario
 	}
@@ -616,30 +816,33 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if jb != nil {
 			jb.asomar(ven)
 		}
+		if g.nx > 0 { // una máscara: su rejilla es la de la imagen entera
+			g.ax, g.bx = g.ax*float64(ven.w)/float64(w)-float64(ven.x0)/float64(w), g.bx*float64(ven.w)/float64(w)
+			g.ay, g.by = g.ay*float64(ven.h)/float64(h)-float64(ven.y0)/float64(h), g.by*float64(ven.h)/float64(h)
+		}
+	}
+	if total := (w*n*bpc + 7) / 8 * h; repetida && porFilas == nil && enMemoria == nil && jb == nil && ven.entera() && total <= maxImagenEntera {
+		enMemoria = it.c.leer(true, leidaClave{s, w, h, n * bpc}, func() *imagenLeida {
+			b := d.ImagenEntera(s, total)
+			if b == nil {
+				b = leerHasta(r, total)
+			}
+			return &imagenLeida{datos: b}
+		}).datos
+		r = bytes.NewReader(enMemoria)
 	}
 	_, indexado := esp.(*esIndexado)
 	maxv := float64(int(1)<<uint(bpc) - 1)
-	if bpc >= 16 {
-		maxv = 65535
-	}
-	// Tabla de decodificación por componente.
-	dmin := make([]float64, n)
-	dmax := make([]float64, n)
-	for c := 0; c < n; c++ {
-		if indexado {
-			dmin[c], dmax[c] = 0, maxv
-		} else {
-			dmin[c], dmax[c] = limites(esp, c)
-		}
-		if len(dec) >= 2*c+2 {
-			dmin[c], dmax[c] = dec[2*c], dec[2*c+1]
-		}
-	}
+	dmin, dmax := rangosMuestra(esp, dec, n, maxv)
 	img := &imagenDec{mascara: esMascara, ven: ven}
 	img.suave, _ = get("Interpolate", "I").(bool)
-	if g.nx > 0 && (float64(w)*math.Abs(g.bx) < 1.01 || float64(h)*math.Abs(g.by) < 1.01) {
+	minimo := 1.01
+	if prestada { // una máscara: sus salidas pueden ser sus muestras
+		minimo = 1 - 1e-9
+	}
+	if g.nx > 0 && (float64(w)*math.Abs(g.bx) < minimo || float64(h)*math.Abs(g.by) < minimo) {
 		// Los datos (un JPEG, una máscara) tienen menos resolución de la que se esperaba: sin reducir.
-		g = rejilla{rx: 1, ry: 1}
+		g = rejilla{rx: 1, ry: 1, mx: potenciaDeDos(float64(g.nx)), my: potenciaDeDos(float64(g.ny))}
 	}
 	if g.nx > 0 {
 		img.exacta = true
@@ -658,8 +861,8 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	img.w, img.h = ow, oh
 	pedirPx := func() {
 		if img.px == nil {
-			// La de color, si su máscara puede tener más resolución: entonces se cambia por otra (ver ampliar).
-			if prestada || !esMascara && !img.exacta && dic["SMask"] != nil {
+			// La de color, si su máscara puede tener más resolución: entonces se cambia por otra (ver ponerMascara).
+			if prestada || g.mx > 0 || g.my > 0 {
 				img.px = tomarPix(4*ow*oh, true)
 				return
 			}
@@ -688,39 +891,82 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if k := clavesColor(d, dic); !esMascara && jp == nil && len(k) >= 2*n {
 		claves, rapido = k[:2*n], false
 	}
-	// La máscara se decodifica a la vez que el color: no dependen una del otro.
-	var mascara func() *imagenDec
+	var m *pdf.Stream // la máscara
 	esStencil := false
 	if !esMascara && s != nil && (jp == nil || jp.alfa == nil) {
-		m := d.Str(dic["SMask"])
-		if m == nil {
-			m, esStencil = d.Str(dic["Mask"]), true
+		m, esStencil = mascaraImagen(d, dic)
+	}
+	// El color con que ya vienen mezclados los de la imagen (11.6.5.3): al promediarlos cuentan por su opacidad, y basta con
+	// quitarlo al final si pasarlos a RGB no los tuerce. Si los tuerce, se quita muestra a muestra, antes.
+	var mate []float64
+	if m != nil && !esStencil {
+		if mate = d.Nums(m.Dict["Matte"]); len(mate) != n {
+			mate = nil
 		}
-		if m != nil {
-			gm := it.rejillaMascara(g, m)
-			if !ven.entera() {
-				gm = rejilla{rx: pedida.rx, ry: pedida.ry, ven: pedida.ven} // miden lo mismo (ver mascaraIgual)
-			}
-			gm.prestada = true
-			mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, recursos) })
+	}
+	sinTorcer := indexado || rapido
+	switch esp.(type) {
+	case esGray, esRGB:
+		sinTorcer = true
+	}
+	var mascara func() *imagenDec
+	var tx, ty ejeMascara
+	mw, mh := medidas(d, m)
+	leerMascara := func() {
+		tx, ty = ejeDeMascara(cx, g.rx, ven.w, ven.x0, mw, g.mx, venMascara.x0, venMascara.x1), ejeDeMascara(cy, g.ry, ven.h, ven.y0, mh, g.my, venMascara.y0, venMascara.y1)
+		gm := rejilla{nx: tx.n, ny: ty.n, ax: tx.a, bx: tx.b, ay: ty.a, by: ty.b, ven: venMascara}
+		if g.nx > 0 {
+			gm = g // los mismos píxeles
 		}
+		gm.prestada = true
+		m := m
+		// Sin recursos: sus muestras son opacidades, y /DefaultGray no las cambia.
+		mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, pdf.Dict{}, repetida) })
+	}
+	if m != nil && (mw != w || mh != h) {
+		leerMascara() // a la vez que el color: no dependen una del otro
 	}
 	var pesos *pesosMascara
 	pesadas := maxMuestrasPesadas
-	if jb != nil {
+	if jb != nil { // lo que dice que mide puede ser mucho más que lo que trae
 		pesadas = min(pesadas, 1<<24+2*jb.w*jb.h)
 	}
-	if !esMascara && claves == nil && s != nil && ven.entera() && w <= pesadas/h && (ow < w || oh < h) {
-		if jp != nil && jp.alfa != nil {
+	if jp != nil && jp.alfa != nil {
+		if w <= pesadas/h && (ow < w || oh < h) {
 			pesos = &pesosMascara{w: w, h: h, a: jp.alfa}
-		} else {
-			pesos = leerPesos(d, dic)
+		}
+	} else if m != nil && ven.entera() && w <= pesadas/h && (mate == nil && (ow < w || oh < h) || mate != nil && !sinTorcer) {
+		k := leidaClave{s: m, w: w, h: h}
+		if esStencil {
+			k.bits = -1
+		}
+		l := it.c.leer(repetida, k, func() *imagenLeida {
+			p, opaca := it.leerPesos(m, esStencil, w, h)
+			return &imagenLeida{pesos: p, opaca: opaca}
+		})
+		if pesos = l.pesos; l.opaca {
+			m, mate, mascara, img.conMascara = nil, nil, nil, true
 		}
 	}
 	if jb != nil && pesos != nil {
 		porFilas = jb.crudas(bytesFila)
 	}
-	if n == 4 && bpc == 8 && claves == nil && w > 0 {
+	// Los pesos de una máscara igual que la imagen la dicen entera (ver dividir).
+	if m != nil && mascara == nil && (pesos == nil || !pesos.igual) {
+		leerMascara()
+	}
+	var mateRGB [3]float32
+	if mate != nil {
+		if icc != nil && rapido { // aún sin convertir
+			for k := range mateRGB {
+				mateRGB[k] = float32(mate[min(k, n-1)])
+			}
+		} else {
+			mateRGB[0], mateRGB[1], mateRGB[2] = esp.RGB(mate)
+		}
+	}
+	quitado := mate != nil && pesos != nil
+	if n == 4 && bpc == 8 && claves == nil && w > 0 && !quitado {
 		if conv := convertirTintas(esp, dmin, dmax); conv != nil {
 			f := porFilas
 			if f == nil && enMemoria == nil && s != nil && ven.entera() && h*bytesFila <= maxImagenEntera {
@@ -747,7 +993,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	// Colores precalculados para índices de 8 bits o menos.
 	var tablaIdx [][3]float32
-	if n == 1 && bpc <= 8 && !rapido && !esMascara {
+	if n == 1 && bpc <= 8 && !rapido && !esMascara && !quitado {
 		tablaIdx = make([][3]float32, int(maxv)+1)
 		for v := range tablaIdx {
 			r, g, b := esp.RGB([]float64{dmin[0] + float64(v)*(dmax[0]-dmin[0])/maxv})
@@ -755,7 +1001,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	hecha := false // ya reducida, por otro camino
-	if rapido && pesos == nil && s != nil && ven.entera() && len(s.Raw) > minReducirParalelo && flateSimple(d, s, w, n) {
+	if rapido && pesos == nil && enMemoria == nil && s != nil && ven.entera() && len(s.Raw) > minReducirParalelo && flateSimple(d, s, w, n) {
 		pedirPx()
 		if reducirParalelo(s.Raw, img, w, h, n, conPredictor(d, s)) {
 			hecha = true
@@ -793,15 +1039,16 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		} else if bytesFila*h > maxOctetosBits {
 			leidasBits = reducirBitsSeguido(img, br, bytesFila, w, h, val)
 		} else {
-			var datos []byte
+			datos := enMemoria
 			var llegan *filasLlegando
-			if porFilasBits && (filtro == "CCITTFaxDecode" || filtro == "CCF") && bytesFila*h >= minBitsLlegando && runtime.NumCPU() >= 4 {
+			if datos != nil {
+			} else if porFilasBits && (filtro == "CCITTFaxDecode" || filtro == "CCF") && bytesFila*h >= minBitsLlegando && runtime.NumCPU() >= 4 {
 				datos, llegan = leerBitsLlegando(d, r, bytesFila, h)
 			} else {
 				datos = leerBits(br, bytesFila*h)
 			}
 			if porFilasBits {
-				img.bits = &filasBits{datos: datos, llegan: llegan, paso: bytesFila, w: w, h: min(h, len(datos)/bytesFila), val: val, cortes: nuevosCortesBits(cx, w)}
+				img.bits = &filasBits{datos: datos, llegan: llegan, paso: bytesFila, w: w, h: min(h, len(datos)/bytesFila), val: val, cortes: nuevosCortesBits(cx, w), c: it.c}
 			} else {
 				reducirBits(img, datos, bytesFila, w, h, val)
 			}
@@ -829,6 +1076,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			porFilas = &filasImagen{n: n, paso: paso, nueva: func() func(int, []byte) {
 				return func(y int, dst []byte) { copy(dst, px[y*paso:]) }
 			}}
+			if bpc == 8 {
+				porFilas.todo = px
+			}
 		}
 		f := porFilas
 		if seguidas {
@@ -848,7 +1098,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			}
 			if porFilasOct && !hecha && pesos == nil && !seguidas && leidas == h && (n == 1 || n == 3) {
 				img.px = nil
-				img.bits = &filasBits{oct: f, icc: icc, w: w, h: h}
+				img.bits = &filasBits{oct: f, icc: icc, w: w, h: h, c: it.c}
 			} else {
 				pedirPx()
 				f.reducir(img, w, leidas)
@@ -856,6 +1106,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		} else {
 			pedirPx()
 			m := &muestrasImagen{n: n, bpc: bpc, esp: esp, dmin: dmin, dmax: dmax, maxv: maxv, tabla: tablaIdx, claves: claves, pesos: pesos, w: w, h: h}
+			if quitado {
+				m.mate = mate
+			}
 			var q *filasImagen
 			if tablaIdx != nil && claves == nil && pesos == nil && !seguidas {
 				q = filasDePaleta(f, tablaIdx, w, bpc)
@@ -871,31 +1124,34 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	if pesos != nil {
-		pesos.dividir(img, w, h)
+		pesos.dividir(img, w, h, m != nil && mascara == nil)
 	}
-	if foto != nil && img.bits == nil {
+	if foto != nil && img.bits == nil && !comun {
 		foto.soltar()
 	}
-	if icc != nil && rapido && img.bits == nil {
+	if icc != nil && rapido && img.bits == nil && mate == nil {
 		icc.convertir(img.px)
 	}
 	// Los datos truncados dejan partes transparentes.
 	img.opaca = !esMascara && claves == nil && (!hecha && leidas == h || hecha && (!unBit || leidasBits >= h))
+	img.conMascara = img.conMascara || claves != nil
+	if m != nil && mascara == nil { // la han puesto los pesos
+		img.opaca, img.conMascara, img.blanda = false, true, !esStencil
+	}
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {
 		aplicarMascaraImagen(img, jp.mascara(img), false)
-		img.blanda = true
+		img.conMascara, img.blanda = true, opacidadJPX(d, dic) != 0
 	} else if mascara != nil {
 		if m := mascara(); m != nil {
-			aplicarMascaraImagen(img, m, esStencil)
-			img.blanda = !esStencil
-			poolPix.guardar(m.px) // nadie más la tiene
-			if sm := d.Str(dic["SMask"]); sm != nil {
-				if mate := d.Nums(sm.Dict["Matte"]); len(mate) == n {
-					r, g, b := esp.RGB(mate)
-					img.quitarMate([3]float32{r, g, b})
-				}
+			img.ponerMascara(m, tx, ty, esStencil)
+			img.conMascara, img.blanda = true, !esStencil
+			if mate != nil && !quitado {
+				img.quitarMate(mateRGB)
 			}
+		}
+		if icc != nil && rapido && mate != nil {
+			icc.convertir(img.px)
 		}
 	}
 	return img
@@ -946,6 +1202,17 @@ func (l *lectorPerezoso) Read(p []byte) (int, error) {
 	return l.br.Read(p)
 }
 
+// mascaraImagen da la máscara de la imagen dic, y si es de las que dicen dónde se pinta (8.9.6.3). Una /Mask que no se declara así
+// cuenta como una /SMask.
+func mascaraImagen(d *pdf.Doc, dic pdf.Dict) (m *pdf.Stream, explicita bool) {
+	if m = d.Str(dic["SMask"]); m == nil {
+		if m = d.Str(dic["Mask"]); m != nil {
+			explicita = d.Resolver(m.Dict["ImageMask"]) == true
+		}
+	}
+	return m, explicita
+}
+
 // sinMascaras devuelve dic sin las máscaras que tenga: la imagen que hace de máscara no puede tener otra, que podría
 // ser ella misma.
 func sinMascaras(d *pdf.Doc, dic pdf.Dict) pdf.Dict {
@@ -978,45 +1245,52 @@ func volcarSumas(o []float32, acc []uint64, cx *cortesEje, filas int64, n int) {
 // maxMuestrasPesadas: las de una imagen, como mucho, para pesar cada una con su opacidad.
 const maxMuestrasPesadas = 1 << 32
 
-// Una máscara de más de maxMascaraEntera muestras se lee reducida, a no menos de ladoMascara por lado.
-const (
-	maxMascaraEntera = 1 << 26
-	ladoMascara      = 4096
-)
-
-// rejillaMascara: la de la máscara de una imagen reducida con g. Si es exacta, los mismos píxeles; si no, entera.
-func (it *Interprete) rejillaMascara(g rejilla, m *pdf.Stream) rejilla {
-	if g.nx > 0 {
-		return g
-	}
-	r := rejilla{rx: 1, ry: 1}
-	w, _ := pdf.Int(it.doc.Resolver(m.Dict["Width"]))
-	h, _ := pdf.Int(it.doc.Resolver(m.Dict["Height"]))
-	if g.mx > 0 {
-		r.rx, r.ry = max(w/g.mx, 1), max(h/g.my, 1)
-	}
-	if w/r.rx > maxMascaraEntera/max(h/r.ry, 1) {
-		r.rx, r.ry = max(r.rx, w/ladoMascara), max(r.ry, h/ladoMascara)
-	}
-	return r
+// ejeMascara: las salidas que tiene, en un eje, una imagen con su máscara. Son las de la imagen o, si no se reduce en él y la
+// máscara es más fina, las de ella, para no perder el contorno.
+type ejeMascara struct {
+	n             int
+	a, b          float64 // la salida i empieza en la fracción a+b·i del eje
+	total, x0, x1 int     // de qué muestras salen: de todas las del eje, las de [x0, x1)
+	fina          bool    // son las de la máscara
 }
 
-// ampliar pasa la imagen a w x h muestras, al vecino más cercano.
-func (m *imagenDec) ampliar(w, h int) {
-	px := make([]float32, 4*w*h)
-	for y := range h {
-		o := px[4*y*w : 4*(y+1)*w]
-		if y > 0 && y*m.h/h == (y-1)*m.h/h {
-			copy(o, px[4*(y-1)*w:])
-			continue
-		}
-		fila := m.px[4*(y*m.h/h)*m.w:]
-		for x := range w {
-			*(*[4]float32)(o[4*x:]) = [4]float32(fila[4*(x*m.w/w):])
+// ejeDeMascara: c reparte las muestras de la imagen, de r en r, que son las que hay desde x0 de total (0, todas). La máscara tiene m
+// en ese eje y se leen las de [m0, m1) (0, todas); lado es rejilla.mx o my.
+func ejeDeMascara(c *cortesEje, r, total, x0, m, lado, m0, m1 int) ejeMascara {
+	if total == 0 {
+		total, x0 = len(c.de), 0
+	}
+	if r > 1 || lado == 0 || m <= total {
+		return ejeMascara{n: c.n(), a: float64(x0) / float64(total), b: float64(r) / float64(total), total: total, x0: x0, x1: x0 + len(c.de)}
+	}
+	if m1 == 0 {
+		m1 = m
+	}
+	r = max(m/lado, 1)
+	return ejeMascara{n: (m1 - m0 + r - 1) / r, a: float64(m0) / float64(m), b: float64(r) / float64(m), total: m, x0: m0, x1: m1, fina: true}
+}
+
+// bordes da la fracción del eje entero en que empieza cada salida, y al final en la que acaba la última. c son los cortes de la
+// imagen.
+func (t ejeMascara) bordes(c *cortesEje) []float64 {
+	f := make([]float64, t.n+1)
+	for i := range f {
+		if t.fina {
+			f[i] = min(t.a+t.b*float64(i), 1)
+		} else {
+			f[i] = (float64(t.x0) + float64(c.e[i])/unCorte) / float64(t.total)
 		}
 	}
-	poolPix.guardar(m.px) // aún no la tiene nadie más
-	m.w, m.h, m.px = w, h, px
+	return f
+}
+
+// cercanas: la muestra en que cae el centro de cada salida, de las n que hay desde x0 de un eje de total.
+func cercanas(bordes []float64, total, x0, n int) []int {
+	l := make([]int, len(bordes)-1)
+	for i := range l {
+		l[i] = min(max(int((bordes[i]+bordes[i+1])/2*float64(total))-x0, 0), n-1)
+	}
+	return l
 }
 
 // quitarMate deshace la mezcla previa de los colores con el mate m (11.6.5.3): c = m + (c' - m) / alfa.
@@ -1028,6 +1302,24 @@ func (m *imagenDec) quitarMate(mate [3]float32) {
 			}
 		}
 	}
+}
+
+// rangosMuestra da, por componente, los valores de la muestra 0 y de la mayor, maxv: los de dec, el /Decode de la imagen, o los
+// propios del espacio de color.
+func rangosMuestra(esp EspacioColor, dec []float64, n int, maxv float64) (dmin, dmax []float64) {
+	_, indexado := esp.(*esIndexado)
+	dmin, dmax = make([]float64, n), make([]float64, n)
+	for c := range n {
+		if indexado {
+			dmax[c] = maxv
+		} else {
+			dmin[c], dmax[c] = limites(esp, c)
+		}
+		if len(dec) >= 2*c+2 {
+			dmin[c], dmax[c] = dec[2*c], dec[2*c+1]
+		}
+	}
+	return dmin, dmax
 }
 
 func esDecodeNormal(dmin, dmax []float64) bool {
@@ -1042,9 +1334,9 @@ func esDecodeNormal(dmin, dmax []float64) bool {
 // media del canal c en el rectángulo [u0, u1) x [v0, v1), en muestras de m.
 func (m *imagenDec) media(c int, u0, u1, v0, v1 float64) float32 {
 	var suma, peso float64
-	for j := int(v0); j < m.h && float64(j) < v1; j++ {
+	for j := int(max(v0, 0)); j < m.h && float64(j) < v1; j++ {
 		fj := min(v1, float64(j+1)) - max(v0, float64(j))
-		for i := int(u0); i < m.w && float64(i) < u1; i++ {
+		for i := int(max(u0, 0)); i < m.w && float64(i) < u1; i++ {
 			f := fj * (min(u1, float64(i+1)) - max(u0, float64(i)))
 			suma += f * float64(m.px[4*(j*m.w+i)+c])
 			peso += f
@@ -1056,43 +1348,97 @@ func (m *imagenDec) media(c int, u0, u1, v0, v1 float64) float32 {
 	return float32(suma / peso)
 }
 
-// aplicarMascaraImagen multiplica el alfa de img por la máscara m (remuestreada al vecino más cercano o, si img se
-// redujo de forma exacta y m no, promediando el trozo de máscara que cae en cada píxel).
+// aplicarMascaraImagen multiplica el alfa de img por la máscara m, que tapa lo mismo, sin cambiarle las salidas.
 func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
+	eje := func(c *cortesEje) ejeMascara { return ejeMascara{n: c.n(), total: len(c.de), x1: len(c.de)} }
+	img.ponerMascara(m, eje(img.cx), eje(img.cy), esStencil)
+}
+
+// ponerMascara multiplica el alfa de la imagen, que pasa a tener las salidas tx x ty, por el de la máscara m. Si m no está ya
+// repartida en ellas, a cada una le toca la media de su trozo o, en una imagen sin reducir, la muestra en que cae.
+func (img *imagenDec) ponerMascara(m *imagenDec, tx, ty ejeMascara, esStencil bool) {
 	img.opaca = false
-	if !img.exacta && !m.exacta && (m.w > img.w || m.h > img.h) && img.cx.n() == len(img.cx.de) && img.cy.n() == len(img.cy.de) {
-		// La máscara es más fina que la imagen: se pasa la imagen a su resolución para no perder el contorno.
-		img.ampliar(max(m.w, img.w), max(m.h, img.h))
-	}
 	canal := 0 // gris
 	if esStencil {
 		canal = 3 // ya invertido: 1 donde se pinta
 	}
+	bx, by := tx.bordes(img.cx), ty.bordes(img.cy)
+	mw, mh, mx0, my0 := m.w, m.h, 0, 0
+	if !m.ven.entera() {
+		mw, mh, mx0, my0 = m.ven.w, m.ven.h, m.ven.x0, m.ven.y0
+	}
 	reducida := img.cx.n() != len(img.cx.de) || img.cy.n() != len(img.cy.de)
-	if !m.exacta && (img.exacta || reducida && (m.w != img.w || m.h != img.h)) {
-		// Cada píxel lleva la opacidad media de su trozo de máscara, no la de un punto.
-		for y := 0; y < img.h; y++ {
-			v0, v1 := img.cy.fraccion(y, m.h)
-			for x := 0; x < img.w; x++ {
-				if o := &img.px[4*(y*img.w+x)+3]; *o > 0 {
-					u0, u1 := img.cx.fraccion(x, m.w)
-					*o *= m.media(canal, u0, u1, v0, v1)
+	xs, ys := cercanas(bx, mw, mx0, m.w), cercanas(by, mh, my0, m.h)
+	opacidades := func(y int, a []float32) {
+		k := m.px[4*ys[y]*m.w:][:4*m.w]
+		for x, i := range xs {
+			a[x] = k[4*i+canal]
+		}
+	}
+	if m.exacta {
+		opacidades = func(y int, a []float32) {
+			k := m.px[4*y*m.w:][:4*m.w]
+			for x := range a {
+				a[x] = k[4*x+canal]
+			}
+		}
+	} else if img.exacta || reducida || tx.b*float64(mw) > 1.01 || ty.b*float64(mh) > 1.01 {
+		opacidades = func(y int, a []float32) {
+			v0, v1 := by[y]*float64(mh)-float64(my0), by[y+1]*float64(mh)-float64(my0)
+			for x := range a {
+				a[x] = m.media(canal, bx[x]*float64(mw)-float64(mx0), bx[x+1]*float64(mw)-float64(mx0), v0, v1)
+			}
+		}
+	}
+	if !tx.fina && !ty.fina {
+		paralelo(0, ty.n, tx.n*ty.n, func(ya, yb int) {
+			a := make([]float32, tx.n)
+			for y := ya; y < yb; y++ {
+				opacidades(y, a)
+				o := img.px[4*y*tx.n:][:4*tx.n]
+				for x, v := range a {
+					o[4*x+3] *= v
 				}
 			}
-		}
+		})
+		poolPix.guardar(m.px) // nadie más la tiene
 		return
 	}
-	for y := 0; y < img.h; y++ {
-		o, k := img.px[4*y*img.w:4*(y+1)*img.w], m.px[4*(y*m.h/img.h)*m.w:][:4*m.w]
-		if m.w == img.w {
-			for i := canal; i < len(k); i += 4 {
-				o[i|3] *= k[i]
+	// Las muestras de la imagen se repiten en las salidas de la máscara, en el sitio de ella si vale.
+	de := func(t ejeMascara, bordes []float64, total, x0, n int) []int {
+		if t.fina {
+			return cercanas(bordes, total, x0, n)
+		}
+		l := make([]int, t.n)
+		for i := range l {
+			l[i] = i
+		}
+		return l
+	}
+	w, h := len(img.cx.de), len(img.cy.de)
+	if !img.ven.entera() {
+		w, h = img.ven.w, img.ven.h
+	}
+	xs2, ys2 := de(tx, bx, w, img.ven.x0, img.w), de(ty, by, h, img.ven.y0, img.h)
+	px := m.px
+	if !m.exacta {
+		px = make([]float32, 4*tx.n*ty.n)
+	}
+	paralelo(0, ty.n, tx.n*ty.n, func(ya, yb int) {
+		a := make([]float32, tx.n)
+		for y := ya; y < yb; y++ {
+			opacidades(y, a)
+			o, fila := px[4*y*tx.n:][:4*tx.n], img.px[4*ys2[y]*img.w:][:4*img.w]
+			for x, i := range xs2 {
+				p := (*[4]float32)(fila[4*i:])
+				*(*[4]float32)(o[4*x:]) = [4]float32{p[0], p[1], p[2], p[3] * a[x]}
 			}
-			continue
 		}
-		for x := 0; x < img.w; x++ {
-			o[4*x+3] *= k[4*(x*m.w/img.w)+canal]
-		}
+	})
+	poolPix.guardar(img.px) // aún no la tiene nadie más
+	img.w, img.h, img.px = tx.n, ty.n, px
+	if !img.ven.entera() || !m.ven.entera() {
+		img.ven = ventana{w: tx.total, h: ty.total, x0: tx.x0, y0: ty.x0, x1: tx.x1, y1: ty.x1}
 	}
 }
 
@@ -1151,8 +1497,10 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	it.vaciarPend()
 	it.dest.vaciarCola()
 	dic := pdf.Dict{}
-	for i < len(b) {
-		i = pdf.SaltarBlancos(b, i)
+	for {
+		if i = pdf.SaltarBlancos(b, i); i >= len(b) {
+			break
+		}
 		if i+1 < len(b) && b[i] == 'I' && b[i+1] == 'D' && (i+2 >= len(b) || !pdf.EsRegular(b[i+2])) {
 			i += 2
 			break
@@ -1167,7 +1515,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			j2 = j + 1
 		}
 		dic[k] = v
-		i = j2
+		i = min(j2, len(b))
 	}
 	if i+1 < len(b) && b[i] == '\r' && b[i+1] == '\n' {
 		i += 2
@@ -1175,43 +1523,35 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 		i++
 	}
 	ini := i
-	// Fin: "EI" rodeado de blancos.
+	// Filtros abreviados.
+	if f, ok := dic["F"]; ok {
+		dic["Filter"] = abreviaturaFiltro(f)
+	}
+	if p, ok := dic["DP"]; ok {
+		dic["DecodeParms"] = p
+	}
+	st := &pdf.Stream{Dict: dic, Raw: b[ini:]}
+	// Los datos dicen dónde acaban, y dentro puede haber cualquier cosa, también un «EI». Si no es verdad, el primer "EI" rodeado
+	// de blancos.
 	fin := -1
 	desde := ini
-	filtro := dic["F"]
-	if filtro == nil {
-		filtro = dic["Filter"]
+	f := dic["Filter"]
+	if a, ok := f.(pdf.Array); ok && len(a) > 0 {
+		f = a[0]
 	}
-	if a, ok := filtro.(pdf.Array); ok && len(a) == 1 {
-		filtro = a[0]
-	}
-	if f, _ := abreviaturaFiltro(filtro).(pdf.Name); f == "DCTDecode" {
+	if f == pdf.Name("DCTDecode") {
 		if k := bytes.Index(b[ini:], []byte{0xFF, 0xD9}); k >= 0 {
 			desde = ini + k + 2 // en un JPEG, después de su marca de fin
 		}
 	}
-	if filtro == nil {
-		// Sin filtro se sabe cuánto ocupan, y dentro puede haber cualquier cosa, también un «EI».
-		if k := ini + it.largoEnLinea(dic); k >= ini && k <= len(b) {
-			if e := pdf.SaltarBlancos(b, k); e+1 < len(b) && b[e] == 'E' && b[e+1] == 'I' && (e+2 == len(b) || !pdf.EsRegular(b[e+2])) {
-				desde = e
-				fin = e
-			}
+	it.doc.FilterEnd(st, it.largoEnLinea(dic), func(k int) bool {
+		e := pdf.SaltarBlancos(b, ini+k)
+		if e+1 >= len(b) || b[e] != 'E' || b[e+1] != 'I' || e+2 < len(b) && pdf.EsRegular(b[e+2]) {
+			return false
 		}
-	}
-	if a, ok := filtro.(pdf.Array); ok && len(a) > 0 {
-		filtro = a[0]
-	}
-	if f, _ := abreviaturaFiltro(filtro).(pdf.Name); f == "FlateDecode" {
-		// Los datos comprimidos dicen dónde acaban, y dentro también puede haber un «EI».
-		if n := it.largoEnLinea(dic); n >= 0 {
-			if k := pdf.FinFlate(b[ini:], 2*n+1<<16); k > 0 {
-				if e := pdf.SaltarBlancos(b, ini+k); e+1 < len(b) && b[e] == 'E' && b[e+1] == 'I' && (e+2 == len(b) || !pdf.EsRegular(b[e+2])) {
-					desde, fin = e, e
-				}
-			}
-		}
-	}
+		fin = e
+		return true
+	})
 	for k := desde; fin < 0 && k+1 < len(b); k++ {
 		if b[k] == 'E' && b[k+1] == 'I' && (k == desde || pdf.EsBlanco(b[k-1])) && (k+2 >= len(b) || pdf.EsBlanco(b[k+2])) && esContenido(b[k+2:]) {
 			fin = k
@@ -1227,15 +1567,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	if fin < 0 {
 		return len(b)
 	}
-	datos := b[ini:fin]
-	// Filtros abreviados.
-	if f, ok := dic["F"]; ok {
-		dic["Filter"] = abreviaturaFiltro(f)
-	}
-	if p, ok := dic["DP"]; ok {
-		dic["DecodeParms"] = p
-	}
-	st := &pdf.Stream{Dict: dic, Raw: datos}
+	st.Raw = b[ini:fin]
 	ctm := it.gs.CTM
 	if !it.enGlifo {
 		ctm = ajustarPixeles(ctm)
@@ -1250,16 +1582,17 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			if ge, ok := rejillaExacta(w, h, ctm, inv, pix, 0); ok {
 				g = ge
 			}
-			g = g.asomar(w, h, it.entero(dic, "BitsPerComponent", "BPC"), inv, lim)
+			if it.entero(dic, "BitsPerComponent", "BPC") != 1 || w*h > minVentanaBits {
+				g = g.asomar(w, h, 0, 0, minVentana, inv, lim)
+			}
 		}
-		if img := it.decodificar(st, dic, g, it.recursos); img != nil {
+		if img := it.decodificar(st, dic, g, it.recursos, false); img != nil {
 			it.dibujarImagen(img, ctm, ctm, lim, pix)
 		}
 	}
 	return fin + 2
 }
 
-// esContenido: lo que sigue a un EI parece contenido y no los datos de la imagen, donde EI puede salir por azar.
 // largoEnLinea son los octetos que ocupan los datos de una imagen en línea sin filtro; negativo si no se sabe.
 func (it *Interprete) largoEnLinea(dic pdf.Dict) int {
 	get := func(corto, largo pdf.Name) any {
@@ -1279,12 +1612,13 @@ func (it *Interprete) largoEnLinea(dic pdf.Dict) int {
 		}
 		n = it.c.espacio(it.doc, abreviaturaEspacio(cs), it.recursos).N()
 	}
-	if w <= 0 || h <= 0 || bpc <= 0 || bpc > 16 || w > 1<<20 || h > 1<<20 {
+	if !medible(w, h) || bpc <= 0 || bpc > 16 {
 		return -1
 	}
 	return (w*n*bpc + 7) / 8 * h
 }
 
+// esContenido: lo que sigue a un EI parece contenido y no los datos de la imagen, donde EI puede salir por azar.
 func esContenido(b []byte) bool {
 	for _, c := range b[:min(len(b), 12)] {
 		if c >= 0x7F || c < ' ' && !pdf.EsBlanco(c) {

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"compress/flate"
-	"compress/lzw"
 	"compress/zlib"
 	"encoding/binary"
 	"errors"
@@ -80,16 +79,7 @@ func (d *Doc) Lector(s *Stream) (io.Reader, error) {
 				r = conPredictor(r, p, d)
 			}
 		case "LZWDecode", "LZW":
-			early := p["EarlyChange"]
-			if d != nil {
-				early = d.Resolver(early)
-			}
-			if v, ok := Int(early); ok && v == 0 {
-				r = lzw.NewReader(r, lzw.MSB, 8)
-			} else {
-				r = newLZW(r)
-			}
-			r = conPredictor(r, p, d)
+			r = conPredictor(lzwDe(bufio.NewReader(r), p, d), p, d)
 		case "ASCIIHexDecode", "AHx":
 			r = &hexReader{r: bufio.NewReader(r)}
 		case "ASCII85Decode", "A85":

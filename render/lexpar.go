@@ -373,6 +373,7 @@ func (it *Interprete) EjecutarFlujo(f *pdf.Flujo) {
 		it.Ejecutar(f.Todo())
 		return
 	}
+	it.flujo = f
 	it.ejecutarTrozos(fuenteCont{f: f}, f.Estimado())
 }
 

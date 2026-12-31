@@ -29,6 +29,11 @@ func leerJBIG2(d *pdf.Doc, s *pdf.Stream, w, h int) *filasBits {
 	return &filasBits{w: min(w, im.W), h: min(h, im.H), ceros: true, de: im.Fila, ocupa: im.Octetos}
 }
 
+// otra da otro lector de las mismas filas: lo que se cambie de él no lo nota nadie más.
+func (f *filasBits) otra() *filasBits {
+	return &filasBits{w: f.w, h: f.h, ceros: f.ceros, de: f.de, ocupa: f.ocupa}
+}
+
 // asomar deja solo lo que cae en v.
 func (f *filasBits) asomar(v ventana) {
 	de := f.de

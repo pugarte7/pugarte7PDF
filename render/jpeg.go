@@ -1479,6 +1479,18 @@ func (a *almacenPlanos) tomar(n int) []byte {
 	return b[:n]
 }
 
+// octetos: lo que ocupan sus píxeles.
+func (m *imagenJPEG) octetos() (n int) {
+	for _, c := range m.comp {
+		if n += cap(c.plano); c.plano == nil {
+			for _, f := range c.filas {
+				n += cap(f)
+			}
+		}
+	}
+	return n
+}
+
 // soltar deja los planos para otra foto. Ya no se pueden pedir filas.
 func (m *imagenJPEG) soltar() {
 	a := &planosJPEG

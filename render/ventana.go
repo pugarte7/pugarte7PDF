@@ -21,20 +21,34 @@ var (
 	minVentanaBits = 8 * maxOctetosBits // las de un bit se guardan empaquetadas
 )
 
-// asomar deja en g la parte de una imagen de w x h muestras que se ve en los píxeles vis. inv lleva del dispositivo al cuadrado
-// unidad de la imagen.
-func (g rejilla) asomar(w, h, bpc int, inv Matriz, vis IRect) rejilla {
-	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 || vis.Vacio() {
+// asomar deja en g la parte de una imagen de w x h muestras, y la de su máscara de mw x mh (0 si no tiene), que se ve en los
+// píxeles vis, si enteras pasan de tope muestras. inv lleva del dispositivo al cuadrado unidad de la imagen.
+func (g rejilla) asomar(w, h, mw, mh, tope int, inv Matriz, vis IRect) rejilla {
+	if !medible(w, h) || mw > 0 && mh > 0 && !medible(mw, mh) || vis.Vacio() {
 		return g
 	}
 	b := g
 	if g.nx > 0 {
 		b = rejillaBloques(w, h, float64(g.nx), float64(g.ny))
 	}
-	if ow, oh := w/b.rx, h/b.ry; ow*oh <= minVentana || g.nx*g.ny > 0 && g.nx*g.ny <= minVentana || bpc == 1 && w*h <= minVentanaBits {
+	// Las muestras de la máscara que van juntas en un eje en que la imagen las junta de r en r, y las salidas que quedan.
+	junta := func(r, n, m, lado int) (int, int) {
+		switch {
+		case r > 1 || m <= n || lado == 0:
+			return max((r*m+n-1)/n, 1), n / r
+		}
+		r = max(m/lado, 1)
+		return r, m / r
+	}
+	rx, ow := junta(b.rx, w, mw, b.mx)
+	ry, oh := junta(b.ry, h, mh, b.my)
+	if ow*oh <= tope || g.nx*g.ny > 0 && g.nx*g.ny <= minVentana {
 		return g
 	}
 	c := Rect{float64(vis.X0), float64(vis.Y0), float64(vis.X1), float64(vis.Y1)}.Transformar(inv)
+	if x, y := recortar(c.X1, 0, 1)-recortar(c.X0, 0, 1), recortar(c.Y1, 0, 1)-recortar(c.Y0, 0, 1); x*y > 0.5 {
+		return g
+	}
 	// Con holgura para interpolar, en bloques enteros y desde un octeto justo.
 	eje := func(n, r int, a, b float64) (int, int) {
 		x0 := int(recortar(a, 0, 1)*float64(n)) - 3*r
@@ -42,26 +56,17 @@ func (g rejilla) asomar(w, h, bpc int, inv Matriz, vis IRect) rejilla {
 		x0 = max(x0, 0) / (8 * r) * (8 * r)
 		return x0, min((x1+r-1)/r*r, n)
 	}
-	v := ventana{w: w, h: h}
-	v.x0, v.x1 = eje(w, b.rx, c.X0, c.X1)
-	v.y0, v.y1 = eje(h, b.ry, 1-c.Y1, 1-c.Y0)
-	if (v.x1-v.x0)*(v.y1-v.y0) > w*h/2 {
-		return g
+	parte := func(w, h, rx, ry int) ventana {
+		v := ventana{w: w, h: h}
+		v.x0, v.x1 = eje(w, rx, c.X0, c.X1)
+		v.y0, v.y1 = eje(h, ry, 1-c.Y1, 1-c.Y0)
+		return v
 	}
-	b.ven, b.porFilas, b.prestada = v, g.porFilas, g.prestada
+	b.ven, b.porFilas, b.prestada = parte(w, h, b.rx, b.ry), g.porFilas, g.prestada
+	if mw > 0 && mh > 0 {
+		b.venMascara = parte(mw, mh, rx, ry)
+	}
 	return b
-}
-
-// mascaraIgual: s no tiene máscara, o es de sus mismas medidas y vale la misma ventana.
-func mascaraIgual(d *pdf.Doc, s *pdf.Stream, w, h int) bool {
-	for _, n := range []pdf.Name{"SMask", "Mask"} {
-		if m := d.Str(s.Dict[n]); m != nil {
-			mw, _ := pdf.Int(d.Resolver(m.Dict["Width"]))
-			mh, _ := pdf.Int(d.Resolver(m.Dict["Height"]))
-			return mw == w && mh == h && !esJPX(d, m)
-		}
-	}
-	return true
 }
 
 func esJPX(d *pdf.Doc, s *pdf.Stream) bool {

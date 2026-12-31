@@ -52,15 +52,15 @@ func (it *Interprete) compensa(k grupoRemClave, puntos int, donde Rect) bool {
 			v := todo.Interseca(it.pagina)
 			veces = float64(v.W()) * float64(v.H()) / (float64(todo.W()) * float64(todo.H()))
 		}
-		if c.leidas == nil {
-			c.leidas = map[grupoRemClave]float64{}
+		if c.seLeeran == nil {
+			c.seLeeran = map[grupoRemClave]float64{}
 		}
-		c.leidas[k] += veces
+		c.seLeeran[k] += veces
 	}
 	if c.copias[k] != nil {
 		return true
 	}
-	if veces, ok := c.leidas[k]; ok && veces <= 1 || !ok && grande { // what is inside a mask or a pattern has not been counted
+	if veces, ok := c.seLeeran[k]; ok && veces <= 1 || !ok && grande { // what is inside a mask or a pattern has not been counted
 		return false
 	}
 	tope := maxPuntosCopia
@@ -170,7 +170,7 @@ func (c *Caches) soltarCopias() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear(c.copias)
-	c.enCopias, c.leidas = 0, nil
+	c.enCopias, c.seLeeran = 0, nil
 }
 
 // hacerCopia draws a whole group with the transformation can, w×h points.

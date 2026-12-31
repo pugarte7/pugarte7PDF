@@ -20,24 +20,32 @@ func TestFotoPorFilas(t *testing.T) {
 		entera := &imagenDec{w: w, h: h, opaca: true, px: make([]float32, 4*w*h)}
 		f.copiar(entera, w, h)
 		filas := &imagenDec{w: w, h: h, opaca: true, bits: &filasBits{oct: f, w: w, h: h}}
-		for _, k := range []float64{1, 4} { // suave y con las muestras a la vista
-			for _, m := range []Matriz{{lw, 0, 0, lh, 0, 0}, {-lw - 8, 0, 0, -lh - 5, lw + 3, lh + 2}, {90, 60, -60, 90, 30, -30}} {
-				inv, _ := m.Inversa()
-				pinta := func(im *imagenDec, alfa float32, cov *Cobertura) []float32 {
-					l := &Lienzo{R: IRect{0, 0, lw, lh}, P: make([]float32, 4*lw*lh)}
-					l.Llenar(1, 1, 1)
-					l.Componer(cov, l.R, Pintura{Fuente: &fuenteImagen{img: im, inv: inv, kx: k, ky: k}, Alfa: alfa})
-					return l.P
-				}
-				llena := &Cobertura{R: IRect{0, 0, lw, lh}, A: make([]float32, lw*lh)}
-				for i := range llena.A {
-					llena.A[i] = 1
-				}
-				a := pinta(entera, 1, llena)
-				for q, b := range [][]float32{pinta(entera, 1, nil), pinta(filas, 1, nil), pinta(filas, 1, llena)} {
-					for i := range a {
-						if math.Abs(float64(a[i]-b[i])) > 1e-5 {
-							t.Fatalf("n=%d k=%v m=%v caso %d: %v y %v en %d", n, k, m, q, a[i], b[i], i)
+		for _, perfil := range []bool{false, n == 3} {
+			dif := 1e-5
+			if perfil {
+				filas = &imagenDec{w: w, h: h, opaca: true, bits: &filasBits{oct: f, icc: leerICC(perfilRGB(1.5), n), w: w, h: h}}
+				filas.bits.icc.convertir(entera.px)
+				dif = .51 / 255 // girada, sus colores ya convertidos van en octetos
+			}
+			for _, k := range []float64{1, 4} { // suave y con las muestras a la vista
+				for _, m := range []Matriz{{lw, 0, 0, lh, 0, 0}, {-lw - 8, 0, 0, -lh - 5, lw + 3, lh + 2}, {90, 60, -60, 90, 30, -30}} {
+					inv, _ := m.Inversa()
+					pinta := func(im *imagenDec, alfa float32, cov *Cobertura) []float32 {
+						l := &Lienzo{R: IRect{0, 0, lw, lh}, P: make([]float32, 4*lw*lh)}
+						l.Llenar(1, 1, 1)
+						l.Componer(cov, l.R, Pintura{Fuente: &fuenteImagen{img: im, inv: inv, kx: k, ky: k}, Alfa: alfa})
+						return l.P
+					}
+					llena := &Cobertura{R: IRect{0, 0, lw, lh}, A: make([]float32, lw*lh)}
+					for i := range llena.A {
+						llena.A[i] = 1
+					}
+					a := pinta(entera, 1, llena)
+					for q, b := range [][]float32{pinta(entera, 1, nil), pinta(filas, 1, nil), pinta(filas, 1, llena)} {
+						for i := range a {
+							if math.Abs(float64(a[i]-b[i])) > dif {
+								t.Fatalf("n=%d perfil=%v k=%v m=%v caso %d: %v y %v en %d", n, perfil, k, m, q, a[i], b[i], i)
+							}
 						}
 					}
 				}

@@ -29,11 +29,13 @@ type Caches struct {
 
 	fuentes    map[any]*Tipo
 	imagenes   map[imgClave]*imagenDec
+	leidas     map[leidaClave]*imagenLeida
+	vistas     map[*pdf.Stream]bool // las imágenes que se han leído alguna vez (ver leer)
 	teselas    map[teselaClave]*tesela
 	gruposRem  map[grupoRemClave]*Lienzo
 	copias     map[grupoRemClave]*copiaPuntos // ver grupoPorPuntos
 	enCopias   int                            // puntos de las de esta página
-	leidas     map[grupoRemClave]float64      // y cuántas veces se va a leer cada grupo
+	seLeeran   map[grupoRemClave]float64      // y cuántas veces se va a leer cada grupo
 	mallas     map[mallaClave]*Lienzo
 	degradados map[gradientKey]*gradientTable
 	transfers  map[any]*transferFunction
@@ -42,6 +44,8 @@ type Caches struct {
 
 	// Lo que se está haciendo ahora, por su clave; el canal se cierra al acabar (ver unaVez).
 	haciendo map[any]chan struct{}
+
+	leyendo lecturas
 
 	estadoCapas *estadoCapas
 
@@ -136,10 +140,11 @@ func (i *imagenDec) octetos() int {
 	}
 	n := 4 * cap(i.px)
 	if i.bits != nil {
-		n += (len(i.bits.datos) + i.bits.ocupa) / 4
+		n += len(i.bits.datos) + i.bits.ocupa
 		if o := i.bits.oct; o != nil {
 			n += o.n * i.w * i.h
 		}
+		n += int(i.bits.mas.Load())
 	}
 	return n
 }
@@ -157,6 +162,7 @@ type guardable interface {
 func (c *Caches) cadaEntrada(ver func(v guardable, quitar func())) {
 	entradas(c.contenidos, ver)
 	entradas(c.imagenes, ver)
+	entradas(c.leidas, ver)
 	entradas(c.teselas, ver)
 	entradas(c.gruposRem, ver)
 	entradas(c.copias, ver)
@@ -188,14 +194,24 @@ func entradas[K comparable, V guardable](m map[K]V, ver func(v guardable, quitar
 // imagen, cada uno distinto, no caben en ningún ordenador; y al que se vuelva a usar mucho después se le vuelve a hacer.
 var maxBytesPagina = 512 << 20
 
-// guardado cuenta v, que se acaba de guardar. Si las cachés pasan de maxBytesPagina suelta lo que hace más que no se usa,
-// hasta dejarlas en la mitad (con c.mu cogido). Quien lo esté usando lo sigue teniendo.
+// guardado cuenta v, que se acaba de guardar (con c.mu cogido).
 func (c *Caches) guardado(v any) {
-	g, ok := v.(guardable)
-	if !ok {
-		return
+	if g, ok := v.(guardable); ok {
+		c.contar(g.octetos())
 	}
-	if c.nuevos += g.octetos(); c.nuevos < maxBytesPagina/4 {
+}
+
+// crecido cuenta n octetos más de algo que ya estaba guardado.
+func (c *Caches) crecido(n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.contar(n)
+}
+
+// contar suma n octetos nuevos. Si las cachés pasan de maxBytesPagina suelta lo que hace más que no se usa, hasta dejarlas
+// en la mitad (con c.mu cogido). Quien lo esté usando lo sigue teniendo.
+func (c *Caches) contar(n int) {
+	if c.nuevos += n; c.nuevos < maxBytesPagina/4 {
 		return
 	}
 	c.nuevos = 0
@@ -234,7 +250,7 @@ func (c *Caches) nuevaPagina() {
 	c.inflado.Store(0)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.enCopias, c.leidas = 0, nil
+	c.enCopias, c.seLeeran = 0, nil
 	c.inicio = time.Now()
 	c.pagina, c.usosDe, c.veces = nil, nil, nil
 	c.listas.Clear()
@@ -294,6 +310,8 @@ func NuevasCaches() *Caches {
 		espacios:   map[claveEspacio]EspacioColor{},
 		fuentes:    map[any]*Tipo{},
 		imagenes:   map[imgClave]*imagenDec{},
+		leidas:     map[leidaClave]*imagenLeida{},
+		vistas:     map[*pdf.Stream]bool{},
 		teselas:    map[teselaClave]*tesela{},
 		gruposRem:  map[grupoRemClave]*Lienzo{},
 		copias:     map[grupoRemClave]*copiaPuntos{},

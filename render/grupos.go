@@ -8,6 +8,26 @@ import (
 
 // Grupos de transparencia no aislados y de exclusión (knockout), ISO 32000-1 11.4.
 
+// formaYOpacidad da las de un píxel de lo que se pinta: a, el alfa de la fuente.
+func (p *Pintura) formaYOpacidad(cov *Cobertura, x, y int, a float32) (f, q float32) {
+	f, q = min(cov.en(x, y), 1), 1
+	k := p.Alfa * p.Mascara.en(x, y) // las del estado
+	if l := p.Forma; l != nil {
+		a *= f
+		if f = l.P[4*((y-l.R.Y0)*l.R.W()+x-l.R.X0)+3]; f > 0 {
+			q = min(a/f, 1)
+		}
+	} else if p.Blanda {
+		k *= a
+	} else {
+		f *= a
+	}
+	if p.AlfaForma {
+		return f * k, q
+	}
+	return f, q * k
+}
+
 // componerExcluyente es Componer en un lienzo de un grupo de exclusión: cada elemento se compone con el fondo
 // inicial del grupo (c.baseKO, o transparente si es nil), no con los elementos anteriores, y sustituye a lo
 // que hubiera en la medida de su forma. La opacidad no es forma: un elemento a medio transparente también borra
@@ -18,26 +38,8 @@ func (c *Lienzo) componerExcluyente(cov *Cobertura, r IRect, p Pintura) {
 		for y := ya; y < yb; y++ {
 			p.Fuente.Fila(y, r.X0, r.X1, src)
 			for x := r.X0; x < r.X1; x++ {
-				f, q, k := float32(1), float32(1), p.Alfa*p.Mascara.en(x, y) // la forma y la opacidad del objeto, y las del estado
-				if cov != nil {
-					f = min(cov.A[(y-cov.R.Y0)*cov.R.W()+(x-cov.R.X0)], 1)
-				}
 				s := src[4*(x-r.X0) : 4*(x-r.X0)+4]
-				if l := p.Forma; l != nil {
-					a := f * s[3]
-					if f = l.P[4*((y-l.R.Y0)*l.R.W()+x-l.R.X0)+3]; f > 0 {
-						q = min(a/f, 1)
-					}
-				} else if p.Blanda {
-					k *= s[3]
-				} else {
-					f *= s[3]
-				}
-				if p.AlfaForma {
-					f *= k
-				} else {
-					q *= k
-				}
+				f, q := p.formaYOpacidad(cov, x, y, s[3])
 				c.excluir(x, y, [3]float32{s[0], s[1], s[2]}, f, q, p.Modo)
 			}
 		}
@@ -220,6 +222,7 @@ const (
 	usoVeElFondo                 // pintar en uno que no es Normal ni Multiply (ver paginaAislada)
 	usoOpacidad                  // pintar algo que no es opaco, además de por su cobertura
 	usoGrupos                    // dibujar grupos aislados
+	usoDesigual                  // pintar en un modo que no es de los de evenBlend
 )
 
 // claveUso: un diccionario de recursos o, con lista, uno de los que lleva dentro (/XObject, /Pattern o /Font).
@@ -313,6 +316,9 @@ func (c *Caches) usoEstado(d *pdf.Doc, e pdf.Dict) (u uso) {
 	if m := c.modoFusion(d, e["BM"]); m != FNormal {
 		if u = usoFusion; m != FMultiply {
 			u |= usoVeElFondo
+		}
+		if !evenBlend(m) {
+			u |= usoDesigual
 		}
 	}
 	for _, k := range []pdf.Name{"ca", "CA"} {

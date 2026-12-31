@@ -34,10 +34,11 @@ func TestVentana(t *testing.T) {
 		z.Close()
 		return o.String()
 	}
-	img := func(mas string, bpc int, datos string) string {
+	imgDe := func(w, h int, mas string, bpc int, datos string) string {
 		return fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent %d %s /Length %d >>\nstream\n%s\nendstream",
 			w, h, bpc, mas, len(datos), datos)
 	}
+	img := func(mas string, bpc int, datos string) string { return imgDe(w, h, mas, bpc, datos) }
 	foto := image.NewGray(image.Rect(0, 0, w, h))
 	for y := range h {
 		for x := range w {
@@ -48,7 +49,13 @@ func TestVentana(t *testing.T) {
 	jpeg.Encode(&jpg, foto, nil)
 	fax := ruido(60000)
 	mascara := img("/ColorSpace /DeviceGray /Filter /FlateDecode", 8, flate(ruido(w*h)))
-	casos := []struct{ nombre, img string }{
+	conMascara := func(cual string) string {
+		return img("/ColorSpace /DeviceRGB "+cual+" 8 0 R /Filter /FlateDecode", 8, flate(ruido(3*w*h)))
+	}
+	mascaraDe := func(w, h, bpc int, mas string) string {
+		return imgDe(w, h, mas+" /Filter /FlateDecode", bpc, flate(ruido((w*bpc+7)/8*h)))
+	}
+	casos := [][3]string{
 		{"rgb", img("/ColorSpace /DeviceRGB /Filter /FlateDecode", 8, flate(ruido(3*w*h)))},
 		{"gris de 4 bits", img("/ColorSpace /DeviceGray /Filter /FlateDecode", 4, flate(ruido((w+1)/2*h)))},
 		{"cmyk", img("/ColorSpace /DeviceCMYK /Filter /FlateDecode", 8, flate(ruido(4*w*h)))},
@@ -58,7 +65,16 @@ func TestVentana(t *testing.T) {
 		{"fax", img(fmt.Sprintf("/ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K 0 /Columns %d >>", w), 1, string(fax))},
 		{"jpeg", img("/ColorSpace /DeviceGray /Filter /DCTDecode", 8, jpg.String())},
 		{"plantilla", img("/ImageMask true /Filter /FlateDecode", 1, flate(ruido((w+7)/8*h)))},
-		{"con máscara", img("/ColorSpace /DeviceRGB /SMask 8 0 R /Filter /FlateDecode", 8, flate(ruido(3*w*h)))},
+		{"con máscara", conMascara("/SMask")},
+		{"con máscara más fina", conMascara("/SMask"), mascaraDe(2*w, 2*h, 8, "/ColorSpace /DeviceGray")},
+		{"con máscara menos fina", conMascara("/SMask"), mascaraDe(w/2, h/3, 8, "/ColorSpace /DeviceGray")},
+		{"con máscara más fina solo a lo ancho", conMascara("/Mask"), mascaraDe(3*w, h/3, 1, "/ImageMask true")},
+		{"menuda con máscara", imgDe(3, 2, "/ColorSpace /DeviceRGB /SMask 8 0 R", 8, string(ruido(18))), mascaraDe(w, h, 1, "/ColorSpace /DeviceGray")},
+	}
+	for i := range casos {
+		if casos[i][2] == "" {
+			casos[i][2] = mascara
+		}
 	}
 	matrices := []string{"2500 0 0 2100 -900 -700", "-2500 0 0 2100 1900 -700", "0 1900 -2300 0 1500 -800", "900 300 -250 1000 -400 -500",
 		"290 0 0 330 -60 -90", "20000 0 0 21000 -9000 -7000", "2500 0 0 2100 20 30"}
@@ -68,7 +84,7 @@ func TestVentana(t *testing.T) {
 			dibujar := func(min int) []byte {
 				minVentana, minVentanaBits = min, min
 				f := form("/BBox [0 0 100 100] /Resources << /XObject << /I 7 0 R >> >>", "0.2 0.7 0.9 rg 0 0 100 100 re f "+m+" cm /I Do")
-				d := pdfAnotaciones(t, "5 0 R", "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 6 0 R >> >>", f, c.img, mascara)
+				d := pdfAnotaciones(t, "5 0 R", "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 6 0 R >> >>", f, c[1], c[2])
 				p, err := d.Pagina(1)
 				if err != nil {
 					t.Fatal(err)
@@ -76,7 +92,7 @@ func TestVentana(t *testing.T) {
 				ca := NuevasCaches()
 				b := DibujarPagina(d, p, 300, 300, ca)
 				for k := range ca.imagenes {
-					usada = usada || !k.g.ven.entera()
+					usada = usada || !k.g.ven.entera() || !k.g.venMascara.entera()
 				}
 				return b
 			}
@@ -86,10 +102,10 @@ func TestVentana(t *testing.T) {
 				peor = max(peor, int(a[i])-int(b[i]), int(b[i])-int(a[i]))
 			}
 			if !usada {
-				t.Errorf("%s, %s: no ha usado la ventana", c.nombre, m)
+				t.Errorf("%s, %s: no ha usado la ventana", c[0], m)
 			}
 			if peor > 1 {
-				t.Errorf("%s, %s: difiere en %d", c.nombre, m, peor)
+				t.Errorf("%s, %s: difiere en %d", c[0], m, peor)
 			}
 		}
 	}

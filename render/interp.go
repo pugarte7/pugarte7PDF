@@ -157,6 +157,12 @@ type Interprete struct {
 	borde [2]float64
 	// Espacio por defecto del contenido actual (para las matrices de los patrones).
 	baseFija *Matriz
+	// El contenido en curso, entero, y quién lo ha llamado (ver seRepite).
+	cont  []byte
+	flujo *pdf.Flujo
+	llama *Interprete
+	// inicio: el estado con el que empezó el contenido actual (para las celdas de sus patrones). nil, el de una página.
+	inicio *inicioContenido
 	// Relleno opaco aplazado (ver clipspans.go).
 	pend *pinturaPend
 	// Cuántas veces más fino que el dispositivo real es este lienzo (copias canónicas de grupos).
@@ -196,7 +202,7 @@ type Interprete struct {
 	previas        *copiasPrevias // lo que se ha visto al hacerlas
 	finOp          int            // dónde acaba el operador en curso, en su contenido
 	recorteCortado bool           // se ha estrechado un recorte con recCortado
-	// colorFijo: dentro de un glifo Type 3 que empieza con d1 (solo da la forma), los colores no cuentan.
+	// colorFijo: dentro de un glifo Type 3 que empieza con d1 o de una celda sin color (solo dan la forma), los colores no cuentan.
 	colorFijo bool
 	prefijo   []*parteTrazado
 	reinicios int // trazados acabados (finTrazado)
@@ -340,6 +346,7 @@ const (
 
 // Ejecutar interpreta un stream de contenido.
 func (it *Interprete) Ejecutar(b []byte) {
+	it.cont = b
 	if len(b) >= umbralLexPar && !sinLexPar {
 		it.ejecutarParalelo(b)
 		return
@@ -740,6 +747,7 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 					col.r, col.g, col.b = pe.base.RGB(v)
 				}
 			}
+			it.makeTile(col)
 			return
 		}
 		// Búfer del intérprete, no de la pila: por la interfaz del espacio se escaparía, y serían 256 bytes
@@ -1558,7 +1566,7 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 			return
 		}
 		f = it.fuentePatron(col.Patron, col, cov.R)
-		if f == nil {
+		if f == nil || it.inPlace(f, col.Patron, cov.R) {
 			if col.Patron.Tipo == 1 {
 				it.pintarPatronDirecto(cov, col.Patron, col, alfa, forma)
 			}

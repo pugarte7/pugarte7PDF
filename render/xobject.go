@@ -43,7 +43,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	}
 	gs.recCortado = false // solo cuenta para it, y su recorte puede no estar aquí
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos, soloForma: it.soloForma, soloAlfa: it.soloAlfa,
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, llama: it, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos, soloForma: it.soloForma, soloAlfa: it.soloAlfa,
 		soloEstado: it.soloCopias, soloCopias: it.soloCopias, previas: it.previas}
 	if h.vivos = it.vivos; dest == it.dest {
 		h.borde = it.borde
@@ -56,6 +56,9 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		h.covs = it.covs // en un azulejo, lo de dentro de los grupos acaba también con él
 	}
 	h.activos, h.trabajo = it.activos, it.trabajo
+	if recursos["Pattern"] != nil {
+		h.inicio = &inicioContenido{gs: gs}
+	}
 	return h
 }
 
@@ -616,18 +619,24 @@ func (it *Interprete) estadoGrupo(ctm Matriz, rec *Recorte) Estado {
 
 // heredado: todo lo que un grupo puede usar de quien lo llama sin fijarlo él. Con patrones no hay copias.
 type heredado struct {
+	estadoHeredado
+	recursos uintptr
+	fijo     bool // ver colorFijo
+	glifo    bool // ver enGlifo
+	velado   bool
+	transfer *transferFunction
+}
+
+// estadoHeredado: la parte que es del estado gráfico.
+type estadoHeredado struct {
 	espR, espT any
 	r, t       [3]float32
+	patR, patT *Patron
 	estilo     [4]float64
 	cap, join  int
 	guiones    huellaGuiones
 	texto      EstadoTexto
-	recursos   uintptr
 	alfaForma  bool
-	fijo       bool // ver colorFijo
-	glifo      bool // ver enGlifo
-	velado     bool
-	transfer   *transferFunction
 }
 
 // huellaGuiones identifica unos guiones por lo que valen.
@@ -658,11 +667,15 @@ type ultimosGuiones struct {
 	huellaGuiones
 }
 
+func (it *Interprete) estadoHeredado(g *Estado) estadoHeredado {
+	e := &g.Estilo
+	return estadoHeredado{espR: idEspacio(g.Relleno.Esp), espT: idEspacio(g.Trazo.Esp), r: [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b},
+		t: [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, patR: g.Relleno.Patron, patT: g.Trazo.Patron, estilo: [4]float64{e.Ancho, e.fino, e.Inglete, e.Fase},
+		cap: e.Cap, join: e.Join, guiones: it.trabajo.huella(e.Guiones), texto: g.Texto, alfaForma: g.alfaForma}
+}
+
 func (it *Interprete) heredado(s *pdf.Stream) heredado {
-	g, e := &it.gs, &it.gs.Estilo
-	h := heredado{espR: idEspacio(g.Relleno.Esp), espT: idEspacio(g.Trazo.Esp), r: [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b},
-		t: [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, estilo: [4]float64{e.Ancho, e.fino, e.Inglete, e.Fase}, cap: e.Cap, join: e.Join,
-		guiones: it.trabajo.huella(e.Guiones), texto: g.Texto, alfaForma: g.alfaForma, fijo: it.colorFijo, glifo: it.enGlifo, velado: it.velado, transfer: g.transfer}
+	h := heredado{estadoHeredado: it.estadoHeredado(&it.gs), fijo: it.colorFijo, glifo: it.enGlifo, velado: it.velado, transfer: it.gs.transfer}
 	if it.doc.Dic(s.Dict["Resources"]) == nil {
 		h.recursos = reflect.ValueOf(it.recursos).Pointer()
 	}

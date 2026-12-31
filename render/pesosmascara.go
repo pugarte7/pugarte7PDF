@@ -1,7 +1,6 @@
 package render
 
 import (
-	"bytes"
 	"io"
 
 	"gopdf/pdf"
@@ -10,98 +9,161 @@ import (
 // Al reducir una imagen con transparencia, cada muestra cuenta en el color de su píxel por lo opaca que es. Lo que hay
 // debajo de lo transparente (casi siempre negro) no se ve, y sin esto dejaría un cerco alrededor de lo que sí.
 
-// pesosMascara: la opacidad de cada muestra, a la resolución de la máscara.
+// pesosMascara: la opacidad de cada muestra de una imagen, a la resolución de su máscara si es menor.
 type pesosMascara struct {
-	w, h int
-	a    []byte
+	w, h  int
+	a     []byte
+	igual bool // la máscara tiene las mismas muestras que la imagen
 }
 
-// maxPesosMascara: muestras de una máscara que se leen enteras para esto como mucho.
+// maxPesosMascara: muestras de una máscara que se leen para esto como mucho.
 const maxPesosMascara = 1 << 28
 
-// leerPesos lee las opacidades de la /SMask o la /Mask de una imagen; nil si no tiene, si es opaca o si no hay que
-// contar con ella.
-func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
-	s, explicita := d.Str(dic["SMask"]), false
-	if s == nil {
-		s, explicita = d.Str(dic["Mask"]), true
-	} else if s.Dict["Matte"] != nil {
-		return nil // los colores ya vienen multiplicados por su opacidad
+// leerPesos lee las opacidades de la máscara s (ver mascaraImagen) de una imagen de w x h muestras; nil si son todas opacas o si
+// no se sabe leer.
+func (it *Interprete) leerPesos(s *pdf.Stream, explicita bool, w, h int) (p *pesosMascara, opaca bool) {
+	d := it.doc
+	mw, mh := medidas(d, s)
+	if !medible(mw, mh) || mw*mh > maxPesosMascara {
+		return nil, false
 	}
-	if s == nil {
-		return nil
+	bpc, valor := it.opacidades(s, explicita)
+	if valor == nil {
+		return nil, false
 	}
-	w, _ := pdf.Int(d.Resolver(s.Dict["Width"]))
-	h, _ := pdf.Int(d.Resolver(s.Dict["Height"]))
-	bpc, _ := pdf.Int(d.Resolver(s.Dict["BitsPerComponent"]))
-	if explicita {
-		bpc = 1
-	}
-	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 || w*h > maxPesosMascara {
-		return nil
-	}
-	dec := d.Nums(s.Dict["Decode"])
-	alReves := len(dec) >= 2 && dec[0] > dec[1]
-	if explicita {
-		alReves = !alReves // la muestra 0 es la que se pinta
-	}
-	p := &pesosMascara{w: w, h: h}
 	r, err := d.Lector(s)
 	if err != nil {
-		return nil
+		return nil, false
 	}
+	var todo []byte // las muestras
+	paso := (mw*bpc + 7) / 8
 	switch f, _ := d.UltimoFiltro(s); f {
 	case "DCTDecode", "DCT":
 		b, _ := io.ReadAll(r)
-		m, err := leerJPEG(b, w, h, rejilla{})
+		m, err := leerJPEG(b, mw, mh, rejilla{})
 		if err != nil || m.nc != 1 {
-			return nil
+			return nil, false
 		}
-		p.a, p.w, p.h = m.pixeles(), m.w, m.h
+		todo, mw, mh = m.pixeles(), m.w, m.h
 	case "JPXDecode", "JBIG2Decode", "CCITTFaxDecode", "CCF":
-		return nil
+		return nil, false
 	default:
-		if bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16 {
-			return nil
-		}
-		paso := (w*bpc + 7) / 8
-		todo := d.ImagenEntera(s, h*paso)
-		if bpc == 8 && todo != nil {
-			p.a = todo
-			break
-		}
-		if todo != nil {
-			r = bytes.NewReader(todo)
-		}
-		fila := make([]byte, paso)
-		p.a = make([]byte, w*h)
-		tope := uint32(1)<<uint(bpc) - 1
-		for y := 0; y < h; y++ {
-			o := p.a[y*w : (y+1)*w]
-			if _, err := io.ReadFull(r, fila); err != nil {
-				return nil
+		if todo = d.ImagenEntera(s, mh*paso); todo == nil {
+			if todo = leerHasta(r, mh*paso); len(todo) < mh*paso {
+				return nil, false
 			}
-			if bpc == 8 {
-				copy(o, fila)
+		}
+	}
+	p = &pesosMascara{w: min(mw, w), h: min(mh, h), igual: mw == w && mh == h}
+	if bpc == 8 && p.w == mw && p.h == mh {
+		tal := true
+		for v, a := range valor {
+			tal = tal && v == int(a)
+		}
+		if p.a = todo; !tal {
+			for i, v := range todo {
+				todo[i] = valor[v]
+			}
+		}
+	} else {
+		p.a = make([]byte, p.w*p.h)
+		paralelo(0, p.h, mw*mh, func(ya, yb int) { p.promediar(todo, mw, mh, bpc, valor, ya, yb) })
+	}
+	todas := byte(255)
+	for _, v := range p.a {
+		todas &= v
+	}
+	if todas == 255 {
+		return nil, true
+	}
+	return p, false
+}
+
+// promediar da a las filas [ya, yb) la media de las opacidades de la máscara, de mw x mh, que caen en cada muestra; no cero si
+// alguna se ve.
+func (p *pesosMascara) promediar(datos []byte, mw, mh, bpc int, valor *[256]byte, ya, yb int) {
+	paso := (mw*bpc + 7) / 8
+	fila, suma := make([]byte, mw), make([]uint64, p.w)
+	for y := ya; y < yb; y++ {
+		y0, y1 := y*mh/p.h, (y+1)*mh/p.h
+		clear(suma)
+		for j := y0; j < y1; j++ {
+			switch b := datos[j*paso:][:paso]; bpc {
+			case 8:
+				for i, v := range b {
+					fila[i] = valor[v]
+				}
+			case 16:
+				for i := range fila {
+					fila[i] = valor[b[2*i]]
+				}
+			default:
+				for i := range fila {
+					fila[i] = valor[leerMuestra(b, i, bpc)]
+				}
+			}
+			if p.w == mw {
+				for x, v := range fila {
+					suma[x] += uint64(v)
+				}
 				continue
 			}
-			for x := range o {
-				o[x] = byte(leerMuestra(fila, x, bpc) * 255 / tope)
+			i := 0
+			for x := range suma {
+				for fin := (x + 1) * mw / p.w; i < fin; i++ {
+					suma[x] += uint64(fila[i])
+				}
 			}
 		}
-	}
-	opaca := byte(255)
-	for i, v := range p.a {
-		if alReves {
-			v = 255 - v
-			p.a[i] = v
+		o := p.a[y*p.w:][:p.w]
+		for x, v := range suma {
+			n := uint64((x+1)*mw/p.w-x*mw/p.w) * uint64(y1-y0)
+			o[x] = byte((v + n - 1) / n)
 		}
-		opaca &= v
 	}
-	if opaca == 255 {
-		return nil
+}
+
+// opacidades da los bits de una muestra de la máscara s y la opacidad de cada valor (de 16 bits, según los 8 de arriba). Una
+// máscara suave se lee como cualquier imagen, con su /Decode y su espacio de color. nil si no es de un componente.
+func (it *Interprete) opacidades(s *pdf.Stream, explicita bool) (bpc int, t *[256]byte) {
+	d := it.doc
+	dec := d.Nums(s.Dict["Decode"])
+	f, _ := d.UltimoFiltro(s)
+	foto := f == "DCTDecode" || f == "DCT"
+	if explicita {
+		if foto {
+			return 0, nil
+		}
+		pinta := 0
+		if len(dec) >= 2 && dec[0] > dec[1] {
+			pinta = 1
+		}
+		t = new([256]byte)
+		t[pinta] = 255
+		return 1, t
 	}
-	return p
+	var esp EspacioColor = esGray{}
+	if cs := d.Resolver(s.Dict["ColorSpace"]); cs != nil {
+		esp = it.c.espacio(d, cs, nil) // sin los recursos: ver decodificar
+	}
+	bpc, _ = pdf.Int(d.Resolver(s.Dict["BitsPerComponent"]))
+	if foto || bpc <= 0 {
+		bpc = 8
+	}
+	if foto && esp.N() != 1 {
+		esp = esGray{} // como en decodificar
+	}
+	if esp.N() != 1 || bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16 {
+		return 0, nil
+	}
+	pasos := 1<<min(bpc, 8) - 1
+	dmin, dmax := rangosMuestra(esp, dec, 1, float64(int(1)<<bpc-1))
+	t = new([256]byte)
+	for v := range pasos + 1 {
+		r, _, _ := esp.RGB([]float64{dmin[0] + float64(v)*(dmax[0]-dmin[0])/float64(pasos)})
+		t[v] = aByte(r)
+	}
+	return bpc, t
 }
 
 // lector da las opacidades de cada fila de una imagen de w x h.
@@ -160,8 +222,9 @@ func pesarFila(b, a []byte, n int) {
 	}
 }
 
-// dividir deshace en los colores de img, ya reducida desde w x h, el producto por las opacidades.
-func (p *pesosMascara) dividir(img *imagenDec, w, h int) {
+// dividir deshace en los colores de img, ya reducida desde w x h, el producto por las opacidades. Con ponerlas, multiplica además su
+// alfa por la media de las de cada píxel.
+func (p *pesosMascara) dividir(img *imagenDec, w, h int, ponerlas bool) {
 	cx, cy := img.cx, img.cy
 	f := &filasImagen{n: 1, nueva: func() func(int, []byte) {
 		fila := p.lector(w, h)
@@ -169,12 +232,15 @@ func (p *pesosMascara) dividir(img *imagenDec, w, h int) {
 	}}
 	f.sumar(cx, cy, w, h, func(y int, tot []uint64, _ int64) {
 		for x, v := range tot {
-			if v == 0 {
-				continue
+			peso := float32(cx.peso(x)*cy.peso(y)) * 255
+			q := img.px[4*(y*img.w+x):][:4]
+			if v != 0 {
+				k := peso / float32(v)
+				q[0], q[1], q[2] = min(q[0]*k, 1), min(q[1]*k, 1), min(q[2]*k, 1)
 			}
-			k := float32(cx.peso(x)*cy.peso(y)) * 255 / float32(v)
-			q := img.px[4*(y*img.w+x):][:3]
-			q[0], q[1], q[2] = min(q[0]*k, 1), min(q[1]*k, 1), min(q[2]*k, 1)
+			if ponerlas && peso > 0 {
+				q[3] *= float32(v) / peso
+			}
 		}
 	})
 }
