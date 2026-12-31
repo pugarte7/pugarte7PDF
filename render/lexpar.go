@@ -722,6 +722,9 @@ func (it *Interprete) ejecutarFichas(t *fichas, b []byte, ops *[64]operando, m i
 			it.operador(op, ops[:m])
 		}
 		m = 0
+		if g := it.dest.grab; g != nil && g.harta {
+			return 0 // no sirve seguir
+		}
 	}
 	// Operandos al final del trozo, sin operador todavía.
 	m, _, _, _ = it.fichasOperandos(t, b, len(nums), len(t.otros), ni, xi, ops, m, nil)

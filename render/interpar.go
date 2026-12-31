@@ -56,7 +56,72 @@ type parteTrazado struct {
 
 type grabacion struct {
 	cmds []cmdGrab
-	peso int // octetos, más o menos
+	peso int // octetos que sujeta, más o menos
+	// Las coberturas contadas de las que comparten muchos comandos: las de los recortes y las máscaras.
+	vistas map[*Cobertura]struct{}
+	// Lo que sigue, solo en la de un trozo.
+	ip      *interPar
+	k       int
+	contado int  // lo que de peso está ya en ip.grabado
+	deCola  int  // y lo que es de la cola que se está llenando
+	harta   bool // pesaba demasiado y se ha dejado
+}
+
+// apuntar graba c, que sujeta n octetos.
+func (g *grabacion) apuntar(c cmdGrab, n int) {
+	if g.harta {
+		return
+	}
+	g.cmds = append(g.cmds, c)
+	g.peso += n + pesoCmd
+	if g.ip != nil && g.peso-g.contado > maxGrabado/128 {
+		g.contar()
+	}
+}
+
+// crece cuenta lo que ha crecido la cola que se está llenando.
+func (g *grabacion) crece(q *colaFranjas) {
+	if n := q.usado() - g.deCola; g.ip != nil && n > maxGrabado/128 {
+		g.deCola += n
+		g.peso += n
+		g.contar()
+	}
+}
+
+const pesoCmd = 128 // el de un comando, sin lo que sujeta
+
+// pesar da los octetos de c, la primera vez.
+func (g *grabacion) pesar(c *Cobertura) int {
+	if c == nil {
+		return 0
+	}
+	if _, ya := g.vistas[c]; ya {
+		return 0
+	}
+	if g.vistas == nil {
+		g.vistas = map[*Cobertura]struct{}{}
+	}
+	g.vistas[c] = struct{}{}
+	return 4 * len(c.A)
+}
+
+// contar suma lo nuevo a lo que hay grabado sin ensamblar. Si es demasiado, espera a que toque ensamblar este trozo; y entonces, si
+// casi todo es suyo, lo deja: lo hará el ensamblador, sin grabarlo.
+func (g *grabacion) contar() {
+	ip := g.ip
+	ip.mu.Lock()
+	defer ip.mu.Unlock()
+	ip.grabado += g.peso - g.contado
+	g.contado = g.peso
+	picoGrabado = max(picoGrabado, ip.grabado)
+	for ip.grabado > maxGrabado && g.k > ip.siguiente {
+		ip.sitio.Wait()
+	}
+	if ip.grabado > maxGrabado && g.peso > maxGrabado/2 {
+		ip.grabado -= g.contado
+		*g = grabacion{harta: true}
+		ip.sitio.Broadcast()
+	}
 }
 
 // cmdGrab: una cola de pintura o una operación directa sobre el lienzo.
@@ -131,7 +196,7 @@ type interPar struct {
 
 // maxGrabado: lo que puede haber grabado sin ensamblar. Con más, solo sigue el trozo que toca: de unos MB de contenido
 // pueden salir cientos de geometría, y se graba más deprisa de lo que se pinta.
-var maxGrabado = 512 << 20
+var maxGrabado = 256 << 20
 
 // esperarSitio espera a que se pueda grabar el trozo k. El que toca ensamblar no espera nunca.
 func (ip *interPar) esperarSitio(k int) {
@@ -284,7 +349,8 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 	defer marcaIP(tb.k, "fintrabajo")
 	defer close(tb.listo)
 	defer tb.suelta()
-	grab := &Lienzo{R: ip.real.R, grab: &grabacion{}, ko: ip.real.ko}
+	g := &grabacion{ip: ip, k: tb.k}
+	grab := &Lienzo{R: ip.real.R, grab: g, ko: ip.real.ko}
 	h := ip.desdeInstantanea(tb.ini, grab)
 	h.tr.Ops, h.tr.P = mem.tr.Ops[:0], mem.tr.P[:0]
 	h.tr.bufP, h.tr.bufOut, h.tr.bufPPar = mem.tr.bufP, mem.tr.bufOut, mem.tr.bufPPar
@@ -301,20 +367,28 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 		mem.tr.bufP, mem.tr.bufOut, mem.tr.bufPPar = h.tr.bufP, h.tr.bufOut, h.tr.bufPPar
 		mem.lineas = h.lineas
 	}()
-	if ejecutarProtegido(h, tb) {
+	bien := ejecutarProtegido(h, tb)
+	if bien {
 		grab.sellar()
+	}
+	if bien && !g.harta {
 		if q := grab.q; q != nil {
 			// sellar se ha llevado una copia (ver compacta) o no había nada: el búfer, para el trozo siguiente.
 			grab.q = nil
 			devolverCola(q)
 		}
-		tb.grab, tb.peso = grab.grab, grab.grab.peso
+		tb.grab, tb.peso = g, g.peso
 		ip.mu.Lock()
-		ip.grabado += tb.peso
+		ip.grabado += g.peso - g.contado
 		picoGrabado = max(picoGrabado, ip.grabado)
 		ip.mu.Unlock()
 		tb.suelta() // el ensamblador ya no necesita las fichas
 	} else {
+		if !g.harta {
+			ip.mu.Lock()
+			ip.grabado -= g.contado
+			ip.mu.Unlock()
+		}
 		// No se pudo grabar: lo hará el ensamblador. La parte del trazado hace falta ya (otros trozos
 		// pueden estar esperándola): se recorre otra vez sin pintar, con la geometría.
 		tb.fallo = true

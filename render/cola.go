@@ -48,6 +48,7 @@ const (
 	elemPar             // dos píxeles seguidos (en fila o en columna), con sus coberturas en s0 y s1
 	elemCuadrado        // un rectángulo diminuto (ver encolarCuadrado)
 	elemJunta           // el lado que comparten dos rellenos (ver juntas.go)
+	elemTramos          // un recorte entero, en cola.tramos (s0)
 )
 
 // Se suman al modo de un elemento: mirarVueltas si tiene Lineas.mirar, y unContorno si además no hace falta mientras no se crucen
@@ -85,7 +86,9 @@ type colaFranjas struct {
 	futs   []*futuroTrazo
 	recs   []*Cobertura
 	glifos []glifoCola
+	tramos []tramosCola
 	coste  int // segmentos por filas tocadas más píxeles: para decidir cuándo vaciar y si en paralelo
+	peso   int // octetos de los recortes que sujeta, si se graba
 	// Índice por franjas (ver indexarFranjas): los elementos de la franja f son idx[ini[f]:ini[f+1]].
 	ini, idx []int32
 	aMedida  bool // copia ajustada (ver compacta)
@@ -96,6 +99,66 @@ type colaFranjas struct {
 type glifoCola struct {
 	tr *Trazado
 	m  Matriz
+}
+
+// tramosCola: un recorte que se llena de un color. antes es su cobertura, si hay que cuidar su borde (ver bordes.go).
+type tramosCola struct {
+	t     *tramos
+	antes *Cobertura
+}
+
+// encolarTramos guarda el relleno con col de lo que cubre t en r. Falso si no se puede (y no ha hecho nada).
+func (c *Lienzo) encolarTramos(t *tramos, r IRect, col Solida, antes *Cobertura) bool {
+	if sinCola || c.ko {
+		return false
+	}
+	r = r.Interseca(c.R).Interseca(IRect{r.X0, divAbajo(t.sy0, SUB), r.X1, divAbajo(t.sy1+SUB-1, SUB)})
+	if r.Vacio() {
+		return true
+	}
+	q := c.cola()
+	q.tramos = append(q.tramos, tramosCola{t, antes})
+	if c.grab != nil {
+		q.peso += 8*len(t.iv) + 4*len(t.ini) + c.grab.pesar(antes)
+	}
+	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), tipo: elemTramos, s0: int32(len(q.tramos) - 1), col: col, alfa: 1, grupo: -1})
+	q.coste += r.W()*r.H() + len(t.iv)
+	if q.coste > maxCosteCola {
+		c.vaciarColaAsinc()
+	}
+	return true
+}
+
+// pintarTramos pinta las filas [y0, y1) de e, un elemTramos.
+func (c *Lienzo) pintarTramos(p tramosCola, e *elemCola, y0, y1 int, t *trabajoFranja) {
+	r := e.r.rect()
+	if cap(t.fila) < r.W() {
+		t.fila = make([]float32, r.W())
+	}
+	fila := t.fila[:r.W()] // a cero, salvo de xa a xb
+	xa, xb := 0, 0
+	for y := y0; y < y1; y++ {
+		if p.antes != nil && c.bordes {
+			c.dejarFondo(p.antes, y, r.X0, r.X1)
+		}
+		if y == y0 || !p.t.igualQueAntes(y) {
+			clear(fila[xa:xb])
+			xa, xb = len(fila), 0
+			for sy := y * SUB; sy < (y+1)*SUB; sy++ {
+				if f := p.t.fila(sy); len(f) > 0 {
+					xa = min(xa, max(int(math.Floor(max(f[0], float64(r.X0))))-r.X0, 0))
+					xb = max(xb, min(int(math.Ceil(min(f[len(f)-1], float64(r.X1))))-r.X0, len(fila)))
+				}
+			}
+			if xa < xb {
+				p.t.cubrirFila(y, r.X0, fila)
+			} else {
+				xa, xb = 0, 0
+			}
+		}
+		componerSolidaCob(c.P[4*((y-c.R.Y0)*c.R.W()+r.X0+xa-c.R.X0):][:4*(xb-xa)], fila[xa:xb], e.col, 1)
+	}
+	clear(fila[xa:xb])
 }
 
 // maxAltoGlifo: filas de una letra que se guarda sin aplanar. Las más altas tocarían
@@ -116,7 +179,7 @@ func (c *Lienzo) encolarGlifo(tr *Trazado, m Matriz, caja, lim IRect, col Solida
 		return true
 	}
 	q := c.cola()
-	nr := q.recorteCola(rec)
+	nr := c.recorteCola(q, rec)
 	q.glifos = append(conSitio(q.glifos, 1), glifoCola{tr, m})
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), tipo: elemGlifo, s0: int32(len(q.glifos) - 1), modo: modoNoNulo, col: col, alfa: alfa, grupo: -1, rec: nr})
 	q.coste += len(tr.P)*(1+r.H()/16) + r.W()*r.H()
@@ -175,8 +238,7 @@ func apuntarTipico(a *atomic.Int64, n int) {
 // compacta copia una cola casi vacía a otra de su medida, para que quien graba siga con el búfer grande en vez de
 // dejarlo ocupado hasta que se pinte. nil si la cola aprovecha bien el suyo o es pequeña.
 func (q *colaFranjas) compacta() *colaFranjas {
-	usado := 8*len(q.segs) + 4*len(q.cel) + int(unsafe.Sizeof(glifoCola{}))*len(q.glifos) + int(unsafe.Sizeof(elemCola{}))*len(q.elems)
-	if b := q.bytes(); b < 1<<20 || usado > b/4 {
+	if b := q.bytes(); b < 1<<20 || q.usado()-q.peso > b/4 {
 		return nil
 	}
 	return &colaFranjas{
@@ -184,10 +246,12 @@ func (q *colaFranjas) compacta() *colaFranjas {
 		cel:     append(make([]float32, 0, len(q.cel)), q.cel...),
 		elems:   append(make([]elemCola, 0, len(q.elems)), q.elems...),
 		coste:   q.coste,
+		peso:    q.peso,
 		puntos:  append([]*formaPunto(nil), q.puntos...),
 		futs:    append([]*futuroTrazo(nil), q.futs...),
 		recs:    append([]*Cobertura(nil), q.recs...),
 		glifos:  append([]glifoCola(nil), q.glifos...),
+		tramos:  append([]tramosCola(nil), q.tramos...),
 		aMedida: true,
 		menudas: q.menudas,
 	}
@@ -209,6 +273,11 @@ func devolverCola(q *colaFranjas) {
 // muchas a la vez; si no se guardan, cada una nueva vuelve a crecer desde cero).
 const maxBytesColasLibres = 768 << 20
 
+// usado: octetos de lo que hay en q, con los de los recortes. bytes: los de sus listas, con el sitio que sobra.
+func (q *colaFranjas) usado() int {
+	return 8*len(q.segs) + 4*len(q.cel) + int(unsafe.Sizeof(glifoCola{}))*len(q.glifos) + int(unsafe.Sizeof(elemCola{}))*len(q.elems) + q.peso
+}
+
 func (q *colaFranjas) bytes() int {
 	return 8*cap(q.segs) + 4*cap(q.cel) + int(unsafe.Sizeof(glifoCola{}))*cap(q.glifos) + int(unsafe.Sizeof(elemCola{}))*cap(q.elems)
 }
@@ -223,6 +292,9 @@ func (c *Lienzo) cola() *colaFranjas {
 	if c.q == nil {
 		c.q = tomarCola()
 	}
+	if c.grab != nil {
+		c.grab.crece(c.q)
+	}
 	return c.q
 }
 
@@ -233,13 +305,16 @@ func (c *Lienzo) encolarLineas(l *Lineas, lim IRect, modo int, col Solida, alfa 
 }
 
 // recorteCola apunta en q el recorte rec (nil, ninguno) y devuelve lo que va en elemCola.rec.
-func (q *colaFranjas) recorteCola(rec *Cobertura) uint16 {
+func (c *Lienzo) recorteCola(q *colaFranjas, rec *Cobertura) uint16 {
 	if rec == nil {
 		return 0
 	}
 	if n := len(q.recs); n == 0 || q.recs[n-1] != rec {
 		q.recs = append(q.recs, rec)
 		q.coste += len(rec.A) // sujeta su memoria: con muchos recortes distintos, la cola se vacía antes
+		if c.grab != nil {
+			q.peso += c.grab.pesar(rec)
+		}
 	}
 	return uint16(len(q.recs))
 }
@@ -276,7 +351,7 @@ func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa
 		return true
 	}
 	q := c.cola()
-	nr := q.recorteCola(rec)
+	nr := c.recorteCola(q, rec)
 	s0 := len(q.segs)
 	q.segs = append(conSitio(q.segs, len(l.S)), l.S...)
 	if l.mirar {
@@ -329,7 +404,7 @@ func (c *Lienzo) encolarCeldas(r IRect, cel []float32, col Solida, alfa float32,
 		return false
 	}
 	q := c.cola()
-	nr := q.recorteCola(rec)
+	nr := c.recorteCola(q, rec)
 	s0 := len(q.cel)
 	q.cel = append(q.cel, cel...)
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.cel)), tipo: elemCeldas, col: col, alfa: alfa, grupo: -1, rec: nr})
@@ -430,7 +505,7 @@ func (c *Lienzo) encolarFuturo(fut *futuroTrazo, lim IRect, col Solida, alfa flo
 		return false
 	}
 	q := c.cola()
-	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(len(q.futs)), tipo: elemFuturo, col: col, alfa: alfa, grupo: -1, rec: q.recorteCola(rec)})
+	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(len(q.futs)), tipo: elemFuturo, col: col, alfa: alfa, grupo: -1, rec: c.recorteCola(q, rec)})
 	q.coste += r.W() * r.H()
 	q.futs = append(q.futs, fut)
 	if len(q.futs) > 64 {
@@ -445,6 +520,7 @@ type trabajoFranja struct {
 	acc      []float32
 	rng      []int32
 	cov      []float32
+	fila     []float32 // ver pintarTramos
 	// Memoria de trabajo de areaEnCelda: cada recorte por un lado de la celda como mucho duplica los
 	// vértices: 16 → 256, caben. Aquí y no en la pila: no hace falta ponerla a cero en cada elemento.
 	ta, tb [512]float64
@@ -710,7 +786,18 @@ func (c *Lienzo) adoptarCola(q *colaFranjas) {
 	}
 	c.qLista = append(c.qLista, q)
 	c.relanzar()
+	peso := 0
+	for _, q := range c.qLista {
+		peso += q.usado()
+	}
+	if peso > maxPendiente {
+		c.esperarVuelo()
+		c.relanzar()
+	}
 }
+
+// maxPendiente: octetos de colas adoptadas que pueden esperar a que se pinten las de antes.
+const maxPendiente = 128 << 20
 
 // relanzar: si no se está pintando nada, pinta (en otro hilo) lo pendiente.
 func (c *Lienzo) relanzar() {
@@ -733,15 +820,16 @@ func (c *Lienzo) sellar() {
 	if q := c.q; q != nil && len(q.elems) > 0 {
 		apuntarTipico(&tipicoSegs, len(q.segs))
 		apuntarTipico(&tipicoElems, len(q.elems))
-		c.grab.peso += 8*len(q.segs) + 4*len(q.cel) + int(unsafe.Sizeof(elemCola{}))*len(q.elems)
+		nuevo := q.usado() - c.grab.deCola
+		c.grab.deCola = 0
 		if p := q.compacta(); p != nil {
-			c.grab.cmds = append(c.grab.cmds, cmdGrab{cola: p})
+			c.grab.apuntar(cmdGrab{cola: p}, nuevo)
 			q.segs, q.cel, q.elems, q.menudas = q.segs[:0], q.cel[:0], q.elems[:0], false
-			q.coste, q.puntos, q.futs, q.recs = 0, soltar(q.puntos), soltar(q.futs), soltar(q.recs)
-			q.glifos = soltar(q.glifos)
+			q.coste, q.peso, q.puntos, q.futs, q.recs = 0, 0, soltar(q.puntos), soltar(q.futs), soltar(q.recs)
+			q.glifos, q.tramos = soltar(q.glifos), soltar(q.tramos)
 			return
 		}
-		c.grab.cmds = append(c.grab.cmds, cmdGrab{cola: q})
+		c.grab.apuntar(cmdGrab{cola: q}, nuevo)
 		c.q = nil
 	}
 }
@@ -751,7 +839,7 @@ func (c *Lienzo) sellar() {
 func (c *Lienzo) directo(f func(d *Lienzo)) {
 	if c.grab != nil {
 		c.sellar()
-		c.grab.cmds = append(c.grab.cmds, cmdGrab{f: f})
+		c.grab.apuntar(cmdGrab{f: f}, 0)
 		return
 	}
 	c.vaciarCola()
@@ -907,10 +995,11 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 		q.puntos = soltar(q.puntos)
 		q.recs = soltar(q.recs)
 		q.glifos = soltar(q.glifos)
+		q.tramos = soltar(q.tramos)
 		q.segs = q.segs[:0]
 		q.cel = q.cel[:0]
 		q.elems = q.elems[:0]
-		q.coste = 0
+		q.coste, q.peso = 0, 0
 		q.menudas = false
 		q.ini = nil // (q.idx se queda: su memoria se reutiliza)
 	}
@@ -1073,6 +1162,10 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 					p[i], p[i+1], p[i+2], p[i+3] = cr, cg, cb, 1
 				}
 			}
+			continue
+		}
+		if e.tipo == elemTramos {
+			c.pintarTramos(q.tramos[e.s0], e, y0, y1, t)
 			continue
 		}
 		if e.tipo == elemFuturo {

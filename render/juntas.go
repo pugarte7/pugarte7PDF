@@ -147,7 +147,7 @@ func (c *Lienzo) encolarJunta(a, b []float64, r IRect, col Solida, rec *Cobertur
 		return
 	}
 	q := c.cola()
-	nr := q.recorteCola(rec)
+	nr := c.recorteCola(q, rec)
 	s0 := len(q.segs)
 	for _, p := range [2][]float64{a, b} {
 		for i, n := 0, len(p); i < n; i += 2 {
