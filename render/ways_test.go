@@ -278,6 +278,20 @@ func TestOpenPathWithLittleRoom(t *testing.T) {
 	}
 }
 
+// Some clips are narrowed in place, and only when they are used. What they leave is the same as with the plain clip or path beside each one.
+func TestNarrowedClips(t *testing.T) {
+	const curve = "647 910 m 393 316 3 808 108 180 c 750 379 l"
+	for _, c := range []struct{ name, content, same string }{
+		{"box that shrinks", "0 0 m 1000 0 l 0 1000 l h W n 100 100 200 200 re 800 800 100 100 re W n q 1000 0 0 1000 0 0 cm /I1 Do Q",
+			"100 100 200 200 re W n q 1000 0 0 1000 0 0 cm /I1 Do Q"},
+		{"nothing left", curve + " W n 172 267 m 844 853 l W n q 1000 0 0 1000 0 0 cm /I1 Do Q", "n"},
+	} {
+		if n, worst := unlike(way{}.draw(t, c.same, 200), way{}.draw(t, c.content, 200)); worst > 1 {
+			t.Errorf("%s: %d values differ, up to %d levels", c.name, n, worst)
+		}
+	}
+}
+
 // A segment with no current point is an error (8.5.2.1), and leaves nothing.
 func TestNoCurrentPoint(t *testing.T) {
 	blank := way{}.draw(t, "n", 100)

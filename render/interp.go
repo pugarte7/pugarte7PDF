@@ -1008,8 +1008,11 @@ func (it *Interprete) finTrazado() {
 // limite es la zona de dispositivo donde se puede pintar ahora mismo.
 func (it *Interprete) limite() IRect {
 	r := it.dest.R
-	if it.gs.Rec != nil {
-		r = r.Interseca(it.gs.Rec.R)
+	if rc := it.gs.Rec; rc != nil {
+		if len(rc.ops) > 0 && !it.soloEstado {
+			rc.tramos() // la ajustada: si se estrechase después, lo pintado con la de antes se saldría (ver Recorte.lleno)
+		}
+		r = r.Interseca(rc.R)
 	}
 	return r
 }
@@ -1623,7 +1626,10 @@ func (it *Interprete) recortar(parImpar bool) {
 		}
 	}
 	it.gs.recCortado = false
-	lim := it.limite()
+	lim := it.dest.R
+	if rc := it.gs.Rec; rc != nil {
+		lim = lim.Interseca(rc.R)
+	}
 	if lim.Vacio() {
 		it.gs.Rec = &Recorte{R: IRect{}}
 		return
