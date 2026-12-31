@@ -130,13 +130,14 @@ func (it *Interprete) negar() bool {
 // maxTrabajo y plazoTrabajo: lo que se repite dentro de otros contenidos (octetos, y píxeles de los grupos) deja de ejecutarse
 // cuando en una página pasa de maxTrabajo y hace ya plazoTrabajo que empezó. Si cada nivel llama ocho veces al siguiente no se
 // acabaría nunca, aunque ninguno se contenga a sí mismo. La primera vez de cada uno no cuenta: todas juntas no pasan de lo que
-// mide el archivo. Y lo que da tiempo a dibujar se dibuja, por mucho que se repita; si se ve de antemano que no, no se espera.
+// mide el archivo. Y lo que da tiempo a dibujar se dibuja, por mucho que se repita; si se ve de antemano que no, no se espera. El plazo va
+// holgado porque el reloj también corre cuando el ordenador está con otras cosas.
 const maxTrabajo = 1 << 26
 
-var plazoTrabajo = 10 * time.Second
+var plazoTrabajo = 20 * time.Second
 
 // maxFormas: los formularios que da tiempo a ejecutar en plazoTrabajo, tirando por lo alto.
-const maxFormas = 1 << 22
+const maxFormas = 1 << 23
 
 // maxNido: lo que pueden ocupar los lienzos de unos grupos y máscaras dentro de otros. El de cada nivel sigue vivo hasta que acaban los de
 // dentro, y cientos de niveles de una página entera serían GB. A partir de la mitad, y si quedan muchos niveles (minNido), lo que falta se
