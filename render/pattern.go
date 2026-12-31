@@ -78,7 +78,7 @@ type teselaClave struct {
 	s          *pdf.Stream
 	a, b, c, d int64
 	r, g, bb   int32
-	fino       float64    // ver finoCelda
+	fino       float64    // ver finoFuera
 	exacta     Matriz     // ver claveExacta
 	color      [3]float32 // lo mismo
 	forma      bool       // dibujada con soloForma, y no es lo mismo
@@ -265,7 +265,7 @@ func celdasCerca(a, b, origen float64) (float64, float64) {
 // claveTesela da la clave de la celda de p, y su /PaintType.
 func (it *Interprete) claveTesela(p *Patron, col *Color) (teselaClave, int) {
 	D := p.M.Mul(p.Base)
-	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3]), fino: it.gs.Estilo.fino, exacta: it.claveExacta(Matriz{D[0], D[1], D[2], D[3]}), inicio: p.inicio.resumen(it)}
+	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3]), fino: it.finoFuera(p, D), exacta: it.claveExacta(Matriz{D[0], D[1], D[2], D[3]}), inicio: p.inicio.resumen(it)}
 	k.forma = it.soloForma && it.c.usos(it.doc, p.Recursos)&(usoOpacidad|usoFusion) != 0
 	pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"]))
 	if pt == 2 {
@@ -322,9 +322,24 @@ func (it *Interprete) celda(p *Patron, col *Color, pt int, dest *Lienzo, ctm Mat
 
 // finoCelda: lo que mide una línea de ancho 0 en una celda dibujada con ctm. En una tesela, tantos texeles como un píxel.
 func (it *Interprete) finoCelda(p *Patron, ctm Matriz) float64 {
-	f := max(it.gs.Estilo.fino, 1)
-	if k := math.Sqrt(math.Abs(ctm.Det() / p.M.Mul(p.Base).Det())); k < 1<<20 {
+	D := p.M.Mul(p.Base)
+	f := it.finoFuera(p, D)
+	if k := math.Sqrt(math.Abs(ctm.Det() / D.Det())); k < 1<<20 {
 		f *= k
+	}
+	return f
+}
+
+// finoFuera es finoCelda en el espacio donde se usa el patrón. Lo que ya tapa la celda entera no hace falta que mida más: así la
+// tesela de una que está dentro de muchas otras vale a cualquier profundidad.
+func (it *Interprete) finoFuera(p *Patron, D Matriz) float64 {
+	f := max(it.gs.Estilo.fino, 1)
+	if c := it.doc.Nums(p.Dict["BBox"]); f > 1 && len(c) >= 4 {
+		lados := math.Abs(c[2]-c[0])*math.Hypot(D[0], D[1]) + math.Abs(c[3]-c[1])*math.Hypot(D[2], D[3])
+		// Una potencia de dos, para que el redondeo de D no la cambie.
+		if m := math.Exp2(math.Ceil(math.Log2(2*lados) - 1e-6)); f > m {
+			f = m
+		}
 	}
 	return f
 }
