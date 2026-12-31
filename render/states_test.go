@@ -39,3 +39,25 @@ func TestStatesAndOperands(t *testing.T) {
 		}
 	}
 }
+
+// The colours that a shape-only glyph or cell sets do not count, however long its content is.
+func TestFixedColourInPieces(t *testing.T) {
+	oldU, oldMin, oldMax := umbralLexPar, trozoMin, trozoMax
+	umbralLexPar, trozoMin, trozoMax = 1<<16, 3000, 3000
+	defer func() { umbralLexPar, trozoMin, trozoMax = oldU, oldMin, oldMax }()
+	filler := strings.Repeat("0 0 m\n", 1<<14) + "n\n"
+	for _, op := range []string{"1 0 0 rg", "0.5 g", "0 1 1 0 k", "/DeviceRGB cs 1 0 0 sc", "/DeviceRGB cs 1 0 0 scn"} {
+		for _, f := range []string{"", filler} {
+			d, _ := docOf(t, "/Font << /F 5 0 R >> /Pattern << /P 7 0 R >> /ColorSpace << /C [/Pattern /DeviceRGB] >>",
+				[2]string{"", "BT /F 500 Tf 0 1 0 rg 0 0 Td (a) Tj ET /C cs 0 0 1 /P scn 500 0 500 1000 re f"},
+				[2]string{"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [.001 0 0 .001 0 0] /FirstChar 97 /LastChar 97 /Widths [1000]" +
+					" /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /Resources << >> >>", ""},
+				[2]string{"", "1000 0 0 0 1000 1000 d1\n" + f + op + " 0 0 1000 1000 re f"},
+				[2]string{"/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 90 90] /XStep 90 /YStep 90 /Resources << >>", f + op + " 0 0 90 90 re f"})
+			at := drawn(t, d, 100, 100)
+			if g, c := at(25, 75), at(75, 50); g != green || c != [3]int{0, 0, 255} {
+				t.Errorf("%s, %d bytes more: glyph %v, cell %v", op, len(f), g, c)
+			}
+		}
+	}
+}
