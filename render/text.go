@@ -1280,6 +1280,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int) {
 			relleno = false
 		}
 	} else if it.holds(it.gs.AlfaT) || relleno && it.holds(it.gs.AlfaR) {
+		m := m // solo aquí hace falta en memoria aparte, y las letras son cientos de miles
 		it.hold(heldGlyph{quad: quadOf(caja, &Identidad), draw: func(h *Interprete) { h.pintarGlifo(tr, m, modo&3) }})
 		relleno, trazo = false, false
 	}
