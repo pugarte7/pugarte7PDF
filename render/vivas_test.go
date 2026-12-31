@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Ejecutar solo los operadores vivos de cada trozo deja el mismo estado que ejecutarlos todos.

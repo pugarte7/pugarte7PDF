@@ -1,4 +1,4 @@
-// Adaptador de goPDF para pdf-arena: ADAPTADOR FICHERO.pdf LADO_PX PREFIJO PAGINA [PAGINA...]
+// Adaptador de pugarte7PDF para pdf-arena: ADAPTADOR FICHERO.pdf LADO_PX PREFIJO PAGINA [PAGINA...]
 package main
 
 import (
@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"gopdf/pdf"
-	"gopdf/render"
+	"pugarte7pdf/pdf"
+	"pugarte7pdf/render"
 )
 
-const version = "0.1.10"
+const version = "1.0.0"
 
 var (
 	salida    = bufio.NewWriter(os.Stdout)
@@ -103,7 +103,7 @@ func main() {
 	}
 	fichero, prefijo := os.Args[1], os.Args[3]
 	lado, _ := strconv.Atoi(os.Args[2])
-	evento(map[string]any{"paso": "motor", "nombre": "goPDF", "version": version})
+	evento(map[string]any{"paso": "motor", "nombre": "pugarte7PDF", "version": version})
 
 	t := time.Now()
 	var octetos int64

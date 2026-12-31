@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // El índice de los rangos de códigos dice lo mismo que mirarlos uno a uno (9.7.6.3).

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Anotaciones de marcado sin apariencia (/AP): la norma deja que el lector las dibuje con lo que dicen sus claves

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 type imgClave struct {

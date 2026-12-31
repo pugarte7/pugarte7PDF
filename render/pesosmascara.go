@@ -3,7 +3,7 @@ package render
 import (
 	"io"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Al reducir una imagen con transparencia, cada muestra cuenta en el color de su píxel por lo opaca que es. Lo que hay

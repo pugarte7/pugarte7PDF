@@ -1,4 +1,4 @@
-module gopdf
+module pugarte7pdf
 
 go 1.27
 

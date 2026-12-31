@@ -3,7 +3,7 @@ package render
 import (
 	"reflect"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Grupos de transparencia no aislados y de exclusión (knockout), ISO 32000-1 11.4.

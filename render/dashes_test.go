@@ -3,8 +3,8 @@ package render
 import (
 	"bytes"
 	"fmt"
-	"gopdf/pdf"
 	"math"
+	"pugarte7pdf/pdf"
 	"strings"
 	"testing"
 )

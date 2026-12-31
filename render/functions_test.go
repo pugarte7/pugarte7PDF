@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // What is written in the resources without a reference is read once, and so is a function however many others name it.

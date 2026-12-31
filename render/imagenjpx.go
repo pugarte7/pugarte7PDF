@@ -5,8 +5,8 @@ import (
 	"math"
 	"slices"
 
-	"gopdf/jpx"
-	"gopdf/pdf"
+	"pugarte7pdf/jpx"
+	"pugarte7pdf/pdf"
 )
 
 // Imágenes JPEG 2000 (filtro JPXDecode, ISO 32000 7.4.9).

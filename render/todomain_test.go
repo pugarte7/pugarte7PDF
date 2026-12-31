@@ -6,7 +6,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // recordingFunction keeps the points where it is evaluated.

@@ -1,6 +1,6 @@
 package jbig2
 
-import "gopdf/mq"
+import "pugarte7pdf/mq"
 
 // arit es el decodificador aritmético en marcha, con sus registros.
 type arit struct {

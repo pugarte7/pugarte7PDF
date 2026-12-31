@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // type0 reads a Type 0 font that is not embedded.

@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Saltos: al dibujar por bandas (ver dibujarPorBandas), cada una ejecuta el mismo contenido, y casi todo cae fuera de

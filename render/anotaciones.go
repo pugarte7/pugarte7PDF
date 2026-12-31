@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Anotaciones (ISO 32000-1, 12.5): apuntes a mano, sellos, subrayados, campos de formulario... Se dibujan con

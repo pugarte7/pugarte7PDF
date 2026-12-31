@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // blobAt is a closed path of straight sides around (x, y), off the grid.

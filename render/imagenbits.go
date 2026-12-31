@@ -7,7 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Imágenes de un bit por muestra (escaneos en CCITT o JBIG2, máscaras): cada píxel de salida solo necesita saber

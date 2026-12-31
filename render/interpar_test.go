@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // contenidoInterPar: decenas de MB con todo lo que es estado y puede cruzar el límite entre dos trozos:

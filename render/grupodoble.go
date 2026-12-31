@@ -3,7 +3,7 @@ package render
 import (
 	"os"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Grupos dentro de grupos que se funden con modos no lineales (Difference, Multiply, Luminosity...). Un píxel con varios

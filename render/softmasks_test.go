@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // A mask is the luminosity of its group over an opaque backdrop of the colour /BC, black if there is none, or the opacity of the group,

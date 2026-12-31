@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // xobjeto dibuja el XObject /nombre de los recursos.

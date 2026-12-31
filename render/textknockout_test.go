@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // knockoutDoc is a page of 1000 x 1000 with content and the fonts F1 (TrueType) and F2 (Type 3), where A is a square, and F3 (Type 3),

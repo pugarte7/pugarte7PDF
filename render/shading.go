@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Sombreado ya leído.

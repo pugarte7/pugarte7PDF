@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Funciones PostScript de tipo 4 (7.10.5): un lenguaje de pila sin bucles, con if e ifelse.

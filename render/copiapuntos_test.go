@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // The points of a copy, kept in bytes, compose in assembly as in Go, however many there are and wherever they are read.

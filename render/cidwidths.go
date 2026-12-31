@@ -1,6 +1,6 @@
 package render
 
-import "gopdf/pdf"
+import "pugarte7pdf/pdf"
 
 // byCID has what a font says of some of its CIDs, by ranges: a few bytes of /W or /W2 can give the same to all of them.
 type byCID[V comparable] struct {

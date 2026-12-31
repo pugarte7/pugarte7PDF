@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/image/font/gofont/goregular"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // embeddedCMap reads an embedded CMap with those sections.

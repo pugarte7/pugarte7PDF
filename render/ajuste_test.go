@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 func TestAjustarPixeles(t *testing.T) {

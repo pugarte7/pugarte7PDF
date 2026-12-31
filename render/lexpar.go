@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Lectura en paralelo de contenidos enormes. El texto se corta en trozos por saltos de línea y cada trozo se

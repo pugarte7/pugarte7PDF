@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Un escaneo en CCITT que se lee mientras se pinta sale igual que leído de antemano, también cortado o roto.

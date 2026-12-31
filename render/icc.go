@@ -5,7 +5,7 @@ import (
 	"math"
 	"sync"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Perfiles ICC (8.6.5.5): los de matriz y curvas (RGB), los de una curva (gris) y los de tabla (CMYK sobre todo), hacia

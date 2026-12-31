@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Texto chino, japonés y coreano sin la fuente incrustada (9.7.5.2). El CID dice qué carácter de su colección es, y en macOS

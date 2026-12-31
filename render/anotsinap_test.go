@@ -3,7 +3,7 @@ package render
 import (
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Anotaciones sin /AP: las dibuja quien lee.

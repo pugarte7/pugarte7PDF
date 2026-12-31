@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // pdfAnotaciones: página de 100x100 blanca con las anotaciones dadas (objeto 5 en adelante, tal cual).

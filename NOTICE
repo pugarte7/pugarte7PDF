@@ -1,0 +1,19 @@
+pugarte7PDF
+Copyright (c) 2026 Pablo Ugarte
+
+This engine derives from goPDF 0.1.10 (commit c1fbf48), https://github.com/antooro/goPDF
+Copyright (c) 2026 antooro, MIT licence (see LICENSE).
+Most of the code is goPDF's. Its history is kept whole in this repository, with its author in every commit.
+
+Taken from others, each with its licence in LICENSES/:
+
+- GraimitoPDF, https://github.com/frank-graimito/GraimitoPDF, MIT or Apache-2.0 (used under MIT).
+  The idea of completing the square in modular rounds, in render/psresidues_arm64.go.
+- Nova, https://github.com/alvarosh15/Nova, MIT.
+  The idea of undoing the two matrices of a shading one after the other, in render/todomain.go.
+- Adobe cmap-resources, BSD-3-Clause.
+  The predefined CMaps, packed in render/cmaps.bin by herramientas/cmaps.py.
+- Adobe Glyph List, BSD-3-Clause.
+  render/glyphlist.txt.
+- golang.org/x/image and golang.org/x/text, BSD-3-Clause.
+  Dependencies. The 258 glyph names of the TrueType post table were checked against x/image/font/sfnt.

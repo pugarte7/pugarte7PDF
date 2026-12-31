@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Ejecuta goPDF sobre las pruebas de pdf-arena y compara con las referencias que haya."""
+"""Ejecuta pugarte7PDF sobre las pruebas de pdf-arena y compara con las referencias que haya."""
 import json, os, subprocess, sys, time
 import numpy as np
 
 ARENA = os.path.expanduser('~/Documents/pdf-arena/out')
-BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'gopdf')
-SAL = sys.argv[1] if len(sys.argv) > 1 else '/tmp/gopdf_run'
+BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'pugarte7pdf')
+SAL = sys.argv[1] if len(sys.argv) > 1 else '/tmp/pugarte7pdf_run'
 SOLO = sys.argv[2:]
 LIMITE = float(os.environ.get('LIMITE', '300'))
 PRUEBAS = [(n, [1]) for n in ['fractal', 'gigapixel', 'abismo', 'malla', 'infinito', 'babel', 'oraculo',

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // asked gives the memory that a function asks for, in MB.

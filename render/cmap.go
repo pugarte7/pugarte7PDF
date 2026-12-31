@@ -9,7 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // cmap: de los bytes de una cadena a los CID de una fuente Type0 (9.7.5).

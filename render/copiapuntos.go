@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // copiaPuntos: the points of a group drawn once (see grupoPorPuntos), the colour already multiplied by the opacity, one byte

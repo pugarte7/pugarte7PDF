@@ -3,7 +3,7 @@ package render
 import (
 	"io"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Imágenes enormes de las que en la página solo cabe un trozo: ampliadas no se pueden reducir, y enteras no caben en memoria.

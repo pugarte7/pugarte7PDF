@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // drawInPieces draws a page of 300 x 300 pixels, with its content interpreted in pieces of that size and no more than limit bytes recorded. It

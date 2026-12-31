@@ -1,6 +1,6 @@
 package render
 
-import "gopdf/pdf"
+import "pugarte7pdf/pdf"
 
 // transferFunction is what /TR or /TR2 do to the red, the green and the blue of what is painted (10.4), in 256 steps.
 type transferFunction [3][256]float32

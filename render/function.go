@@ -5,7 +5,7 @@ import (
 	"math"
 	"slices"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Funcion es una función PDF de m entradas y n salidas.

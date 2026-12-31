@@ -9,7 +9,7 @@ import (
 	"math"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 func TestCMYKTintas(t *testing.T) {

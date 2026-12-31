@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // bitWriter builds the data of a mesh.

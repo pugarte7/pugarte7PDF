@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Cosas que se contienen a sí mismas varias veces, o que repiten ocho veces la siguiente en cada nivel, y objetos sin

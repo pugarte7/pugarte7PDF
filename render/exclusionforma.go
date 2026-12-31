@@ -1,6 +1,6 @@
 package render
 
-import "gopdf/pdf"
+import "pugarte7pdf/pdf"
 
 // Grupos dentro de un grupo de exclusión (knockout), ISO 32000-1 11.4.6.
 //

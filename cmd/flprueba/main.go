@@ -6,7 +6,7 @@ import (
 	"runtime/pprof"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 func main() {

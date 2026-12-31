@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // rawDoc makes a document out of whole objects, from number 1 on; 1 is the catalog and 2 the page tree.

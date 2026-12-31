@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/image/font/gofont/goregular"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // fontObjects are the dictionary, the descriptor and the program of an embedded TrueType font whose dictionary is object n.

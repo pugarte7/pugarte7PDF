@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // inheritedResources serves the forms and Type 3 fonts that have no /Resources: they find their names in those of the page (ISO 32000-1,

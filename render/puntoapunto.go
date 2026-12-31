@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"unsafe"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Punto a punto. El color de la página se define en cada punto (ISO 32000, 11.2), y el de un píxel es la media de los

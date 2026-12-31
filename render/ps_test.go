@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 func funcionDe(t *testing.T, nombre string) ([]byte, []float64, []float64) {

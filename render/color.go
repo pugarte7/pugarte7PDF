@@ -3,7 +3,7 @@ package render
 import (
 	"math"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // EspacioColor convierte componentes de un espacio de color a RGB.

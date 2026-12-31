@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Una función con más o menos entradas y salidas de las que tocan no puede tirar nada: lo que falta vale 0.

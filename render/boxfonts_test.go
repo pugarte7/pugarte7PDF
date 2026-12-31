@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Small embedded fonts whose glyphs are rectangles, to test how a code finds its glyph.

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Una página con un patrón y un grupo repetido sale en bandas siempre igual, y casi igual que entera: en bandas las

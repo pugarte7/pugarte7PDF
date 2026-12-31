@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // lienzoCon dibuja contenido en un lienzo blanco de una página de w x h.

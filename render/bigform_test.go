@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // docOf makes a one-page document of 1000 x 1000 with the objects given, from number 4 on (4 is the content of the page), each one a

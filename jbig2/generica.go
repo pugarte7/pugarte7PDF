@@ -1,9 +1,9 @@
 package jbig2
 
 import (
-	"gopdf/mq"
-	"gopdf/pdf"
 	"math/bits"
+	"pugarte7pdf/mq"
+	"pugarte7pdf/pdf"
 )
 
 // at es un píxel adaptable: su posición respecto al que se decodifica.

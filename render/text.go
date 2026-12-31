@@ -18,7 +18,7 @@ import (
 	"golang.org/x/image/font/gofont/gomonobold"
 	"golang.org/x/image/font/gofont/goregular"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // EstadoTexto: parámetros de texto del estado gráfico.

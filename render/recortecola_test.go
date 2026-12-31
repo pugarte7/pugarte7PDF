@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // docContenido: una página de 200x200 con el contenido c.

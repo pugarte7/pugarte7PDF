@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/image/font/gofont/goregular"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Font programs written by hand, to test their readers.

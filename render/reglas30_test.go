@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 func pintar30(contenido []byte, recursos pdf.Dict) *Lienzo {

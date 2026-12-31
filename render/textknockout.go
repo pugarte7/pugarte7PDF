@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"math"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Text knockout (ISO 32000-1, 9.3.8). Unless /TK is false, the glyphs of a text object are one object, and where two overlap only the

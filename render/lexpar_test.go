@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // contenidoPrueba: decenas de MB de contenido con todo lo que puede confundir a los cortes especulativos

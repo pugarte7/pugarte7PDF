@@ -10,7 +10,7 @@ import (
 	"time"
 	"unsafe"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Caches compartidas durante el dibujo de una página (y entre páginas del mismo documento).

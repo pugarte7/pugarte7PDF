@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Las cuentas en ensamblador dan lo mismo que las de Go, y estas, lo mismo que componer un lienzo.

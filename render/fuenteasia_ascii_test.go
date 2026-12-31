@@ -3,7 +3,7 @@ package render
 import (
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Los anchos del ASCII de una fuente sin incrustar se buscan por los CID que tiene en todas las colecciones: del 1 al 95.

@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // El mapa marca exactamente lo que no es EsRegular, con cualquier largo.

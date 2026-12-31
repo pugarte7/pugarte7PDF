@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Las cachés no crecen sin tope al pasar páginas, y conservan lo de la página anterior.

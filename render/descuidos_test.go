@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Contenidos con descuidos que hay que dibujar como si estuvieran bien.

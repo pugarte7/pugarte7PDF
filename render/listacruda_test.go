@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Lo que se recorre tal cual da lo mismo que leído como objetos, y lo dudoso va por el camino de siempre.

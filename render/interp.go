@@ -13,7 +13,7 @@ import (
 	"time"
 	"unsafe"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Recorte: zona donde se puede pintar. Cov nil significa el rectángulo R entero.

@@ -1,6 +1,6 @@
 package jpx
 
-import "gopdf/mq"
+import "pugarte7pdf/mq"
 
 // Decodificación de un bloque de código (ISO 15444-1, anexo D): tres pasos por plano de bits.
 

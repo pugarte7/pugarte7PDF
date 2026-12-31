@@ -6,7 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Contenido opcional (ISO 32000-1, 8.11). Lo marcado con /OC —en un BDC del contenido o en la entrada /OC

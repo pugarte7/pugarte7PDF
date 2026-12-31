@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Caja de la página en puntos ya rotada y con /UserUnit aplicado.

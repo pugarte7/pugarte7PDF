@@ -3,7 +3,7 @@ package render
 import (
 	"slices"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Operadores vivos de un trozo.

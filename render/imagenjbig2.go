@@ -1,9 +1,9 @@
 package render
 
 import (
-	"gopdf/jbig2"
-	"gopdf/pdf"
 	"io"
+	"pugarte7pdf/jbig2"
+	"pugarte7pdf/pdf"
 )
 
 // leerJBIG2 decodifica una imagen JBIG2Decode (ISO 32000 7.4.7) de w x h muestras.

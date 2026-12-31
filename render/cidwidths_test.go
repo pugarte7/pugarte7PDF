@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // cidFont is a font that is not embedded, with that /W and /W2.

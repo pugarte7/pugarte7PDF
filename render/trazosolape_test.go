@@ -1,9 +1,9 @@
 package render
 
 import (
-	"gopdf/pdf"
 	"math"
 	"math/rand"
+	"pugarte7pdf/pdf"
 	"slices"
 	"testing"
 )

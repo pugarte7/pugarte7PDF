@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // pdfAzar junta un documento de una página de 300 x 300 con ese contenido.

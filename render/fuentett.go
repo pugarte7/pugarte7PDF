@@ -11,7 +11,7 @@ import (
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Fuentes TrueType. Quien hace un PDF suele recortarlas a los glifos que usa y quitarles las tablas que PDF no pide (ISO

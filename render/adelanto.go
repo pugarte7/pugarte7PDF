@@ -5,7 +5,7 @@ import (
 	"os"
 	"runtime"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Una página con varias fotos las decodifica según las pinta, una detrás de otra, y mientras los demás núcleos esperan.

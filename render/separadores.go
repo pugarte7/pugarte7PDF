@@ -6,7 +6,7 @@ import (
 	"slices"
 	"unsafe"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Mapa de separadores: para cada trozo del contenido, un bit por octeto que dice si es un blanco o un delimitador.

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // A code whose character is not in the embedded font draws its .notdef, whatever the kind of font, and advances as much when there

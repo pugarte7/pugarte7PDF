@@ -6,7 +6,7 @@ import (
 	"slices"
 	"sync"
 
-	"gopdf/pdf"
+	"pugarte7pdf/pdf"
 )
 
 // Patron es un /Pattern leído de los recursos, con la matriz base del contenido que lo usa.
