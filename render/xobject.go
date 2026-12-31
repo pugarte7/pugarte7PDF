@@ -62,6 +62,15 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	return h
 }
 
+// directo es el del lienzo (ver Lienzo.directo) para lo que se dibuja con el recorte que hay ahora: si queda para después, nadie lo estrecha
+// mientras tanto.
+func (it *Interprete) directo(f func(d *Lienzo)) {
+	if it.dest.grab != nil {
+		compartirRecorte(it.gs.Rec)
+	}
+	it.dest.directo(f)
+}
+
 // pintarEn hace que h pinte en l, y apunta lo que ocupa con n lienzos en total como él.
 func (h *Interprete) pintarEn(l *Lienzo, n int) {
 	h.dest = l

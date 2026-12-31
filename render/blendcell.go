@@ -122,7 +122,7 @@ func (it *Interprete) overBackdrop(cov *Cobertura, zone IRect, alfa float32, sha
 	}
 	h := it.subinterprete(it.dest, it.gs, it.recursos)
 	h.prof = it.prof
-	it.dest.directo(func(d *Lienzo) {
+	it.directo(func(d *Lienzo) {
 		r := d.R.Interseca(zone)
 		if p.Mascara != nil && !d.ko {
 			r = r.Interseca(p.Mascara.R)

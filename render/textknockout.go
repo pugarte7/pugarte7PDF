@@ -187,7 +187,7 @@ func (it *Interprete) paintGroup(l []heldGlyph) {
 	}
 	h := it.subinterprete(nil, it.gs, it.recursos)
 	h.borde, h.soloAlfa = it.borde, it.soloAlfa
-	it.dest.directo(func(d *Lienzo) {
+	it.directo(func(d *Lienzo) {
 		w := 4 * r.W()
 		row := func(y int) []float32 { return d.P[4*((y-d.R.Y0)*d.R.W()+r.X0-d.R.X0):][:w] }
 		g := &Lienzo{R: r, P: tomarPix(w*r.H(), false), ko: true, baseKO: tomarPix(w*r.H(), false)}
