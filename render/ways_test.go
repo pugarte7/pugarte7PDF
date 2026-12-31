@@ -193,7 +193,7 @@ func randomContent(r *rand.Rand, b *strings.Builder, n int) {
 	}
 	paint := func() { put(pick("f", "f", "f*", "S", "B", "B*", "b", "b*", "s", "n")) }
 	for range n {
-		switch r.IntN(34) {
+		switch r.IntN(35) {
 		case 0, 1, 2:
 			put("q")
 		case 3, 4, 5:
@@ -247,7 +247,10 @@ func randomContent(r *rand.Rand, b *strings.Builder, n int) {
 		case 32:
 			put(pick("/OC /Off BDC", "/OC /On BDC", "/P BMC", "EMC", "EMC", "EMC"))
 		case 33:
-			b.WriteString(pick("% a comment (q\n", "1\n2\n", "(a)\n", "<<\n/A\n[1\n2]\n>>\n", "<6162\n63>\n", "nada\n", "1.2.3\n--4\n", "/N\n/M\nDP\n", "]\n>\n"))
+			b.WriteString(pick("% a comment (q\n", "1\n2\n", "(a)\n", "<<\n/A\n[1\n2]\n>>\n", "<6162\n63>\n", "nada\n", "1.2.3\n--4\n", "/N\n/M\nDP\n", "]\n>\n", "(a\\)b(\n)\\\\)\nTj\n", "/P\n<<\n/A\n(])\n>>\nBDC\n"))
+		case 34:
+			put(fmt.Sprintf("q %d %d %d %d %s %s cm", 50+r.IntN(400), r.IntN(90)-45, r.IntN(90)-45, 50+r.IntN(400), x(), x()))
+			b.WriteString(pick("BI\n/W\n4\n/H\n4\n/BPC\n8\n/CS\n/G\nID 0 Q\nEIa\nf (b] EI", "BI /W 4 /H 4 /BPC 1 /IM true ID 0q9Q\nEI", "BI\n/W 2\n/H 2\n/BPC 8\n/CS /RGB\n/F /AHx\nID FF00 00 00FF00\n0000FF 80\n8080>\nEI", "BI /W 9 ID EI") + "\nQ\n")
 		}
 	}
 }
