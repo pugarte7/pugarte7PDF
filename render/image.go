@@ -583,7 +583,9 @@ func (it *Interprete) octetosImagen(s *pdf.Stream) int {
 	}
 	bits, _ := pdf.Int(it.doc.Resolver(s.Dict["BitsPerComponent"]))
 	if cs := it.doc.Resolver(s.Dict["ColorSpace"]); cs != nil {
-		bits *= max(it.c.espacio(it.doc, cs, it.recursos).N(), 1)
+		if e := it.c.espacio(it.doc, cs, it.recursos); e != nil {
+			bits *= max(e.N(), 1)
+		}
 	}
 	return min(w*h*max(bits, 1)/8, maxImagenEntera)
 }
@@ -651,6 +653,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if esMascara {
 		bpc = 1
 	}
+	filtro, _ := d.UltimoFiltro(s)
 	var esp EspacioColor = esGray{}
 	var cso any
 	if !esMascara {
@@ -660,13 +663,14 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		if cso != nil {
 			esp = it.c.espacio(d, abreviaturaEspacio(cso), recursos)
+		} else if filtro != "JPXDecode" && filtro != "JBIG2Decode" {
+			return nil // hace falta, salvo en los JPX (tabla 89); un JBIG2 lo pintan sin él mupdf y pdfium
 		}
-		if sinColor(esp) {
+		if esp == nil || sinColor(esp) {
 			return nil
 		}
 	}
 	dec := d.Nums(get("Decode", "D"))
-	filtro, _ := d.UltimoFiltro(s)
 	var r io.Reader
 	var err error
 	var jp *imagenJPX
@@ -716,7 +720,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			foto.nc = 1 // nadie dice qué es el segundo
 		}
 		// El espacio que dice el diccionario vale si cuadra con los componentes que trae.
-		if cso == nil || esp.N() != foto.nc {
+		if esp.N() != foto.nc {
 			switch foto.nc {
 			case 1:
 				esp = esGray{}
@@ -737,7 +741,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		}
 		bpc = 1
-		if !esMascara && (cso == nil || esp.N() != 1) {
+		if !esMascara && esp.N() != 1 {
 			esp = esGray{}
 		}
 		_, prm := d.UltimoFiltro(s)
@@ -922,9 +926,13 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			gm = g // los mismos píxeles
 		}
 		gm.prestada = true
-		m := m
+		m, suyo := m, sinMascaras(d, m.Dict)
+		if f, _ := d.UltimoFiltro(m); f != "JPXDecode" && it.c.espacio(d, suyo["ColorSpace"], nil) == nil {
+			suyo = maps.Clone(suyo)
+			suyo["ColorSpace"] = pdf.Name("DeviceGray") // el que tiene que ser (tabla 145)
+		}
 		// Sin recursos: sus muestras son opacidades, y /DefaultGray no las cambia.
-		mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, pdf.Dict{}, repetida) })
+		mascara = aLaVez(func() *imagenDec { return it.decodificar(m, suyo, gm, pdf.Dict{}, repetida) })
 	}
 	if m != nil && (mw != w || mh != h) {
 		leerMascara() // a la vez que el color: no dependen una del otro
@@ -1628,7 +1636,11 @@ func (it *Interprete) largoEnLinea(dic pdf.Dict) int {
 		if cs == nil {
 			return -1
 		}
-		n = it.c.espacio(it.doc, abreviaturaEspacio(cs), it.recursos).N()
+		e := it.c.espacio(it.doc, abreviaturaEspacio(cs), it.recursos)
+		if e == nil {
+			return -1
+		}
+		n = e.N()
 	}
 	if !medible(w, h) || bpc <= 0 || bpc > 16 {
 		return -1

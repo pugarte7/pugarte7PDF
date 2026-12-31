@@ -667,6 +667,14 @@ func (it *Interprete) dispositivo(n int) EspacioColor {
 	return e
 }
 
+// espacioDe da el espacio que dice el operando de cs o CS. nil si no vale.
+func (it *Interprete) espacioDe(o *operando) EspacioColor {
+	if o.t == tNombre {
+		return it.c.espacio(it.doc, pdf.Name(o.s), it.recursos)
+	}
+	return it.c.espacio(it.doc, o.o, it.recursos)
+}
+
 // operadorColor ejecuta un operador de color.
 func (it *Interprete) operadorColor(op string, ops []operando) {
 	gs := &it.gs
@@ -711,19 +719,12 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			if u := &it.ultCs; ops[len(ops)-1].t == tNombre && u.esp != nil && bytes.Equal(u.nombre, ops[len(ops)-1].s) {
 				col = Color{Esp: u.esp, C: u.ini}
 			} else {
-				var o any
-				if ops[len(ops)-1].t == tNombre {
-					n := pdf.Name(ops[len(ops)-1].s)
-					if !it.c.hayEspacio(it.doc, n, it.recursos) {
-						return // sigue el color de antes, como en los demás lectores
-					}
-					o = n
-				} else {
-					o = ops[len(ops)-1].o
+				esp := it.espacioDe(&ops[len(ops)-1])
+				if esp == nil {
+					return // sigue el color de antes, como en los demás lectores
 				}
-				esp := it.c.espacio(it.doc, o, it.recursos)
 				col = Color{Esp: esp, C: esp.Inicial()}
-				if o == pdf.Name("DeviceCMYK") { // empieza en negro también con el que los recursos ponen en su lugar
+				if string(ops[len(ops)-1].s) == "DeviceCMYK" { // empieza en negro también con el que los recursos ponen en su lugar
 					col.C = esCMYK{}.Inicial()
 				}
 				if ops[len(ops)-1].t == tNombre {

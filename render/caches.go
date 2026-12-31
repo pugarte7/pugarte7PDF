@@ -429,16 +429,7 @@ type claveEspacio struct {
 // maxEspacios: los que se recuerdan. Los de las imágenes en línea son nuevos cada vez.
 const maxEspacios = 1024
 
-// hayEspacio dice si n es el nombre de un espacio de color, de los que valen solos o de los recursos.
-func (c *Caches) hayEspacio(d *pdf.Doc, n pdf.Name, recursos pdf.Dict) bool {
-	switch n {
-	case "DeviceGray", "DeviceRGB", "DeviceCMYK", "Pattern", "G", "RGB", "CMYK", "CalGray", "CalRGB":
-		return true
-	}
-	return d.Resolver(d.Dic(recursos["ColorSpace"])[n]) != nil
-}
-
-// espacio lee un espacio de color, con los recursos del contenido que lo usa.
+// espacio lee un espacio de color, con los recursos del contenido que lo usa. nil si no se entiende.
 func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 	l := lectorEspacio{c: c, d: d, recursos: d.Dic(recursos["ColorSpace"])}
 	o = d.Resolver(o)
@@ -459,9 +450,9 @@ func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 		}
 	}
 	c.mu.Lock()
-	e := c.espacios[k]
+	e, ok := c.espacios[k]
 	c.mu.Unlock()
-	if e != nil {
+	if ok {
 		return e
 	}
 	e = l.leer(a, 0)
@@ -470,7 +461,7 @@ func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if otro := c.espacios[k]; otro != nil {
+	if otro, ok := c.espacios[k]; ok {
 		return otro // lo ha leído a la vez otro hilo: que todos usen el mismo
 	}
 	if len(c.espacios) >= maxEspacios {

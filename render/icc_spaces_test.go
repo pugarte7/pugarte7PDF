@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"testing"
 )
@@ -164,6 +165,42 @@ func TestICCGrayTable(t *testing.T) {
 	} {
 		if p := puntoDe(t, 50, 50, "/ColorSpace << /A [/ICCBased 7 0 R] >> /XObject << /M 8 0 R >>", content, profile, image); !pareceA(p, want) {
 			t.Errorf("%s: %v instead of %v", content, p, want)
+		}
+	}
+}
+
+// With few nodes a side it shows what is interpolated: the values of the table, not the colours of the screen.
+func TestICCCoarseTable(t *testing.T) {
+	image := func(sample string) string {
+		return stream("/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace [/ICCBased 7 0 R]", sample)
+	}
+	for _, c := range []struct {
+		space, half, sample string
+		n                   int
+		node                func(c []float64) [3]float64
+	}{
+		{"RGB ", ".5 0 0", "\x80\x00\x00", 3, func(c []float64) [3]float64 { return [3]float64{92.82 * c[0], -36.95 * c[0], -11.52 * c[0]} }},
+		{"CMYK", ".5 0 0 0", "\x80\x00\x00\x00", 4, func(c []float64) [3]float64 {
+			v := (1 - c[0]) * (1 - c[3])
+			return [3]float64{92.82 * v, -36.95 * v, -11.52 * v}
+		}},
+	} {
+		profile := stream(fmt.Sprintf("/N %d", c.n), iccProfile(c.space, "Lab ", iccTag{"A2B0", iccTable(c.n, 2, c.node)}))
+		for _, content := range []string{"/A cs " + c.half + " scn" + wholePage, "100 0 0 100 0 0 cm /M Do"} {
+			if p := puntoDe(t, 50, 50, "/ColorSpace << /A [/ICCBased 7 0 R] >> /XObject << /M 8 0 R >>", content, profile, image(c.sample)); !pareceA(p, [3]int{66, 119, 119}) {
+				t.Errorf("%s, %s: %v", c.space, content, p)
+			}
+		}
+	}
+}
+
+// The black of a profile of lights is taken to that of the screen only with the table of the relative intent, as the other readers do.
+func TestICCBlackOfLights(t *testing.T) {
+	table := iccTable(3, 5, func(c []float64) [3]float64 { return [3]float64{30 + 70*min(c[0], c[1], c[2]), 0, 0} })
+	for name, want := range map[string][3]int{"A2B0": {71, 71, 71}, "A2B1": {}} {
+		profile := stream("/N 3", iccProfile("RGB ", "Lab ", iccTag{name, table}))
+		if p := puntoDe(t, 50, 50, "/ColorSpace << /A [/ICCBased 7 0 R] >>", "/A cs 0 0 0 scn"+wholePage, profile); !pareceA(p, want) {
+			t.Errorf("%s: %v instead of %v", name, p, want)
 		}
 	}
 }

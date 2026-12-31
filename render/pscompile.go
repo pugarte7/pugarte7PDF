@@ -358,7 +358,7 @@ func (c *constructorPS) paso(it *psItem) {
 	default:
 		c.operacion(it.op)
 	}
-	if len(c.pila) > 1000 {
+	if len(c.pila) > maxPilaPS {
 		c.fallar()
 	}
 }
@@ -468,19 +468,29 @@ type plantillaPS struct {
 	tiposOut []uint8
 	rel      [][]uint8 // rel[salida][entrada]: 0 no depende, 1 entrada + algo independiente, 2 otra cosa
 	// Plan de búferes, calculado una vez: qué salidas repiten un registro ya usado (hay que copiarlo) y
-	// qué registros escritos no pasan al estado nuevo (se devuelven al almacén).
+	// qué registros no pasan al estado nuevo, en el orden en que se devuelven al almacén: guardarlos todos hasta
+	// el final serían gigas en un cuerpo de miles de instrucciones.
 	copiar  []bool
-	liberar []int32
+	liberar []finRegistro
 }
+
+// finRegistro: el registro reg no hace falta después de la instrucción tras.
+type finRegistro struct{ reg, tras int32 }
 
 // prepararPlan calcula el plan de búferes de la plantilla.
 func (p *plantillaPS) prepararPlan() {
-	escrito := make([]bool, p.nReg)
-	for k := 0; k < p.nIn; k++ {
-		escrito[k] = true
+	tras := make([]int32, p.nReg)
+	for r := p.nIn; r < p.nReg; r++ {
+		tras[r] = -1 // sin escribir
 	}
-	for _, in := range p.instr {
-		escrito[in.d] = true
+	for k, in := range p.instr {
+		b, c := leeOperandos(in.op)
+		for j, o := range [3]int32{in.a, in.b, in.c} {
+			if o >= 0 && (j == 0 || j == 1 && b || j == 2 && c) {
+				tras[o] = int32(k)
+			}
+		}
+		tras[in.d] = int32(k)
 	}
 	sale := make([]bool, p.nReg)
 	p.copiar = make([]bool, len(p.salidas))
@@ -489,11 +499,12 @@ func (p *plantillaPS) prepararPlan() {
 		sale[r] = true
 	}
 	p.liberar = p.liberar[:0]
-	for k := 0; k < p.nReg; k++ {
-		if escrito[k] && !sale[k] {
-			p.liberar = append(p.liberar, int32(k))
+	for r, k := range tras {
+		if k >= 0 && !sale[r] {
+			p.liberar = append(p.liberar, finRegistro{int32(r), k})
 		}
 	}
+	slices.SortStableFunc(p.liberar, func(a, b finRegistro) int { return int(a.tras - b.tras) })
 }
 
 // plantilla lineariza el grafo del tramo actual. Devuelve la plantilla, sus parámetros y su huella. Si
@@ -560,6 +571,28 @@ func (c *constructorPS) plantilla(nIn int, conocidas map[uint64]*plantillaPS) (*
 		operandos = append(operandos, o)
 		reg[id] = d
 		return d
+	}
+	if len(c.nodos) > 1<<14 {
+		// Un cuerpo muy largo: cada nodo después de sus operandos, que tienen números menores, para que las llamadas no se
+		// encadenen.
+		usados := make([]bool, len(c.nodos))
+		for _, id := range c.pila {
+			usados[id] = true
+		}
+		for id := len(c.nodos) - 1; id >= nIn; id-- {
+			if n := c.nodos[id]; usados[id] {
+				for _, o := range [3]int32{n.a, n.b, n.c} {
+					if o >= 0 {
+						usados[o] = true
+					}
+				}
+			}
+		}
+		for id, usado := range usados {
+			if usado {
+				visitar(int32(id))
+			}
+		}
 	}
 	salidas := c.salidas[:0]
 	tiposOut := c.tiposOut[:0]
@@ -1220,11 +1253,15 @@ func (l *lotePS) soltar(b []float64) { l.libres = append(l.libres, b[:cap(b)]) }
 func (p *plantillaPS) ejecutar(l *lotePS, params []float64, n int) {
 	R := l.R[:p.nReg]
 	copy(R, l.S[:p.nIn])
+	liberar := p.liberar
 	for k := range p.instr {
 		in := &p.instr[k]
 		d := l.pedir()[:n]
 		R[in.d] = d
 		ejecutarInstr(in, R, params, d, l, n)
+		for ; len(liberar) > 0 && int(liberar[0].tras) == k; liberar = liberar[1:] {
+			l.soltar(R[liberar[0].reg])
+		}
 	}
 	// Nuevo estado: cada casilla con un búfer propio (las salidas repetidas, copiadas).
 	usados := l.S2[:0]
@@ -1237,8 +1274,8 @@ func (p *plantillaPS) ejecutar(l *lotePS, params []float64, n int) {
 		}
 		usados = append(usados, b)
 	}
-	for _, k := range p.liberar {
-		l.soltar(R[k])
+	for _, x := range liberar { // si no hay instrucciones
+		l.soltar(R[x.reg])
 	}
 	l.S, l.S2 = usados, l.S[:0]
 }
