@@ -318,12 +318,7 @@ func (it *Interprete) formulario(s *pdf.Stream) {
 
 // grupoAparte dibuja el grupo en su propio lienzo y lo compone con el alfa, el modo y la máscara actuales.
 func (it *Interprete) grupoAparte(ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64, excluye bool) {
-	var g *Lienzo
-	if it.puntos > 0 || excluye {
-		g = NuevoLienzo(lim)
-	} else {
-		g = fittedCanvas(lim, nil)
-	}
+	g := it.fittedCanvas(lim, nil)
 	g.ko = excluye
 	g.serie = it.puntos > 0 && it.dest.serie // cada hilo tiene ya su azulejo
 	h := it.subinterprete(g, it.estadoGrupo(ctm, it.gs.Rec), recursos)
@@ -554,13 +549,13 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	aislado, _ := d.Resolver(d.Dic(g.Dict["Group"])["I"]).(bool)
 	sobreFondo := lum && !aislado // lo de dentro se funde con el fondo, que es opaco (11.5.3)
 	r := IRect{lim.X0 / f, lim.Y0 / f, lim.X1 / f, lim.Y1 / f}
-	var papel *[3]float32
+	var papel func(l *Lienzo)
 	if sobreFondo {
-		papel = &bc
+		papel = func(l *Lienzo) { l.Llenar(bc[0], bc[1], bc[2]) }
 	}
 	var cov *Cobertura
 	it.porFranjas(g, r, func(franja IRect) {
-		l := fittedCanvas(franja, papel)
+		l := it.fittedCanvas(franja, papel)
 		// Se dibuja el grupo con un estado limpio, sin la máscara que se está definiendo.
 		gs := estadoInicial(base, nil)
 		h := it.subinterprete(l, gs, it.recursos)

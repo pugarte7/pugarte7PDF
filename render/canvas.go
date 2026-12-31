@@ -30,7 +30,7 @@ type Lienzo struct {
 	retenido bool
 	late     bool // graba lo suyo hasta que haga falta (ver latecanvas.go)
 	fitted   bool
-	paper    *[3]float32
+	start    func(c *Lienzo)
 	// ko: lienzo de un grupo de exclusión, con su fondo inicial baseKO (nil: transparente). Ver grupos.go.
 	ko     bool
 	baseKO []float32

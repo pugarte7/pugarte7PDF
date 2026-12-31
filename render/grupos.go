@@ -96,6 +96,24 @@ func (c *Lienzo) excluir(x, y int, cs [3]float32, f, q float32, modo Fusion) {
 	}
 }
 
+// lienzoSobre da un lienzo para pintar en r encima de una copia de lo que hay en c. Si excluye, eso es también el fondo inicial del grupo.
+func (it *Interprete) lienzoSobre(c *Lienzo, r IRect, excluye bool) *Lienzo {
+	g := it.fittedCanvas(r, func(g *Lienzo) {
+		w := 4 * g.R.W()
+		paralelo(g.R.Y0, g.R.Y1, g.R.W()*g.R.H(), func(ya, yb int) {
+			for y := ya; y < yb; y++ {
+				copy(g.P[(y-g.R.Y0)*w:][:w], c.P[4*((y-c.R.Y0)*c.R.W()+g.R.X0-c.R.X0):])
+			}
+		})
+		if excluye {
+			g.baseKO = tomarPix(len(g.P), false)
+			copy(g.baseKO, g.P)
+		}
+	})
+	g.ko = excluye
+	return g
+}
+
 // grupoSobreFondo dibuja un grupo no aislado: sus elementos se funden con lo que ya hay debajo. Se pinta sobre
 // una copia del fondo y el resultado se mezcla con él según el alfa y la máscara del grupo, que en modo
 // Normal equivale a componer el grupo sin su fondo.
@@ -110,22 +128,13 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 	alfa, masc := it.gs.AlfaR, it.gs.Mascara.entera()
 	masc.retener()
 	it.directo(lim, func(d *Lienzo) {
-		g := &Lienzo{R: lim, P: tomarPix(4*lim.W()*lim.H(), false)}
-		w := 4 * lim.W()
-		paralelo(lim.Y0, lim.Y1, lim.W()*lim.H(), func(ya, yb int) {
-			for y := ya; y < yb; y++ {
-				copy(g.P[(y-lim.Y0)*w:(y-lim.Y0+1)*w], d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):])
-			}
-		})
-		if excluye {
-			g.ko, g.baseKO = true, tomarPix(len(g.P), false)
-			copy(g.baseKO, g.P)
-		}
+		g := it.lienzoSobre(d, lim, excluye)
 		h.pintarEn(g, 2)
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
 		h.vaciarPend()
-		g.vaciarCola()
+		g.fit()
+		lim, w := g.R, 4*g.R.W()
 		paralelo(lim.Y0, lim.Y1, 2*lim.W()*lim.H(), func(ya, yb int) {
 			for y := ya; y < yb; y++ {
 				dst := d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):][:w]
@@ -164,24 +173,19 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 	alfa, modo, masc := it.gs.AlfaR, it.gs.Modo, it.gs.Mascara.entera()
 	masc.retener()
 	it.directo(lim, func(d *Lienzo) {
-		g, a := NuevoLienzo(lim), NuevoLienzo(lim)
-		w := 4 * lim.W()
-		for y := lim.Y0; y < lim.Y1; y++ {
-			copy(g.P[(y-lim.Y0)*w:][:w], d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):])
-		}
-		if excluye {
-			g.ko, a.ko = true, true
-			g.baseKO = tomarPix(len(g.P), false)
-			copy(g.baseKO, g.P)
-		}
+		g, a := it.lienzoSobre(d, lim, excluye), it.fittedCanvas(lim, nil)
+		a.ko = excluye
 		for i, h := range [2]*Interprete{h, ha} {
 			h.pintarEn([2]*Lienzo{g, a}[i], 3)
 			h.borde, h.baseFija = it.borde, &ctm
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
 			h.vaciarPend()
-			h.dest.vaciarCola()
 		}
+		lim := g.reach().Une(a.reach())
+		w := 4 * lim.W()
+		g.fitTo(lim)
+		a.fitTo(lim)
 		paralelo(lim.Y0, lim.Y1, 2*lim.W()*lim.H(), func(ya, yb int) {
 			for y := ya; y < yb; y++ {
 				dst := d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):][:w]
