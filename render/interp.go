@@ -22,7 +22,6 @@ type Recorte struct {
 	Cov *Cobertura
 	// Con tr, el recorte son intervalos exactos por subfila y Cov se calcula cuando hace falta.
 	tr         *tramos
-	repuesto   *tramos
 	dueño      *Interprete
 	compartido bool
 	multihilo  bool // lo leen varios hilos (ver compartirRecorte): no se toca
@@ -41,6 +40,7 @@ type Recorte struct {
 	hecho  *marcoHecho
 	dentro IRect
 	copia  *Recorte
+	igual  *Recorte // el marco del que es copia, mientras no se estreche: tienen la misma cobertura
 	padre  *Recorte // el recorte dentro del que se hizo este, si no era un rectángulo de píxeles enteros (ver bordes.go)
 }
 

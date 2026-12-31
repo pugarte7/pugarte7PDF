@@ -173,6 +173,46 @@ func (c *Lienzo) antesDeBorde(rec *Cobertura, y, x0 int, cv []float32, alfa floa
 	return l
 }
 
+// bordeEnFila da qué píxeles del borde de rec caen en la fila y entre las columnas x0 y x1: los que van de i a z en f.
+func (rec *Cobertura) bordeEnFila(y, x0, x1 int) (f *fondoBorde, i, z int) {
+	f = rec.bordes()
+	if y < rec.R.Y0 || y >= rec.R.Y1 {
+		return f, 0, 0
+	}
+	i, z = int(f.ini[y-rec.R.Y0]), int(f.ini[y-rec.R.Y0+1])
+	xs := f.x[i:z]
+	return f, i + sort.Search(len(xs), func(j int) bool { return int(xs[j]) >= x0-rec.R.X0 }),
+		i + sort.Search(len(xs), func(j int) bool { return int(xs[j]) >= x1-rec.R.X0 })
+}
+
+// dejarFondo deja B en los píxeles del borde de rec de la fila y: lo que se va a pintar en ellos cubre todo el recorte.
+func (c *Lienzo) dejarFondo(rec *Cobertura, y, x0, x1 int) {
+	f, i, z := rec.bordeEnFila(y, x0, x1)
+	for ; i < z; i++ {
+		x := int(f.x[i]) + rec.R.X0
+		p := (*[4]float32)(c.P[4*((y-c.R.Y0)*c.R.W()+x-c.R.X0):])
+		if !f.visto[i] {
+			f.visto[i] = true
+			f.b[i] = f.fondoInicial(*p, rec.A[(y-rec.R.Y0)*rec.R.W()+x-rec.R.X0], x, y)
+		}
+		*p = f.b[i]
+	}
+}
+
+// apuntarFondo apunta B en el borde de rec de la fila y cuando lo primero que se pinta con él, col, ya está: es lo demás que se ve.
+func (c *Lienzo) apuntarFondo(rec *Cobertura, y, x0, x1 int, col [4]float32) {
+	f, i, z := rec.bordeEnFila(y, x0, x1)
+	for ; i < z; i++ {
+		x := int(f.x[i]) + rec.R.X0
+		p := (*[4]float32)(c.P[4*((y-c.R.Y0)*c.R.W()+x-c.R.X0):])
+		k := rec.A[(y-rec.R.Y0)*rec.R.W()+x-rec.R.X0]
+		f.visto[i] = true
+		for j, v := range col {
+			f.b[i][j] = max(p[j]-k*v, 0) / (1 - k)
+		}
+	}
+}
+
 func sumarArreglos(l []arregloBorde) {
 	for i := range l {
 		for j, v := range l[i].v {
@@ -218,9 +258,30 @@ func padreDe(rc *Recorte) *Recorte {
 	return rc
 }
 
+// dentroDe dice si rc es r o se hizo dentro de él.
+func (rc *Recorte) dentroDe(r *Recorte) bool {
+	for n := 0; rc != nil && n <= maxPadres; rc, n = rc.padre, n+1 {
+		if rc == r {
+			return true
+		}
+	}
+	return false
+}
+
+// usado dice si puede que ya se haya pintado algo con rc o con uno de fuera.
+func (rc *Recorte) usado() bool {
+	for n := 0; rc != nil && n <= maxPadres; rc, n = rc.padre, n+1 {
+		if c := rc.lista.Load(); c != nil && c.fb != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // olvidarCov: el recorte se va a estrechar en el sitio. Lo que ya se ha pintado con él, si algo, se hizo con la cobertura
 // de ahora, que queda como la de un recorte de fuera.
 func (rc *Recorte) olvidarCov() {
+	rc.igual = nil
 	if c := rc.lista.Load(); c != nil && c.fb != nil {
 		v := &Recorte{R: rc.R, padre: rc.padre}
 		v.lista.Store(c)
