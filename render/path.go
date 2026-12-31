@@ -481,6 +481,8 @@ func (l *Lineas) contorno(p []float64) {
 			n += 4
 			mx, Mx = min(mx, x0, x1), max(Mx, x0, x1)
 			my, My = min(my, y0, y1), max(My, y0, y1)
+		} else if len(l.planas) < 4*maxApart {
+			l.planas = append(l.planas, x0, y0, x1, y1)
 		}
 		x0, y0 = x1, y1
 	}

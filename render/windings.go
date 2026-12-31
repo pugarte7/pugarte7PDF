@@ -743,26 +743,117 @@ func (t *windings) lines(evenOdd bool) {
 	}
 }
 
-// maxApart is how many segments an outline may have to see one by one whether they cross.
-const maxApart = 64
+const (
+	// maxApart is how many edges an outline may have to see whether they cross, in how many stretches of how many edges.
+	maxApart     = 1 << 10
+	maxStretches = 96
+	stretchEdges = 16
+)
 
-// apart says whether some segments, the ones of an outline, do not cross nor touch except where one follows another.
-func apart(s []float64) bool {
-	side := func(ax, ay, bx, by, cx, cy float64) float64 { return (bx-ax)*(cy-ay) - (cx-ax)*(by-ay) }
-	for ; len(s) > 4; s = s[4:] {
-		ax, ay, bx, by := s[0], s[1], s[2], s[3]
-		x0, x1, y0, y1 := min(ax, bx), max(ax, bx), min(ay, by), max(ay, by)
-		for k := 4; k+3 < len(s); k += 4 {
-			cx, cy, dx, dy := s[k], s[k+1], s[k+2], s[k+3]
-			if cx < x0 && dx < x0 || cx > x1 && dx > x1 || cy < y0 && dy < y0 || cy > y1 && dy > y1 || cx == bx && cy == by || dx == ax && dy == ay {
-				continue
-			}
-			if side(ax, ay, bx, by, cx, cy)*side(ax, ay, bx, by, dx, dy) <= 0 && side(cx, cy, dx, dy, ax, ay)*side(cx, cy, dx, dy, bx, by) <= 0 {
+// stretch is a part of an outline that only goes down, or only up: its edges do not cross one another. A horizontal edge is one by itself.
+type stretch struct {
+	s              []float64
+	x0, y0, x1, y1 float64 // its box
+	up             bool
+	run            int32 // those of the same run follow one another the same way: neither do theirs
+}
+
+// edge is the edge k from the top, and its heights.
+func (c *stretch) edge(k int) (e []float64, top, bottom float64) {
+	if c.up {
+		e = c.s[len(c.s)-4*k-4:][:4]
+		return e, e[3], e[1]
+	}
+	e = c.s[4*k:][:4]
+	return e, e[1], e[3]
+}
+
+// apart says whether some edges, the ones of an outline, do not cross nor touch except where one follows another. It says no if they are too
+// many to know. Going down two of its stretches at once, each edge is only compared with those that are at its height.
+func apart(lists ...[]float64) bool {
+	var all [maxStretches]stretch
+	n, run, edges := 0, int32(0), 0
+	for _, s := range lists {
+		if edges += len(s) / 4; edges > maxApart {
+			return false
+		}
+		for k := 0; k+3 < len(s); {
+			if n == maxStretches {
 				return false
 			}
+			c, from := &all[n], k
+			c.up = s[k+3] < s[k+1]
+			if p := n - 1; k == 0 || s[k+3] == s[k+1] || all[p].y0 == all[p].y1 || all[p].up != c.up || s[k] != s[k-2] || s[k+1] != s[k-1] {
+				run++
+			}
+			c.run = run
+			c.x0, c.x1 = min(s[k], s[k+2]), max(s[k], s[k+2])
+			flat := s[k+3] == s[k+1]
+			for k += 4; !flat && k+3 < len(s) && k < from+4*stretchEdges && s[k] == s[k-2] && s[k+1] == s[k-1] && s[k+3] != s[k+1] && s[k+3] < s[k+1] == c.up; k += 4 {
+				c.x0, c.x1 = min(c.x0, s[k+2]), max(c.x1, s[k+2])
+			}
+			c.s = s[from:k:k]
+			c.y0, c.y1 = s[from+1], s[k-1]
+			if c.up {
+				c.y0, c.y1 = c.y1, c.y0
+			}
+			for i := range n {
+				if o := &all[i]; o.x1 >= c.x0 && o.x0 <= c.x1 && o.y1 >= c.y0 && o.y0 <= c.y1 && o.run != run && o.meets(c) {
+					return false
+				}
+			}
+			n++
 		}
 	}
 	return true
+}
+
+// meets says whether an edge of c touches one of d that does not follow it.
+func (c *stretch) meets(d *stretch) bool {
+	n, m := len(c.s)/4, len(d.s)/4
+	for i, j := 0, 0; i < n && j < m; {
+		p, pTop, pBottom := c.edge(i)
+		q, qTop, qBottom := d.edge(j)
+		if pBottom < qTop {
+			i++
+			continue
+		}
+		if qBottom < pTop {
+			j++
+			continue
+		}
+		if touch(p, q) {
+			return true
+		}
+		switch {
+		case pBottom < qBottom:
+			i++
+		case qBottom < pBottom:
+			j++
+		default: // the next ones begin where these end
+			if i++; i < n {
+				if p, _, _ := c.edge(i); touch(p, q) {
+					return true
+				}
+			}
+			if j++; j < m {
+				if q, _, _ := d.edge(j); touch(p, q) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// touch says whether two edges cross or touch, unless one of them follows the other.
+func touch(p, q []float64) bool {
+	ax, ay, bx, by, cx, cy, dx, dy := p[0], p[1], p[2], p[3], q[0], q[1], q[2], q[3]
+	if min(cx, dx) > max(ax, bx) || max(cx, dx) < min(ax, bx) || cx == bx && cy == by || dx == ax && dy == ay {
+		return false
+	}
+	side := func(ax, ay, bx, by, cx, cy float64) float64 { return (bx-ax)*(cy-ay) - (cx-ax)*(by-ay) }
+	return side(ax, ay, bx, by, cx, cy)*side(ax, ay, bx, by, dx, dy) <= 0 && side(cx, cy, dx, dy, ax, ay)*side(cx, cy, dx, dy, bx, by) <= 0
 }
 
 // crosses says whether a small polygon crosses or touches itself, so that the area it goes around is not the one it covers.
@@ -770,7 +861,7 @@ func crosses(p []float64) bool {
 	if convex(p) {
 		return false
 	}
-	var s [4 * maxApart]float64
+	var s [4 * maxTiny]float64
 	n, x, y := 0, p[len(p)-2], p[len(p)-1]
 	for k := 0; k+1 < len(p); k += 2 {
 		if p[k] == x && p[k+1] == y {
@@ -783,16 +874,8 @@ func crosses(p []float64) bool {
 	return !apart(s[:n])
 }
 
-// apart is the same for all the segments. It says no if they are too many to know.
-func (l *Lineas) apart() bool {
-	n := len(l.S) + len(l.planas)
-	if n >= 4*maxApart || len(l.Trozos) > 0 {
-		return false
-	}
-	var s [4 * maxApart]float64
-	copy(s[copy(s[:], l.S):], l.planas)
-	return apart(s[:n])
-}
+// apart is the same for all the edges of l.
+func (l *Lineas) apart() bool { return len(l.Trozos) == 0 && apart(l.S, l.planas) }
 
 // maxTiny is how many points the tiniest polygons have at most (see pintarDiminuto).
 const maxTiny = 16

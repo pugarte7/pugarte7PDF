@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -93,6 +94,24 @@ type colaFranjas struct {
 	ini, idx []int32
 	aMedida  bool // copia ajustada (ver compacta)
 	menudas  bool // tiene marcas menudas (ver menudas.go)
+	// Si se pinta por franjas, lo que se sabe ya de cada elemento con unContorno: si sus segmentos se cruzan (ver apart).
+	contornos bool
+	cruces    []uint32
+}
+
+// apart dice si los segmentos del elemento i no se cruzan. Lo pregunta cada franja que toca, y se mira una vez.
+func (q *colaFranjas) apart(i int, segs []float64) bool {
+	if len(q.cruces) == 0 {
+		return apart(segs)
+	}
+	v := atomic.LoadUint32(&q.cruces[i])
+	if v == 0 {
+		if v = 1; apart(segs) {
+			v = 2
+		}
+		atomic.StoreUint32(&q.cruces[i], v)
+	}
+	return v == 2
 }
 
 // glifoCola: una letra, con lo que la lleva a píxeles. Su trazado es el de la fuente, y no cambia.
@@ -253,7 +272,7 @@ func (q *colaFranjas) compacta() *colaFranjas {
 		glifos:  append([]glifoCola(nil), q.glifos...),
 		tramos:  append([]tramosCola(nil), q.tramos...),
 		aMedida: true,
-		menudas: q.menudas,
+		menudas: q.menudas, contornos: q.contornos,
 	}
 }
 
@@ -356,8 +375,9 @@ func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa
 	q.segs = append(conSitio(q.segs, len(l.S)), l.S...)
 	if l.mirar {
 		modo |= mirarVueltas
-		if n := len(l.S) + len(l.planas); l.una && n < 4*maxApart {
+		if n := len(l.S) + len(l.planas); l.una && n <= 4*maxApart {
 			modo |= unContorno
+			q.contornos = true
 			q.segs = append(q.segs, l.planas...)
 		}
 	}
@@ -815,7 +835,7 @@ func (c *Lienzo) sellar() {
 	apuntarTipico(&tipicoElems, len(q.elems))
 	peso, p := q.usado(), q.compacta()
 	if p != nil {
-		q.segs, q.cel, q.elems, q.menudas = q.segs[:0], q.cel[:0], q.elems[:0], false
+		q.segs, q.cel, q.elems, q.menudas, q.contornos = q.segs[:0], q.cel[:0], q.elems[:0], false, false
 		q.coste, q.peso, q.puntos, q.futs, q.recs = 0, 0, soltar(q.puntos), soltar(q.futs), soltar(q.recs)
 		q.glifos, q.tramos = soltar(q.glifos), soltar(q.tramos)
 	} else {
@@ -893,6 +913,12 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 	}
 	nf := (h + alto - 1) / alto
 	if nf > 1 {
+		for _, q := range qs {
+			if q.contornos {
+				q.cruces = slices.Grow(q.cruces[:0], len(q.elems))[:len(q.elems)]
+				clear(q.cruces)
+			}
+		}
 		paralelo(0, len(qs), coste, func(a, b int) {
 			for _, q := range qs[a:b] {
 				c.indexarFranjas(q, alto, nf)
@@ -990,7 +1016,7 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 		q.cel = q.cel[:0]
 		q.elems = q.elems[:0]
 		q.coste, q.peso = 0, 0
-		q.menudas = false
+		q.menudas, q.contornos, q.cruces = false, false, q.cruces[:0]
 		q.ini = nil // (q.idx se queda: su memoria se reutiliza)
 	}
 }
@@ -1310,7 +1336,7 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		}
 		acumular(segs, acc, rng, ox, oy, w, hh, 0, hh)
 		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo&soloModo))
-		if e.modo&mirarVueltas != 0 && (e.modo&unContorno == 0 || !apart(segs)) {
+		if e.modo&mirarVueltas != 0 && (e.modo&unContorno == 0 || !q.apart(i, segs)) {
 			t.vueltas.start(ox, oy, w, 0, hh)
 			t.vueltas.add(segs)
 			t.vueltas.finish(rng, cov, e.modo&soloModo == modoParImpar)
