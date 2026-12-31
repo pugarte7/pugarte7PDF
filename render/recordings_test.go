@@ -109,6 +109,18 @@ func TestSplitClipsAndFullPieces(t *testing.T) {
 	}
 }
 
+// A path that is open where the pieces end, at an inline image, does not take what was in the one before.
+func TestPathBeforeInlineImage(t *testing.T) {
+	content := strings.Repeat("0 g\n", 1<<14) + "0 500 m 1000 500 l 500 1000 l\nn 100 100 200 200 re\n" +
+		"q 50 0 0 50 800 100 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q\nf"
+	want, _ := drawInPieces(t, "", content, 1<<12, 1<<40)
+	for _, piece := range []int{8, 16, 24, 32} {
+		if got, _ := drawInPieces(t, "", content, piece, 1<<40); !bytes.Equal(got, want) {
+			t.Errorf("another drawing in pieces of %d", piece)
+		}
+	}
+}
+
 func clipAndColour(k int) string {
 	return fmt.Sprintf("q %d 20 m 980 %d l %d 960 l 30 %d l h W n %.2f %.2f .5 rg ", 100+k*7%800, 100+k*11%800, 100+k*13%800, 100+k*17%800,
 		float64(k%7)/7, float64(k%11)/11)

@@ -242,12 +242,7 @@ func (it *Interprete) nuevoInterPar(n int) *interPar {
 func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, suelta func()) {
 	it := ip.it
 	abierto := !it.tr.Vacio() || it.prefijo != nil
-	if !abierto {
-		ip.desde = k
-	} else if it.reinicios != ip.reinicios {
-		ip.desde = k - 1 // el trazado se acabó en el trozo anterior y empezó otro
-	}
-	ip.reinicios = it.reinicios
+	ip.marcarDesde(k, abierto)
 	if r := it.gs.Rec; r != nil && !r.compartido {
 		it.gs.recCortado = true
 	}
@@ -292,6 +287,16 @@ func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, 
 		}
 	}
 	it.tr = nuevo
+}
+
+// marcarDesde apunta dónde empezó el trazado con el que se llega al trozo k, si hay alguno abierto.
+func (ip *interPar) marcarDesde(k int, abierto bool) {
+	if !abierto {
+		ip.desde = k
+	} else if ip.it.reinicios != ip.reinicios {
+		ip.desde = k - 1 // el trazado se acabó en el trozo anterior y empezó otro
+	}
+	ip.reinicios = ip.it.reinicios
 }
 
 func compartirRecorte(rc *Recorte) {
@@ -530,6 +535,7 @@ func (ip *interPar) terminar(k int) {
 		abierto := !it.tr.Vacio()
 		nuevo := Trazado{hay: it.tr.hay, cx: it.tr.cx, cy: it.tr.cy, sx: it.tr.sx, sy: it.tr.sy}
 		it.prefijo = nil
+		ip.marcarDesde(k, abierto)
 		if abierto {
 			// El trozo k-1 se recorrió sin geometría: su parte la publicó su trabajador.
 			nuevo.pre = it.tr.ultima() + 1
