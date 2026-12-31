@@ -61,7 +61,7 @@ type Tipo struct {
 	cmaps    *cmapsTT        // las cmap de una TrueType u OpenType incrustada
 	gidProg  [256]int
 	upem     float64
-	anchos   map[int]float64 // en milésimas
+	anchos   map[int]float64 // en milésimas; los de una Type0, en anchosCID
 	anchoDef float64
 	gid      [256]sfnt.GlyphIndex
 	runas    [256]rune
@@ -70,7 +70,8 @@ type Tipo struct {
 	cm       *cmap // Type0: de bytes a CID
 	// Escritura vertical: vector y avance por defecto, y los de cada CID (w1, vx, vy), en milésimas.
 	dw2       [2]float64
-	vert      map[int][3]float64
+	vert      *byCID[[3]float64]
+	anchosCID *byCID[float64]
 	de14      bool                       // es una de las 14 estándar: se dibuja con su forma aunque /Widths diga otra cosa
 	susti     bool                       // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
 	aUnic     aUnicode                   // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
@@ -215,12 +216,12 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			if dw, ok := d.Num(cid["DW"]); ok {
 				f.anchoDef = dw
 			}
-			leerAnchosCID(d, d.Arr(cid["W"]), f.anchos)
+			f.anchosCID = cidWidths(d, cid["W"])
 			if f.cm.vertical {
 				if v := d.Nums(cid["DW2"]); len(v) >= 2 {
 					f.dw2 = [2]float64{v[0], v[1]}
 				}
-				f.vert = leerVerticalesCID(d, d.Arr(cid["W2"]))
+				f.vert = cidVertical(d, cid["W2"])
 			}
 			fdesc := d.Dic(cid["FontDescriptor"])
 			f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
@@ -359,81 +360,13 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 	return nil, nil, nil
 }
 
-func leerAnchosCID(d *pdf.Doc, w pdf.Array, out map[int]float64) {
-	quedan := maxAnchosCID
-	for i := 0; i < len(w); {
-		c0, ok := pdf.Int(d.Resolver(w[i]))
-		if !ok || i+1 >= len(w) {
-			return
-		}
-		if arr, ok := d.Resolver(w[i+1]).(pdf.Array); ok {
-			for k, v := range arr {
-				f, _ := d.Num(v)
-				out[c0+k] = f
-			}
-			i += 2
-			continue
-		}
-		if i+2 >= len(w) {
-			return
-		}
-		c1, _ := pdf.Int(d.Resolver(w[i+1]))
-		v, _ := d.Num(w[i+2])
-		c0, c1 = max(c0, 0), min(c1, maxCID)
-		if quedan -= max(0, c1-c0); quedan < 0 {
-			return
-		}
-		for c := c0; c <= c1; c++ {
-			out[c] = v
-		}
-		i += 3
-	}
-}
-
 // maxCID: un CID tiene 16 bits.
 const maxCID = 65535
-
-// maxAnchosCID: caracteres que se rellenan por rangos como mucho, sumándolos todos. Hay 65536 CID.
-const maxAnchosCID = 1 << 21
-
-// leerVerticalesCID lee /W2: avance vertical y vector de posición por CID (c [w1 vx vy ...] o c1 c2 w1 vx vy).
-func leerVerticalesCID(d *pdf.Doc, w pdf.Array) map[int][3]float64 {
-	quedan := maxAnchosCID
-	out := map[int][3]float64{}
-	for i := 0; i+1 < len(w); {
-		c0, ok := pdf.Int(d.Resolver(w[i]))
-		if !ok {
-			break
-		}
-		if _, ok := d.Resolver(w[i+1]).(pdf.Array); ok {
-			v := d.Nums(w[i+1])
-			for k := 0; k+2 < len(v); k += 3 {
-				out[c0+k/3] = [3]float64{v[k], v[k+1], v[k+2]}
-			}
-			i += 2
-			continue
-		}
-		if i+4 >= len(w) {
-			break
-		}
-		c1, _ := pdf.Int(d.Resolver(w[i+1]))
-		v := d.Nums(w[i+2 : i+5])
-		c0, c1 = max(c0, 0), min(c1, maxCID)
-		if quedan -= max(0, c1-c0); quedan < 0 {
-			break
-		}
-		for c := c0; c <= c1; c++ {
-			out[c] = [3]float64{v[0], v[1], v[2]}
-		}
-		i += 5
-	}
-	return out
-}
 
 // vertical da el avance y el vector de posición de un CID en escritura vertical, en milésimas.
 func (f *Tipo) vertical(cid int) (w1, vx, vy float64) {
 	cid = f.cidDe(cid)
-	if v, ok := f.vert[cid]; ok {
+	if v, ok := f.vert.get(cid); ok {
 		return v[0], v[1], v[2]
 	}
 	return f.dw2[1], f.ancho(cid) / 2, f.dw2[0]
@@ -762,12 +695,14 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 // ---------------------------------------------------------------- glifos
 
 func (f *Tipo) ancho(code int) float64 {
-	code = f.cidDe(code)
+	if f.tipo == 1 {
+		if w, ok := f.anchosCID.get(f.cidDe(code)); ok {
+			return w
+		}
+		return f.anchoDef
+	}
 	if w, ok := f.anchos[code]; ok {
 		return w
-	}
-	if f.tipo == 1 {
-		return f.anchoDef
 	}
 	return f.falta
 }
@@ -850,9 +785,9 @@ func (f *Tipo) glifoDe(code int) *glifo {
 				ex := s // escala horizontal
 				if f.susti && !f.de14 {
 					adv, err := sf.GlyphAdvance(&buf, gid, ppem, font.HintingNone)
-					w, dicho := f.anchos[f.cidDe(code)]
-					if f.tipo == 1 && !dicho {
-						w = f.anchoDef
+					w := f.anchos[code]
+					if f.tipo == 1 {
+						w = f.ancho(code)
 					}
 					if w /= 1000; err == nil && adv > 0 && w > 0 {
 						ex *= recortar(w/(float64(adv)*s), 0.5, 2)

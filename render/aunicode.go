@@ -69,6 +69,9 @@ func leerTextoAUnicode(b []byte, cm *cmap) aUnicode {
 		case ch == '<' && i+1 < len(b) && b[i+1] != '<':
 			h, j := pdf.LeerHex(b, i)
 			i = j
+			if seccion == "" {
+				continue
+			}
 			cad = append(cad, string(h))
 			switch {
 			case seccion == "char" && len(cad) == 2:
