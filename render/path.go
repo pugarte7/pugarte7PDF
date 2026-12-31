@@ -167,6 +167,7 @@ type Polilinea struct {
 type paraTrazo struct {
 	hw   float64 // el radio de la pluma, si se llega a ver hacia dónde van las puntas de las curvas
 	giro float64 // lo que puede girar un tramo de una curva; 0, lo que salga
+	ver  *Rect   // dónde se puede ver el trazo, con lo que sobresalga; nil si no se sabe o importa también lo demás
 }
 
 // Aplanar convierte el trazado en polilíneas en el espacio que da m, con tolerancia tol (en ese espacio). Si es para trazarlo,
@@ -327,13 +328,49 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 // las rectas de un círculo quedan siempre por dentro, y en miles de recortes encajados eso se acumula: los puntos van algo
 // hacia fuera, lo justo para que las rectas encierren la misma área que la curva.
 func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) []float64 {
-	if n := piezasCubica(x0, y0, x1, y1, x2, y2, x3, y3, tol); n > 1 {
-		cur = partirCubica(cur, x0, y0, x1, y1, x2, y2, x3, y3, n)
+	n := piezasCubica(x0, y0, x1, y1, x2, y2, x3, y3, tol)
+	if n > maxPiezas && n <= maxInmensa {
+		for _, c := range partirEnDos(x0, y0, x1, y1, x2, y2, x3, y3) {
+			if c.toca(&pixelesPosibles) {
+				cur = aplanarCubica(cur, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], tol)
+			} else {
+				cur = append(cur, c[6], c[7])
+			}
+		}
+		return cur
+	}
+	if n > 1 {
+		cur = partirCubica(cur, x0, y0, x1, y1, x2, y2, x3, y3, min(n, maxPiezas))
 	}
 	return append(cur, x3, y3)
 }
 
-// piezasCubica dice en cuántas rectas hay que partir una curva para que se aparten de ella menos de tol.
+// Una curva que mide miles de veces la página necesita demasiadas rectas: se parte por la mitad, y la mitad que no toca lo que se ve se
+// queda en una. Desde lo que se ve es lo mismo, porque la recta y la curva caben en un convexo que no lo toca.
+const (
+	maxPiezas  = 1000    // rectas de una curva que se corta entera
+	maxInmensa = 1 << 23 // las que necesita la mayor de la que se corta solo lo que se ve; en una mayor no hay precisión para verla
+)
+
+// pixelesPosibles: ningún lienzo se sale de aquí.
+var pixelesPosibles = Rect{-1 << 16, -1 << 16, 1 << 17, 1 << 17}
+
+type curva [8]float64
+
+// partirEnDos da las dos mitades de una curva.
+func partirEnDos(x0, y0, x1, y1, x2, y2, x3, y3 float64) [2]curva {
+	ax, ay, bx, by, cx, cy := (x0+x1)/2, (y0+y1)/2, (x1+x2)/2, (y1+y2)/2, (x2+x3)/2, (y2+y3)/2
+	dx, dy, ex, ey := (ax+bx)/2, (ay+by)/2, (bx+cx)/2, (by+cy)/2
+	mx, my := (dx+ex)/2, (dy+ey)/2
+	return [2]curva{{x0, y0, ax, ay, dx, dy, mx, my}, {mx, my, ex, ey, cx, cy, x3, y3}}
+}
+
+// toca dice si la caja de los puntos de c toca r.
+func (c *curva) toca(r *Rect) bool {
+	return min(c[0], c[2], c[4], c[6]) <= r.X1 && max(c[0], c[2], c[4], c[6]) >= r.X0 && min(c[1], c[3], c[5], c[7]) <= r.Y1 && max(c[1], c[3], c[5], c[7]) >= r.Y0
+}
+
+// piezasCubica dice en cuántas rectas hay que partir una curva para que se aparten de ella menos de tol. Más de maxInmensa son demasiadas.
 func piezasCubica(x0, y0, x1, y1, x2, y2, x3, y3, tol float64) int {
 	if (x1 == x0 && y1 == y0 || x1 == x3 && y1 == y3) && (x2 == x3 && y2 == y3 || x2 == x0 && y2 == y0) {
 		return 1 // los puntos de control en los extremos: es el segmento
@@ -344,7 +381,7 @@ func piezasCubica(x0, y0, x1, y1, x2, y2, x3, y3, tol float64) int {
 		return 1 // casi recta: un solo segmento
 	}
 	if f := math.Sqrt(6 * math.Sqrt(ddx*ddx+ddy*ddy) / (8 * tol)); f > 1 {
-		return int(math.Ceil(min(f, 1000)))
+		return int(math.Ceil(min(f, maxInmensa+1)))
 	}
 	return 1
 }
@@ -366,10 +403,25 @@ func partirCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3 float64, n int) 
 // cubica es aplanarCubica para un trazo.
 func (tz *paraTrazo) cubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) []float64 {
 	n := piezasCubica(x0, y0, x1, y1, x2, y2, x3, y3, tol)
+	if n > maxPiezas && n <= maxInmensa && tz.ver != nil {
+		for i, c := range partirEnDos(x0, y0, x1, y1, x2, y2, x3, y3) {
+			if c.toca(tz.ver) {
+				cur = tz.cubica(cur, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], tol)
+			} else {
+				cur = append(cur, math.Float64frombits(math.Float64bits(c[6])&^1), c[7])
+			}
+			if i == 0 { // el corte no es una esquina
+				k := len(cur) - 2
+				cur[k] = math.Float64frombits(math.Float64bits(cur[k]) | 1)
+			}
+		}
+		return cur
+	}
+	n = min(n, maxPiezas)
 	if tz.giro > 0 {
 		giro := anguloEntre(x1-x0, y1-y0, x2-x1, y2-y1) + anguloEntre(x2-x1, y2-y1, x3-x2, y3-y2)
 		largo := math.Hypot(x1-x0, y1-y0) + math.Hypot(x2-x1, y2-y1) + math.Hypot(x3-x2, y3-y2)
-		n = max(n, int(min(math.Ceil(giro/tz.giro), largo/tol, 1000)))
+		n = max(n, int(min(math.Ceil(giro/tz.giro), largo/tol, maxPiezas)))
 	}
 	p0 := len(cur)
 	if tz.hw > 0 {

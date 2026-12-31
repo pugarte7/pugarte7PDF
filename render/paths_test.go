@@ -106,3 +106,39 @@ func TestClipWithoutPath(t *testing.T) {
 		}
 	}
 }
+
+// A curve thousands of times bigger than the page goes through its points too, filled, stroked and as a clip.
+func TestHugeCurves(t *testing.T) {
+	const k, at = 0.5522847498, 0.37
+	unit := [8]float64{1, 0, 1, k, k, 1, 0, 1} // a quarter of a circle
+	x, y := enCubica(unit[0], unit[2], unit[4], unit[6], at), enCubica(unit[1], unit[3], unit[5], unit[7], at)
+	nx, ny := x/math.Hypot(x, y), y/math.Hypot(x, y)
+	for _, r := range []float64{1e5, 1e6, 1e7, 1e8} {
+		var c [8]float64 // through the middle of a pixel
+		for i := range c {
+			c[i] = 50.5 + r*(unit[i]-[2]float64{x, y}[i%2])
+		}
+		arc := fmt.Sprintf("%f %f m %f %f %f %f %f %f c ", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7])
+		sector := arc + fmt.Sprintf("%f %f l h ", 50.5-r*x, 50.5-r*y)
+		for _, d := range []struct {
+			name, content string
+			in            [3]bool // painted inside the circle, on the curve and out
+		}{
+			{"stroked", "4 w " + arc + "S", [3]bool{false, true, false}},
+			{"stroked thin", ".3 w " + arc + "S", [3]bool{false, true, false}},
+			{"filled", sector + "f", [3]bool{true, true, false}},
+			{"clip", sector + "W n 0 0 100 100 re f", [3]bool{true, true, false}},
+		} {
+			l := lienzoCon(100, 100, d.content, nil)
+			for i, off := range []float64{-4, -.5, 4} {
+				if d.in[1] && !d.in[0] && i == 1 {
+					off = 0
+				}
+				got := l.P[4*((99-int(50.5+off*ny))*100+int(50.5+off*nx))] < .95
+				if got != d.in[i] {
+					t.Errorf("%s, radius %g: %g px out of the curve something painted is %v, want %v", d.name, r, off, got, d.in[i])
+				}
+			}
+		}
+	}
+}

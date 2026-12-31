@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"math"
 	"os"
 	"runtime"
@@ -128,6 +129,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			return tinta
 		}
 	} else {
+		if hayVista && bytes.IndexByte(t.Ops, opCurva) >= 0 {
+			pluma.ver = visto(lim[0], true)
+		}
 		if nh := runtime.NumCPU(); !sinTramos && len(t.Ops) >= 1<<17 && nh > 1 {
 			trazarPorTramos(t, hw, e, antes, m, l, fino, escPluma, tol, nh, pluma)
 			return tinta
