@@ -243,6 +243,7 @@ var waysCases = []struct{ name, content string }{
 	{"cut with a fill pending", "199 141 155 136 re W n -50 -50 1100 1100 re f 170 130 150 150 re W n 0 0 50 50 re f"},
 	{"no current point", "100 100 700 300 re B* 100 900 900 200 v b"},
 	{"no current point after a skip", "406 797 401 165 re B* 959 725 918 220 v b"},
+	{"group with a transfer function", "/TR gs /X7 Do"},
 }
 
 func TestSameInAllWays(t *testing.T) {
