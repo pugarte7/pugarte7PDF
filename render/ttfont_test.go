@@ -431,6 +431,14 @@ func TestSystemFontByGlyph(t *testing.T) {
 	}
 }
 
+func TestStyleByName(t *testing.T) {
+	for name, want := range map[string]string{"DejaVuSansMono": "courier", "MonotypeCorsiva": "arial", "AAAAAA+MonotypeCorsiva": "arial", "CourierNewPSMT": "courier"} {
+		if got := estiloDe(name, 32).familia; got != want {
+			t.Errorf("%s: %s, want %s", name, got, want)
+		}
+	}
+}
+
 // OpenType allows 16 to 16384 units per em. A font that says otherwise is damaged: its letters could cover the page.
 func TestUnitsPerEm(t *testing.T) {
 	for units, want := range map[int]bool{0: false, 1: false, 15: false, 16: true, 16384: true, 16385: false, 40000: false} {

@@ -111,7 +111,7 @@ func cargarFuentesGo() {
 // fuenteGoPara elige una fuente Go parecida a la base pedida.
 func fuenteGoPara(base string) *truetype {
 	cargarFuentesGo()
-	b := strings.ToLower(base)
+	b := enMinusculas(base)
 	negrita := strings.Contains(b, "bold") || strings.Contains(b, "black") || strings.Contains(b, "heavy")
 	cursiva := strings.Contains(b, "italic") || strings.Contains(b, "oblique")
 	if strings.Contains(b, "courier") || strings.Contains(b, "mono") {
@@ -402,7 +402,7 @@ func (f *Tipo) vertical(cid int) (w1, vx, vy float64) {
 
 // metricaEstandar elige las métricas de la fuente estándar que mejor va con el nombre base.
 func metricaEstandar(base string) *[256]uint16 {
-	b := strings.ToLower(base)
+	b := enMinusculas(base)
 	negrita := strings.Contains(b, "bold") || strings.Contains(b, "black") || strings.Contains(b, "heavy")
 	cursiva := strings.Contains(b, "italic") || strings.Contains(b, "oblique")
 	n := "Helvetica"
