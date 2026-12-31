@@ -514,6 +514,9 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 			continue
 		}
 		it.finOp = i
+		if len(op) == 2 && op[0] == 'B' && op[1] == 'T' {
+			it.txt.espera = it.turnsTranslucent(b[i:])
+		}
 		if it.apunte != nil {
 			it.operadorApuntado(op, ops[:n], i)
 		} else {

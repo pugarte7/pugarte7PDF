@@ -12,13 +12,14 @@ import (
 )
 
 // knockoutDoc is a page of 1000 x 1000 with content and the fonts F1 (TrueType) and F2 (Type 3), where A is a square, and F3 (Type 3),
-// where it is a red one with a green spot. The states: H half transparent, N the same with /TK false, M multiplies.
+// where it is a red one with a green spot. The states: H half transparent, N the same with /TK false, M multiplies, O opaque.
 func knockoutDoc(t *testing.T, content string) (*pdf.Doc, *pdf.Pagina) {
 	t.Helper()
 	program := boxTrueType(false, []boxCmap{{3, 1, map[int]int{'A': 1}}}, boxGlyph{}, boxGlyph{"A", [][4]int{{0, 0, 1000, 1000}}})
 	type3 := "/Type /Font /Subtype /Type3 /FontMatrix [.001 0 0 .001 0 0] /FontBBox [0 0 1000 1000] /FirstChar 65 /LastChar 65 /Widths [1000] " +
 		"/Encoding << /Differences [65 /A] >> /Resources << >> /CharProcs << /A "
-	return docOf(t, "/Font << /F1 5 0 R /F2 8 0 R /F3 9 0 R >> /ExtGState << /H << /ca .5 /CA .5 >> /N << /ca .5 /CA .5 /TK false >> /M << /BM /Multiply >> >>",
+	return docOf(t, "/Font << /F1 5 0 R /F2 8 0 R /F3 9 0 R >> /ExtGState << /H << /ca .5 /CA .5 >> /N << /ca .5 /CA .5 /TK false >> /M << /BM /Multiply >> "+
+		"/O << /ca 1 /CA 1 /BM /Normal /TK true >> >>",
 		[2]string{"", content},
 		[2]string{"<< /Type /Font /Subtype /TrueType /BaseFont /Box /FontDescriptor 6 0 R /FirstChar 65 /LastChar 65 /Widths [1000] /Encoding /WinAnsiEncoding >>"},
 		[2]string{"<< /Type /FontDescriptor /FontName /Box /Flags 32 /FontFile2 7 0 R >>"},
@@ -39,6 +40,12 @@ func TestTextKnockout(t *testing.T) {
 		{"one string", "/H gs 0 0 1 rg BT /F1 400 Tf 100 500 Td [(A) 500 (A)] TJ ET", blue, blue, blue},
 		{"two colours", "/H gs 0 0 1 rg BT /F1 400 Tf 100 500 Td (A) Tj 0 1 0 rg 200 0 Td (A) Tj ET", blue, green, green},
 		{"opaque later", "/H gs 0 0 1 rg BT /F1 400 Tf 100 500 Td (A) Tj /M gs 1 g 200 0 Td (A) Tj ET", blue, [3]int{255, 255, 255}, [3]int{255, 255, 255}},
+		{"opaque before", "0 0 1 rg BT /F1 400 Tf 100 500 Td (A) Tj /H gs 0 1 0 rg 200 0 Td (A) Tj ET", [3]int{0, 0, 255}, green, green},
+		{"opaque before, Type 3", "BT /F3 400 Tf 100 500 Td (A) Tj /H gs 0 1 0 rg /F1 400 Tf 200 0 Td (A) Tj ET", [3]int{255, 0, 0}, green, green},
+		{"opaque before, and strings", "0 0 1 rg BT /F1 400 Tf 100 500 Td (A) Tj [(\\) ET) <4554>] TJ % ET\n[-2000] TJ /H gs 0 1 0 rg 1 0 0 1 300 500 Tm (A) Tj ET",
+			[3]int{0, 0, 255}, green, green},
+		{"opaque before, /TK false", "0 0 1 rg BT /F1 400 Tf 100 500 Td (A) Tj /N gs 0 1 0 rg 200 0 Td (A) Tj ET", [3]int{0, 0, 255}, [3]int{0, 128, 128}, green},
+		{"opaque in another text object", "0 0 1 rg BT /F1 400 Tf 100 500 Td (A) Tj ET BT /H gs 0 1 0 rg 300 500 Td (A) Tj ET", [3]int{0, 0, 255}, [3]int{0, 128, 128}, green},
 		{"/TK false", "/N gs 0 0 1 rg BT /F1 400 Tf 100 500 Td [(A) 500 (A)] TJ ET", blue, [3]int{64, 64, 255}, blue},
 		{"two text objects", "/H gs 0 0 1 rg BT /F1 400 Tf 100 500 Td (A) Tj ET BT /F1 400 Tf 300 500 Td (A) Tj ET", blue, [3]int{64, 64, 255}, blue},
 		{"blend mode", "/M gs .5 g BT /F1 400 Tf 100 500 Td [(A) 500 (A)] TJ ET", [3]int{128, 128, 128}, [3]int{128, 128, 128}, [3]int{128, 128, 128}},
@@ -117,10 +124,13 @@ func TestTextKnockoutInParts(t *testing.T) {
 	var s strings.Builder
 	s.WriteString("1 1 .8 rg 0 0 1000 1000 re f\n")
 	for s.Len() < 200<<10 {
-		fmt.Fprintf(&s, "/%s gs BT %.2f %.2f %.2f rg /F%d %d Tf\n", []string{"H", "M", "N"}[r.Intn(3)], r.Float64(), r.Float64(), r.Float64(), 1+r.Intn(3), 5+r.Intn(60))
+		fmt.Fprintf(&s, "/%s gs BT %.2f %.2f %.2f rg /F%d %d Tf\n", []string{"H", "M", "N", "O"}[r.Intn(4)], r.Float64(), r.Float64(), r.Float64(), 1+r.Intn(3), 5+r.Intn(60))
 		for range 1 + r.Intn(30) {
 			if r.Intn(4) == 0 {
 				fmt.Fprintf(&s, "%.2f %.2f %.2f rg\n", r.Float64(), r.Float64(), r.Float64())
+			}
+			if r.Intn(20) == 0 {
+				fmt.Fprintf(&s, "/%s gs\n", []string{"H", "M", "O"}[r.Intn(3)])
 			}
 			fmt.Fprintf(&s, "1 %.2f 0 1 %d %d Tm [(A) %d (AA)] TJ\n", r.Float64()-.5, r.Intn(1000), r.Intn(1000), r.Intn(900))
 		}
@@ -144,7 +154,9 @@ func TestTextKnockoutInParts(t *testing.T) {
 				worst, n = max(worst, diff), n+1
 			}
 		}
-		if worst > 1 {
+		// Glyphs of the same paint that touch are painted as one path, or not if between them there is another, that in some band is not:
+		// the pixels they share may change a little.
+		if worst > 8 || worst > 1 && n > len(want)/10000 {
 			t.Errorf("%s: %d bytes differ, by up to %d", name, n, worst)
 		}
 	}

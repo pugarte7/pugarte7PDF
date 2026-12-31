@@ -9,7 +9,8 @@ import (
 
 // Text knockout (ISO 32000-1, 9.3.8). Unless /TK is false, the glyphs of a text object are one object, and where two overlap only the
 // later one shows. Opaque ones give that by being painted in turn. Any others wait until the text object ends, and those whose boxes
-// overlap are then painted together.
+// overlap are then painted together. So do the opaque ones if there are others later in the text object, which go over what was there
+// before it began.
 
 // heldGlyph is a glyph, or a run of tiny ones, waiting for the end of its text object.
 type heldGlyph struct {
@@ -25,10 +26,87 @@ type heldGlyph struct {
 // maxHeld bounds the memory: a longer text object is painted in parts, which do not knock each other out.
 const maxHeld = 1 << 16
 
-// knocksOut says whether glyphs of the current text object would show through each other, painted with opacity alfa.
-func (it *Interprete) knocksOut(alfa float32) bool {
-	gs := &it.gs
-	return it.txt.dentro && !gs.Texto.SinTK && !it.dest.ko && (alfa < 1 || gs.Modo != FNormal || gs.Mascara != nil)
+// waits says whether glyphs of the current text object would show through each other, painted from now on with opacity alfa.
+func (it *Interprete) waits(alfa float32) bool {
+	return it.txt.dentro && !it.gs.Texto.SinTK && !it.dest.ko && (it.txt.espera || alfa < 1 || it.gs.showsThrough())
+}
+
+// showsThrough says whether what is painted lets see what is behind, apart from its opacity.
+func (gs *Estado) showsThrough() bool { return gs.Modo != FNormal || gs.Mascara != nil }
+
+// turnsTranslucent says whether the text object that begins in b, just after its BT, shows some text and later sets a state that is not
+// opaque.
+func (it *Interprete) turnsTranslucent(b []byte) bool {
+	if it.recorder != nil || it.c == nil || it.c.usos(it.doc, it.recursos)&(usoFusion|usoOpacidad) == 0 {
+		return false
+	}
+	var name []byte
+	states, shown := pdf.Dict(nil), false
+	for i := 0; i < len(b); {
+		switch c := b[i]; {
+		case pdf.EsBlanco(c):
+			i++
+		case c == '(':
+			i = skipLiteral(b, i)
+		case c == '<' && i+1 < len(b) && b[i+1] != '<':
+			if j := bytes.IndexByte(b[i:], '>'); j > 0 {
+				i += j
+			}
+			i++
+		case c == '%':
+			for i < len(b) && b[i] != '\n' && b[i] != '\r' {
+				i++
+			}
+		case c == '/':
+			a, z, clean, j := nombreCrudo(b, i)
+			if name = clean; clean == nil {
+				name = b[a:z]
+			}
+			i = j
+		case !pdf.EsRegular(c):
+			i++
+		default:
+			j := i + 1
+			for j < len(b) && pdf.EsRegular(b[j]) {
+				j++
+			}
+			switch string(b[i:j]) {
+			case "ET", "BT", "BI":
+				return false
+			case "Tj", "TJ", "'", "\"":
+				shown = true
+			case "gs":
+				if !shown || name == nil {
+					break
+				}
+				if states == nil {
+					states = it.doc.Dic(it.recursos["ExtGState"])
+				}
+				if it.c.usoEstado(it.doc, it.doc.Dic(states[pdf.Name(name)]))&(usoFusion|usoOpacidad) != 0 {
+					return true
+				}
+			}
+			i = j
+		}
+	}
+	return false
+}
+
+// skipLiteral gives where the string that begins in b[i], a parenthesis, ends.
+func skipLiteral(b []byte, i int) int {
+	for depth := 0; i < len(b); i++ {
+		switch b[i] {
+		case '\\':
+			i++
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(b)
 }
 
 // holds says whether something the current text object paints with opacity alfa has to wait. Once one does, so do the ones after it.
@@ -36,7 +114,7 @@ func (it *Interprete) holds(alfa float32) bool {
 	if len(it.held) > 0 && it.gs.Texto.SinTK {
 		it.releaseGlyphs()
 	}
-	return len(it.held) > 0 || it.knocksOut(alfa)
+	return len(it.held) > 0 || it.waits(alfa)
 }
 
 func (it *Interprete) hold(g heldGlyph) {
@@ -172,13 +250,22 @@ func (it *Interprete) releaseGlyphs() {
 			l[i].paint(it)
 		default:
 			var group []heldGlyph
+			opaque := true
 			for j := i; ; j = int(next[j]) {
 				group = append(group, l[j])
+				opaque = opaque && !l[j].gs.showsThrough() && l[j].gs.AlfaR >= 1 && l[j].gs.AlfaT >= 1
 				if next[j] == 0 {
 					break
 				}
 			}
-			it.paintGroup(group)
+			if !opaque {
+				it.paintGroup(group)
+				break
+			}
+			for j := range group {
+				it.gs = *group[j].gs
+				group[j].paint(it)
+			}
 		}
 	}
 	it.gs, it.txt, it.apunte = gs, txt, notes

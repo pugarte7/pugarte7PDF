@@ -643,7 +643,7 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 		}
 		m = it.ejecutarFichas(t, b, &ops, m)
 		if ip != nil {
-			if it.recorteCortado || it.knocksOut(min(it.gs.AlfaR, it.gs.AlfaT)) {
+			if it.recorteCortado || it.waits(min(it.gs.AlfaR, it.gs.AlfaT)) {
 				// Desde este trozo, en secuencia (ver cortar). También si acaba dentro de un objeto de texto cuyos glifos se
 				// quitan unos a otros.
 				ops, m = ip.cortar()
@@ -693,6 +693,9 @@ func (it *Interprete) ejecutarFichas(t *fichas, b []byte, ops *[64]operando, m i
 			op = nombreOp[cod]
 		} else {
 			op = opDe(b, t.ini, o)
+		}
+		if cod == codBT {
+			it.txt.espera = it.turnsTranslucent(b[t.ini+int(o.pos>>8)+int(o.pos&255):])
 		}
 		if m == 0 && (c>>8)&255 == 0 && nn <= len(ops) {
 			// Solo números, sin nada pendiente.

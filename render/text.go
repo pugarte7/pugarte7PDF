@@ -36,6 +36,7 @@ type textoActivo struct {
 	recorte *Trazado    // trazados acumulados para los modos de recorte
 	mancha  *Interprete // si son demasiados, el que los pinta en un lienzo aparte (ver sumarAlRecorte)
 	dentro  bool
+	espera  bool // algo de más adelante en este objeto de texto deja ver lo que tiene debajo (ver turnsTranslucent)
 }
 
 // copia da t con su propio recorte: el de t sigue creciendo.
