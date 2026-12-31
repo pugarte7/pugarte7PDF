@@ -238,7 +238,7 @@ func (c *cmap) leer(b []byte) {
 				cad = append(cad, string(s))
 			}
 			if seccion == "espacio" && len(cad) == 2 {
-				if len(cad[0]) == len(cad[1]) && len(c.espacios) < maxEspacios {
+				if len(cad[0]) == len(cad[1]) && len(c.espacios) < maxEspaciosCod {
 					c.espacios = append(c.espacios, espacioCod{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[1])})
 				}
 				cad = cad[:0]
@@ -364,8 +364,8 @@ func (f *Tipo) tieneCID(cid int) bool {
 	return f.sf != nil && gid < f.sf.NumGlyphs()
 }
 
-// maxEspacios: los rangos de códigos que se leen de un CMap. Los de verdad tienen unos pocos.
-const maxEspacios = 1 << 18
+// maxEspaciosCod: los rangos de códigos que se leen de un CMap. Los de verdad tienen unos pocos.
+const maxEspaciosCod = 1 << 18
 
 // indiceEspacios dice cuánto ocupa cada código sin mirar los rangos uno a uno. Cada rango es un bit, y van del de códigos más
 // cortos al de más largos.
@@ -383,7 +383,7 @@ func (ix *indiceEspacios) fila(p, b int) []uint64 {
 }
 
 func indexarEspacios(l []espacioCod) *indiceEspacios {
-	l = slices.Clone(l[:min(len(l), maxEspacios)])
+	l = slices.Clone(l[:min(len(l), maxEspaciosCod)])
 	slices.SortFunc(l, func(a, b espacioCod) int {
 		return cmp.Or(cmp.Compare(a.n, b.n), cmp.Compare(a.lo, b.lo), cmp.Compare(a.hi, b.hi))
 	})

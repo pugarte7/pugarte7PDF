@@ -13,8 +13,8 @@ import (
 	"gopdf/pdf"
 )
 
-// cmapOf reads an embedded CMap with those sections.
-func cmapOf(sections string, more pdf.Dict) *cmap {
+// embeddedCMap reads an embedded CMap with those sections.
+func embeddedCMap(sections string, more pdf.Dict) *cmap {
 	d := pdf.Dict{"Type": pdf.Name("CMap")}
 	for k, v := range more {
 		d[k] = v
@@ -55,7 +55,7 @@ func TestPartialCodespace(t *testing.T) {
 		{"cut, longer", one + four, "41 8130", []int{1, 0}},
 		{"in order", "<8140> <9FFC> <00> <7F> ", "41 9FFC 7F", []int{1, 0, 0}},
 	} {
-		m := cmapOf("9 begincodespacerange "+c.ranges+"endcodespacerange 2 begincidrange <41> <5A> 1 <8141> <8142> 9 endcidrange", nil)
+		m := embeddedCMap("9 begincodespacerange "+c.ranges+"endcodespacerange 2 begincidrange <41> <5A> 1 <8141> <8142> 9 endcidrange", nil)
 		if got := cids(m, c.text); !slices.Equal(got, c.want) {
 			t.Errorf("%s: CIDs %v, want %v", c.name, got, c.want)
 		}
@@ -71,7 +71,7 @@ func TestManyCodeRanges(t *testing.T) {
 		fmt.Fprintf(&b, "<%08X> <%08X>", 0x01000000+4*i, 0x01000001+4*i)
 	}
 	b.WriteString("<00000000> <000000FF> endcodespacerange 1 begincidrange <00000000> <000000FF> 0 endcidrange")
-	c := cmapOf(b.String(), nil)
+	c := embeddedCMap(b.String(), nil)
 	text := strings.Repeat("\x00\x00\x00\x24", letters)
 	start, sum := time.Now(), 0
 	for i := 0; i < len(text); i += 4 {
@@ -118,7 +118,7 @@ func TestNotdefMappings(t *testing.T) {
 		{"of another CMap", "1 begincidchar <22> 30 endcidchar 1 beginnotdefchar <23> 31 endnotdefchar", pdf.Dict{"UseCMap": parent},
 			"20 21 22 23 41", []int{7, 5, 30, 31, 1}},
 	} {
-		if got := cids(cmapOf(c.sections, c.more), c.text); !slices.Equal(got, c.want) {
+		if got := cids(embeddedCMap(c.sections, c.more), c.text); !slices.Equal(got, c.want) {
 			t.Errorf("%s: CIDs %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -163,7 +163,7 @@ func TestWModeNotInherited(t *testing.T) {
 		{"Identity-H, 1 in the file", "/WMode 1 def " + cid, pdf.Dict{"UseCMap": pdf.Name("Identity-H")}, true},
 		{"none, 1 in the dictionary", cid, pdf.Dict{"WMode": 1}, true},
 	} {
-		m := cmapOf(c.sections, c.more)
+		m := embeddedCMap(c.sections, c.more)
 		if m.vertical != c.want {
 			t.Errorf("%s: vertical is %v", c.name, m.vertical)
 		}
