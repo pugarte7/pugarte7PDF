@@ -78,3 +78,21 @@ func TestNoCurrentPoint(t *testing.T) {
 		}
 	}
 }
+
+// W and W* belong between a path and the operator that ends it (8.5.4): with no path they clip nothing. One without area clips everything.
+func TestClipWithoutPath(t *testing.T) {
+	for _, c := range []struct {
+		clip string
+		in   float32 // at 50,50
+		out  float32 // at 5,5
+	}{
+		{"W n", 1, 1}, {"W* n", 1, 1}, {"W f", 1, 1}, {"1 1 2 2 re n W n", 1, 1}, {"10 10 l W n", 1, 1}, {"20 20 60 re W n", 1, 1},
+		{"20 20 60 60 re W n W n", 1, 0}, {"W 20 20 60 60 re n", 1, 0},
+		{"50 50 m W n", 0, 0}, {"50 50 0 0 re W n", 0, 0}, {"0 0 m 99 99 l W n", 0, 0},
+	} {
+		l := pintar30([]byte(c.clip+" 0 0 100 100 re f"), nil)
+		if in, out := alfa30(l, 50, 50), alfa30(l, 5, 5); in != c.in || out != c.out {
+			t.Errorf("%s: %.0f and %.0f, want %.0f and %.0f", c.clip, in, out, c.in, c.out)
+		}
+	}
+}

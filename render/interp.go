@@ -997,7 +997,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 func (it *Interprete) finTrazado() {
 	if it.recPend != 0 {
 		it.materializar()
-		it.recortar(it.recPend == 2)
+		if !it.tr.Vacio() { // sin trazado, W está fuera de su sitio (8.5.4) y no recorta
+			it.recortar(it.recPend == 2)
+		}
 		it.recPend = 0
 	}
 	it.tr.Reset()
