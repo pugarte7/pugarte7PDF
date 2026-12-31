@@ -81,6 +81,62 @@ func (f *Tipo) t3Box(b []byte) Rect {
 	return f.cajaT3
 }
 
+// paintedBox is the box of what a Type 3 glyph of contents b paints, in glyph space, or an empty one if there is no telling. The one it
+// says it has is often short, and what is painted out of it would be lost: the glyph is drawn small, amid a wider and wider area until
+// nothing reaches its edges.
+func (it *Interprete) paintedBox(f *Tipo, code int, b []byte) Rect {
+	box := f.t3Box(b)
+	f.mu.Lock()
+	seen, ok := f.boxesT3[code]
+	f.mu.Unlock()
+	if ok || box.Vacio() {
+		return seen
+	}
+	const side = 96
+	r, res := box, f.recT3
+	if res == nil {
+		res = it.inheritedResources()
+	}
+	for range 8 {
+		w, h := r.X1-r.X0, r.Y1-r.Y0
+		r = Rect{r.X0 - w, r.Y0 - h, r.X1 + w, r.Y1 + h}
+		m := Matriz{side / (3 * w), 0, 0, side / (3 * h), -r.X0 * side / (3 * w), -r.Y0 * side / (3 * h)}
+		if !m.Finita() {
+			break
+		}
+		if !it.spare(int64(len(b))) {
+			return box
+		}
+		gs := it.gs
+		gs.CTM, gs.Rec, gs.recPropio, gs.recCortado = m, nil, false, false
+		gs.AlfaR, gs.AlfaT, gs.Modo, gs.Mascara, gs.transfer = 1, 1, FNormal, nil, nil
+		l := it.cellCanvas(IRect{0, 0, side, side})
+		g := it.subinterprete(l, gs, res)
+		g.enGlifo, g.esGlifo, g.enCopia, g.soloForma, g.soloAlfa, g.velado, g.baseFija = true, true, true, true, false, false, &m
+		g.Ejecutar(b)
+		l.finish()
+		p := IRect{side, side, 0, 0}
+		for i := 3; i < len(l.P); i += 4 {
+			if x, y := i/4%side, i/4/side; l.P[i] > 0 {
+				p = IRect{min(p.X0, x), min(p.Y0, y), max(p.X1, x+1), max(p.Y1, y+1)}
+			}
+		}
+		l.Liberar()
+		if p.X0 > 0 && p.Y0 > 0 && p.X1 < side && p.Y1 < side && !p.Vacio() {
+			x, y := 3*w/side, 3*h/side
+			seen = Rect{r.X0 + float64(p.X0-1)*x, r.Y0 + float64(p.Y0-1)*y, r.X0 + float64(p.X1+1)*x, r.Y0 + float64(p.Y1+1)*y}
+			break
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.boxesT3 == nil {
+		f.boxesT3 = map[int]Rect{}
+	}
+	f.boxesT3[code] = seen
+	return seen
+}
+
 // keepsHolding tells the operators that neither paint nor touch the clip: what is held can go on waiting.
 func keepsHolding(op []byte) bool {
 	switch string(op) {

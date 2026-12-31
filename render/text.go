@@ -148,7 +148,8 @@ type Tipo struct {
 	procs     map[int]*pdf.Stream
 	matriz    Matriz
 	recT3     pdf.Dict
-	cajaT3    Rect // su /FontBBox
+	cajaT3    Rect         // su /FontBBox
+	boxesT3   map[int]Rect // see paintedBox
 	mu        sync.Mutex
 	glifos    map[int]*glifo
 	caches    *Caches                            // donde está guardada, si lo está
@@ -1406,7 +1407,7 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 		return
 	}
 	if it.holds(min(it.gs.AlfaR, it.gs.AlfaT)) {
-		if caja := f.t3Box(b); !caja.Vacio() {
+		if caja := it.paintedBox(f, code, b); !caja.Vacio() {
 			tm := it.txt.tm
 			it.hold(heldGlyph{quad: quadOf(caja, &m), objects: true, draw: func(h *Interprete) {
 				h.txt.tm = tm
