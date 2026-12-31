@@ -109,7 +109,7 @@ func TestTouchingCellsInPlace(t *testing.T) {
 			whole := strings.NewReplacer("GRID", grid, "ALL", "-2000 -2000 5000 5000 re").Replace(c.whole)
 			got, _ := drawOf(t, 700, "/Pattern << /P 5 0 R >> "+states, [2]string{"", c.before + c.state + " /Pattern cs /P scn 0 0 1000 1000 re f"}, p.object())
 			want, _ := drawOf(t, 700, states, [2]string{"", c.before + p.matrix() + " cm " + whole})
-			if mean, worst := apart(got, want, 700); mean > .02 || worst > .8 {
+			if mean, worst := distance(got, want, 700); mean > .02 || worst > .8 {
 				t.Errorf("%s, turned %g: %.3f away from the drawing without cells, and %.2f in the worst row", c.name, angle, mean, worst)
 			}
 		}

@@ -16,8 +16,8 @@ func (p tiling) group(t *testing.T, side int, before, state, shape string) (tile
 	return tiled, grouped
 }
 
-// apart gives how far from each other two drawings are: the mean, and the mean in the row where it is worst.
-func apart(a, b []byte, side int) (mean, worst float64) {
+// distance gives how far from each other two drawings are: the mean, and the mean in the row where it is worst.
+func distance(a, b []byte, side int) (mean, worst float64) {
 	for y := range side {
 		n := 0
 		for i := 3 * side * y; i < 3*side*(y+1); i++ {
@@ -62,7 +62,7 @@ func TestCellBlendsWithPage(t *testing.T) {
 		{"difference, turned", "Difference", 200, 40, .5, "", all},
 	} {
 		a, b := blending(c.mode, c.step, c.angle).group(t, c.side, page, c.state, c.shape)
-		if mean, worst := apart(a, b, c.side); mean > .3 || worst > 1 {
+		if mean, worst := distance(a, b, c.side); mean > .3 || worst > 1 {
 			t.Errorf("%s: %.2f away from the group with the cells, and %.2f in the worst row", c.name, mean, worst)
 		}
 	}

@@ -40,7 +40,7 @@ func TestLateCellsLookTheSame(t *testing.T) {
 				[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency /CS /DeviceGray >>", ".5 g 0 0 1000 700 re f"})
 			return b
 		}
-		if mean, worst := apart(draw(0), draw(1000), 300); worst > 0 {
+		if mean, worst := distance(draw(0), draw(1000), 300); worst > 0 {
 			t.Errorf("%s: %.3f away, and %.3f in the worst row", name, mean, worst)
 		}
 	}
