@@ -321,6 +321,7 @@ func (p *parser) objeto(prof int) (any, error) {
 		p.i = j
 		return s, nil
 	case '[':
+		ini, cerrada := p.i, false
 		p.i++
 		arr := Array{}
 		for {
@@ -342,8 +343,13 @@ func (p *parser) objeto(prof int) (any, error) {
 				}
 				continue
 			}
+			lista := p.b[p.i] == '['
 			o, err := p.objeto(prof + 1)
 			if err != nil {
+				// En un contenido, lo que no se entiende se salta; pero si la lista no se cierra, lo que sigue ya no es suyo.
+				if cerrada = cerrada || p.suelto && !lista && p.seCierra(ini+maxListaRota); cerrada {
+					continue
+				}
 				return arr, err
 			}
 			arr = append(arr, o)
@@ -491,6 +497,28 @@ func ObjetoDirecto(b []byte, i int) (any, int) {
 		return nil, p.i
 	}
 	return o, p.i
+}
+
+// maxListaRota: hasta dónde se busca, desde su comienzo, el final de una lista con algo que no se entiende. Menos que
+// margenTrozo (en render), para que dé lo mismo cuando aún no ha llegado todo el contenido.
+const maxListaRota = 64 << 10
+
+// seCierra dice si desde p.i se llega a un ']' antes de lim y de que empiece otra lista.
+func (p *parser) seCierra(lim int) bool {
+	for i := p.i; i < min(lim, len(p.b)); i++ {
+		switch p.b[i] {
+		case ']':
+			return true
+		case '[':
+			return false
+		case '(':
+			_, j := LeerLiteral(p.b, i)
+			i = j - 1
+		case '%':
+			i = SaltarBlancos(p.b, i) - 1
+		}
+	}
+	return false
 }
 
 // espaciado: si en p.i hay un operador Tc o Tw.

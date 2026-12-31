@@ -1,6 +1,9 @@
 package render
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 // type3Page draws content on a page of 1000 x 1000 where F1 is a Type 3 font, with the extra entries given, whose A is glyph, 1000 units
 // a side. resources are those of the page; more objects go from number 7 on.
@@ -107,5 +110,37 @@ func TestMissingResourcesInACopy(t *testing.T) {
 			t.Errorf("%v, want %v", got, want)
 		}
 		x["Drawing"] = x["Other"]
+	}
+}
+
+// Text in hidden optional content is not drawn, whatever its rendering mode (8.11.3.1); of these, only 3 counts in a Type 3 font.
+func TestHiddenType3Text(t *testing.T) {
+	for mode := range 8 {
+		for _, c := range []struct {
+			group string
+			want  [3]int
+		}{{"/Hidden", [3]int{255, 255, 255}}, {"/Shown", [3]int{0, 0, 255}}} {
+			if mode == 3 {
+				c.want = [3]int{255, 255, 255}
+			}
+			at := type3Page(t, "/Properties << /Hidden << /Type /OCMD /OCGs 7 0 R /P /AllOff >> /Shown 7 0 R >>", "", "1000 0 d0 0 0 1 rg 0 0 1000 1000 re f",
+				fmt.Sprintf("1 g 0 0 1000 1000 re f /OC %s BDC BT /F1 400 Tf %d Tr (A) Tj ET EMC", c.group, mode), [2]string{"<< /Type /OCG /Name (Layer) >>"})
+			if got := at(200, 200); got != c.want {
+				t.Errorf("mode %d, %s: %v, want %v", mode, c.group, got, c.want)
+			}
+		}
+	}
+}
+
+// Outside the description of a glyph d1 means nothing (table 113): the colours after it count.
+func TestStrayD1(t *testing.T) {
+	form := "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Resources << >>"
+	stray := "1000 0 0 0 1000 1000 d1 0 1 0 rg 0 0 1000 1000 re f"
+	for _, content := range []string{stray, "/Form Do", "BT /F1 1000 Tf (A) Tj ET", "/Pattern cs /Cell scn 0 0 1000 1000 re f"} {
+		at := type3Page(t, "/XObject << /Form 7 0 R >> /Pattern << /Cell 8 0 R >>", "", "1000 0 d0 /Form Do", "0 0 1 rg "+content, [2]string{form, stray},
+			[2]string{"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1000 1000] /XStep 1000 /YStep 1000 /Resources << >>", stray})
+		if got := at(500, 500); got != [3]int{0, 255, 0} {
+			t.Errorf("%s: %v, want green", content, got)
+		}
 	}
 }

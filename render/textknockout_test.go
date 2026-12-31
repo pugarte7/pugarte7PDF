@@ -62,6 +62,16 @@ func TestTextKnockout(t *testing.T) {
 	}
 }
 
+// Strokes that overlap where the outlines do not, also in the modes that add to the clip.
+func TestTextKnockoutOfStrokes(t *testing.T) {
+	for mode, want := range map[int][3]int{1: {255, 128, 128}, 2: {255, 128, 128}, 5: {255, 128, 128}, 6: {255, 128, 128}} {
+		d, p := knockoutDoc(t, fmt.Sprintf("/H gs 0 0 1 rg 1 0 0 RG 60 w BT /F1 400 Tf %d Tr 100 500 Td [(A) -50 (A)] TJ ET", mode))
+		if got := boxPage(t, d, p)(510, 700); got != want {
+			t.Errorf("mode %d: %v, want %v", mode, got, want)
+		}
+	}
+}
+
 // A Type 3 glyph knocks out as a whole: what it is made of is composed as when it overlaps nothing.
 func TestTextKnockoutKeepsGlyphsWhole(t *testing.T) {
 	d, p := knockoutDoc(t, "/H gs BT /F3 400 Tf 100 500 Td (A) Tj 200 0 Td (A) Tj 0 -500 Td (A) Tj ET")

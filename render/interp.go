@@ -213,6 +213,7 @@ type Interprete struct {
 	recorteCortado bool           // se ha estrechado un recorte con recCortado
 	// colorFijo: dentro de un glifo Type 3 que empieza con d1 o de una celda sin color (solo dan la forma), los colores no cuentan.
 	colorFijo bool
+	esGlifo   bool // lo que se ejecuta es la descripción de un glifo Type 3, no algo que use: ahí cuentan d0 y d1
 	prefijo   []*parteTrazado
 	reinicios int // trazados acabados (finTrazado)
 }
@@ -980,6 +981,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	case "BT", "ET", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Td", "TD", "Tm", "T*", "Tj", "TJ", "'", "\"":
 		it.operadorTexto(string(op), ops)
 	case "d0", "d1":
+		if !it.esGlifo {
+			break
+		}
 		if it.colorFijo = string(op) == "d1"; it.colorFijo {
 			gs.Trazo, gs.AlfaT = gs.Relleno, gs.AlfaR // sus trazos también son del color del texto
 		}
