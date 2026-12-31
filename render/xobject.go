@@ -41,6 +41,9 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	if gs.Rec != nil && !gs.Rec.compartido {
 		gs.Rec.compartido = true
 	}
+	if dest == nil && it.dest.grab != nil {
+		compartirRecorte(gs.Rec) // es para luego (ver directo), y en otro hilo: que entonces siga siendo el de ahora
+	}
 	gs.recCortado = false // solo cuenta para it, y su recorte puede no estar aquí
 	it.vaciarPend()
 	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, llama: it, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos, soloForma: it.soloForma, soloAlfa: it.soloAlfa,

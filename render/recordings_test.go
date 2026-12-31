@@ -132,6 +132,25 @@ func TestClipSavedTwiceInPieces(t *testing.T) {
 	}
 }
 
+// What a piece leaves for later has the clip of when it was drawn, not what a W after it makes of it.
+func TestClipOfWhatIsRecorded(t *testing.T) {
+	const own = "/ExtGState << /M << /BM /Multiply >> /H << /ca .5 >> >> /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+	for _, paint := range []string{
+		"/H gs q /G Do Q", "/M gs q /G Do Q", "/H gs 1 0 0 rg q BT /F 900 Tf 200 100 Td (H) Tj 50 0 Td 0 0 1 rg (H) Tj ET Q", "/Pattern cs /P scn q 0 0 1000 1000 re f Q",
+	} {
+		content := strings.Repeat("0 g\n", 1<<14) + ".9 g 0 0 1000 1000 re f 100 100 m 900 100 l 500 900 l h W n " + paint + " 0 0 9 9 re W n\n"
+		draw := func(piece int) [3]byte {
+			got, _ := drawInPieces(t, own+" /XObject << /G 5 0 R >> /Pattern << /P 6 0 R >>", content, piece, 1<<40,
+				[2]string{"/Subtype /Form /BBox [0 0 1000 1000] /Group << /S /Transparency >> /Resources << " + own + " >>", "/M gs 1 0 0 rg 0 0 1000 1000 re f"},
+				[2]string{"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 500 500] /XStep 500 /YStep 500 /Resources << " + own + " >>", "/M gs 1 0 0 rg 0 0 500 500 re f"})
+			return [3]byte(got[3*(180*300+110):])
+		}
+		if c := draw(1 << 12); c == [3]byte{230, 230, 230} {
+			t.Errorf("%s: %v, without its colour", paint, c)
+		}
+	}
+}
+
 func clipAndColour(k int) string {
 	return fmt.Sprintf("q %d 20 m 980 %d l %d 960 l 30 %d l h W n %.2f %.2f .5 rg ", 100+k*7%800, 100+k*11%800, 100+k*13%800, 100+k*17%800,
 		float64(k%7)/7, float64(k%11)/11)
