@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"fmt"
 	"math/rand"
 	"runtime"
@@ -71,6 +72,17 @@ func TestLongTextClip(t *testing.T) {
 	}
 	if _, bytes := drawClipText(t, clipText(20500, 7)); bytes > 80<<20 {
 		t.Errorf("20500 letters took %d MB", bytes>>20)
+	}
+}
+
+// A rendering mode that does not exist changes nothing.
+func TestUnknownRenderingMode(t *testing.T) {
+	const c = " Tr BT /F 200 Tf 50 100 Td (AB) Tj 0 1 0 rg 0 300 Td (AB) Tj ET 0 0 1 rg 0 700 1000 200 re f"
+	want, _ := drawClipText(t, "2"+c)
+	for _, mode := range []string{"8", "-1", "99", "10000000000"} {
+		if got, _ := drawClipText(t, "2 Tr "+mode+c); !bytes.Equal(want, got) {
+			t.Errorf("mode %s is not ignored", mode)
+		}
 	}
 }
 

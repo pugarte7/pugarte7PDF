@@ -975,7 +975,7 @@ func (it *Interprete) operadorTexto(op string, ops []operando) {
 			ts.Ts = v[0]
 		}
 	case "Tr":
-		if v := num(1); v != nil {
+		if v := num(1); v != nil && v[0] > -1 && v[0] < 8 { // los demás no son ninguno: sigue el que hubiera
 			ts.Tr = int(v[0])
 		}
 	case "Tf":
