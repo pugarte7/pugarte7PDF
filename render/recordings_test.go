@@ -1,0 +1,125 @@
+package render
+
+import (
+	"bytes"
+	"fmt"
+	"runtime"
+	"strings"
+	"testing"
+
+	"gopdf/pdf"
+)
+
+// drawInPieces draws a page of 300 x 300 pixels, with its content interpreted in pieces of that size and no more than limit bytes recorded. It
+// gives the drawing and the most that was recorded at once.
+func drawInPieces(t *testing.T, resources, content string, piece, limit int, objs ...[2]string) (out []byte, peak int) {
+	t.Helper()
+	oldU, oldMin, oldMax, oldLimit := umbralLexPar, trozoMin, trozoMax, maxGrabado
+	umbralLexPar, trozoMin, trozoMax = 1<<16, piece, piece
+	maxGrabado, picoGrabado = limit, 0
+	defer func() { umbralLexPar, trozoMin, trozoMax, maxGrabado = oldU, oldMin, oldMax, oldLimit }()
+	d, p := docOf(t, resources, append([][2]string{{"", content}}, objs...)...)
+	pieces := cuentaInterPar.Load()
+	out = DibujarPagina(d, p, 300, 300, NuevasCaches())
+	if cuentaInterPar.Load() == pieces {
+		t.Fatal("not interpreted in pieces")
+	}
+	return out, picoGrabado
+}
+
+// A piece that records too much stops while it does, not when it is finished: a few MB of content may give GBs.
+func TestPieceStopsRecording(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("20 w 1 J 1 j 0 0 1 RG 1 0 0 rg\n")
+	for i := range 6000 {
+		fmt.Fprintf(&b, "%d %d m %d %d %d %d %d %d c B\n", i%1000, i*7%1000, i*31%1000, i*17%1000, i*13%1000, i*5%1000, i*3%1000, i*11%1000)
+	}
+	want, all := drawInPieces(t, "", b.String(), 1<<17, 1<<40)
+	const limit = 4 << 20
+	if all < 4*limit {
+		t.Fatalf("only %d bytes recorded: nothing is tested", all)
+	}
+	got, peak := drawInPieces(t, "", b.String(), 1<<17, limit)
+	if peak > 2*limit {
+		t.Errorf("%d bytes recorded, with a limit of %d", peak, limit)
+	}
+	if !bytes.Equal(got, want) {
+		t.Error("another drawing")
+	}
+}
+
+// What is painted with a clip holds its coverage, that takes as much as its box, until it is painted.
+func TestRecordedClipsWeigh(t *testing.T) {
+	const clips = 300
+	objs := [][2]string{{"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", ""},
+		{"/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB", "abcdefghijkl"}}
+	resources := "/Font << /F 5 0 R >> /XObject << /I 6 0 R >> /ExtGState << /A << /ca .5 >> >> /Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB " +
+		"/Coords [0 0 1000 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>"
+	for _, c := range []struct{ name, draw string }{
+		{"path", "0 0 m 1000 0 l 980 1000 l 0 990 l f"},
+		{"stroke", "30 w 0 0 m 1000 1000 l S"},
+		{"text", "BT /F 500 Tf 0 300 Td (Hola) Tj ET"},
+		{"image", "1000 0 0 1000 0 0 cm /I Do"},
+		{"shading", "/S sh"},
+		{"alpha", "/A gs 0 0 1000 1000 re f"},
+	} {
+		var b strings.Builder
+		for k := range clips {
+			b.WriteString(clipAndColour(k) + strings.Repeat(" ", 400) + c.draw + " Q\n")
+		}
+		want, all := drawInPieces(t, resources, b.String(), 1<<14, 1<<40, objs...)
+		if least := clips * 300 * 300 * 4 / 4; all < least {
+			t.Errorf("%s: %d clips weigh only %d bytes, and should be more than %d", c.name, clips, all, least)
+		}
+		const limit = 8 << 20
+		got, peak := drawInPieces(t, resources, b.String(), 1<<14, limit, objs...)
+		if peak > 3*limit {
+			t.Errorf("%s: %d bytes recorded, with a limit of %d", c.name, peak, limit)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s: another drawing", c.name)
+		}
+	}
+}
+
+func clipAndColour(k int) string {
+	return fmt.Sprintf("q %d 20 m 980 %d l %d 960 l 30 %d l h W n %.2f %.2f .5 rg ", 100+k*7%800, 100+k*11%800, 100+k*13%800, 100+k*17%800,
+		float64(k%7)/7, float64(k%11)/11)
+}
+
+// Of a clip filled with a colour only its shape is recorded, not its pixels.
+func TestRecordedClipFills(t *testing.T) {
+	const clips = 40
+	var b strings.Builder
+	for k := range clips {
+		b.WriteString(clipAndColour(k) + "0 0 1000 1000 re f Q\n")
+	}
+	r := IRect{0, 0, 1000, 1000}
+	l := &Lienzo{R: r, bordes: true, grab: &grabacion{}}
+	it := nuevoInterprete(&pdf.Doc{}, l, Matriz{1, 0, 0, -1, 0, 1000}, nil, nil, NuevasCaches(), r)
+	inUse := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.GC() // pools go in the second one
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before := inUse()
+	it.Ejecutar([]byte(b.String()))
+	l.sellar()
+	if n := int(inUse() - before); n > clips*r.W()*r.H() {
+		t.Errorf("%d clips filled hold %d bytes", clips, n)
+	}
+	out := NuevoLienzo(r)
+	for _, c := range l.grab.cmds {
+		if c.cola != nil {
+			out.adoptarCola(c.cola)
+		} else {
+			out.directo(c.f)
+		}
+	}
+	out.vaciarCola()
+	if p := out.P[4*(500*1000+500):]; p[3] != 1 || p[2] != .5 {
+		t.Errorf("not painted: %v", p[:4])
+	}
+}

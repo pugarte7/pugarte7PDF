@@ -334,7 +334,10 @@ func (it *Interprete) finoCelda(p *Patron, ctm Matriz) float64 {
 // tesela de una que está dentro de muchas otras vale a cualquier profundidad.
 func (it *Interprete) finoFuera(p *Patron, D Matriz) float64 {
 	f := max(it.gs.Estilo.fino, 1)
-	if c := it.doc.Nums(p.Dict["BBox"]); f > 1 && len(c) >= 4 {
+	if f == 1 {
+		return f
+	}
+	if c := numsHasta(it.doc, p.Dict["BBox"], 4); len(c) == 4 {
 		lados := math.Abs(c[2]-c[0])*math.Hypot(D[0], D[1]) + math.Abs(c[3]-c[1])*math.Hypot(D[2], D[3])
 		// Una potencia de dos, para que el redondeo de D no la cambie.
 		if m := math.Exp2(math.Ceil(math.Log2(2*lados) - 1e-6)); f > m {
@@ -1198,6 +1201,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	dest.finish()
 	if it.dest.grab != nil {
 		dest.retenido = true
+		it.dest.sellar()
 		it.dest.grab.peso += 4 * len(dest.P)
 	}
 	pin := it.pintura(it.transferredPattern(&fuenteLienzo{dest}, col), alfa)

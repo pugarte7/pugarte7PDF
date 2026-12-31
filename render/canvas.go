@@ -220,10 +220,15 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	if c.grab != nil {
 		cov.retener()
 		p.Mascara.retener()
-		c.directo(func(d *Lienzo) { d.Componer(cov, lim, p) })
+		c.sellar()
+		peso := c.grab.pesar(p.Mascara)
 		if cov != nil {
-			c.grab.pesar(4 * len(cov.A))
+			peso += c.grab.pesar(cov.rec)
+			if r := cov.rec; r == nil || len(r.A) == 0 || len(cov.A) == 0 || &r.A[0] != &cov.A[0] {
+				peso += 4 * len(cov.A)
+			}
 		}
+		c.grab.apuntar(cmdGrab{f: func(d *Lienzo) { d.Componer(cov, lim, p) }}, peso)
 		return
 	}
 	c.vaciarCola()
@@ -611,8 +616,9 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 		g.vaciarCola()
 		g.retenido = true
 		mascara.retener()
-		c.directo(func(d *Lienzo) { d.ComponerLienzo(g, alfa, modo, mascara, lim) })
-		c.grab.pesar(4 * len(g.P))
+		c.sellar()
+		peso := 4*len(g.P) + c.grab.pesar(mascara)
+		c.grab.apuntar(cmdGrab{f: func(d *Lienzo) { d.ComponerLienzo(g, alfa, modo, mascara, lim) }}, peso)
 		return
 	}
 	if c.ko {

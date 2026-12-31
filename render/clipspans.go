@@ -575,42 +575,51 @@ func (t *tramos) cobertura(r IRect) *Cobertura {
 				cov.llenas[y-r.Y0] = cov.llenas[y-1-r.Y0]
 				continue
 			}
-			// Lo que cubren las cuatro subfilas, si cada una es un solo intervalo, se llena de una vez.
-			a, b := 0, w
-			for sy := y * SUB; sy < (y+1)*SUB && a < b; sy++ {
-				f := t.fila(sy)
-				if len(f) != 2 || f[0] >= f[1] || f[1] <= float64(r.X0) || f[0] >= float64(r.X1) {
-					b = 0
-					break
-				}
-				a = max(a, int(math.Ceil(max(f[0], float64(r.X0))))-r.X0)
-				b = min(b, int(math.Floor(min(f[1], float64(r.X1))))-r.X0)
+			var ok bool
+			if cov.llenas[y-r.Y0], ok = t.cubrirFila(y, r.X0, fila); !ok {
+				cov.llenas[y-r.Y0] = masLlena(fila)
 			}
-			if a < b {
-				uno := fila[a:b]
-				uno[0] = 1
-				for n := 1; n < len(uno); n *= 2 {
-					copy(uno[n:], uno[:n])
-				}
-				cov.llenas[y-r.Y0] = [2]int32{int32(a), int32(b)}
-				xa, xb := float64(a+r.X0), float64(b+r.X0)
-				for sy := y * SUB; sy < (y+1)*SUB; sy++ {
-					f := t.fila(sy)
-					sumarSubfila(fila, r.X0, max(f[0], float64(r.X0)), xa)
-					sumarSubfila(fila, r.X0, xb, min(f[1], float64(r.X1)))
-				}
-				continue
-			}
-			for sy := y * SUB; sy < (y+1)*SUB; sy++ {
-				f := t.fila(sy)
-				for i := 0; i+1 < len(f); i += 2 {
-					sumarSubfila(fila, r.X0, max(f[i], float64(r.X0)), min(f[i+1], float64(r.X1)))
-				}
-			}
-			cov.llenas[y-r.Y0] = masLlena(fila)
 		}
 	})
 	return cov
+}
+
+// cubrirFila suma en fila, que empieza en la columna ini, lo que cubren los tramos de la fila de píxeles y. Si cada subfila es un solo
+// intervalo da además los píxeles que cubren entre todas.
+func (t *tramos) cubrirFila(y, ini int, fila []float32) (llena [2]int32, ok bool) {
+	x0, x1 := float64(ini), float64(ini+len(fila))
+	// Lo que cubren las cuatro subfilas, si cada una es un solo intervalo, se llena de una vez.
+	a, b := 0, len(fila)
+	for sy := y * SUB; sy < (y+1)*SUB && a < b; sy++ {
+		f := t.fila(sy)
+		if len(f) != 2 || f[0] >= f[1] || f[1] <= x0 || f[0] >= x1 {
+			b = 0
+			break
+		}
+		a = max(a, int(math.Ceil(max(f[0], x0)))-ini)
+		b = min(b, int(math.Floor(min(f[1], x1)))-ini)
+	}
+	if a < b {
+		uno := fila[a:b]
+		uno[0] = 1
+		for n := 1; n < len(uno); n *= 2 {
+			copy(uno[n:], uno[:n])
+		}
+		xa, xb := float64(a+ini), float64(b+ini)
+		for sy := y * SUB; sy < (y+1)*SUB; sy++ {
+			f := t.fila(sy)
+			sumarSubfila(fila, ini, max(f[0], x0), xa)
+			sumarSubfila(fila, ini, xb, min(f[1], x1))
+		}
+		return [2]int32{int32(a), int32(b)}, true
+	}
+	for sy := y * SUB; sy < (y+1)*SUB; sy++ {
+		f := t.fila(sy)
+		for i := 0; i+1 < len(f); i += 2 {
+			sumarSubfila(fila, ini, max(f[i], x0), min(f[i+1], x1))
+		}
+	}
+	return llena, false
 }
 
 // igualQueAntes dice si las subfilas de la fila y tienen los mismos intervalos que las de la anterior.
@@ -811,9 +820,19 @@ func (it *Interprete) vaciarPend() {
 	if it.gs.Rec.dentroDe(p.rc) { // se va a pintar más con él
 		rec = p.rc.cobertura()
 	}
+	if p.acc == nil { // el recorte sigue como estaba
+		if p.antes == nil {
+			p.antes = rec
+		}
+		if it.dest.encolarTramos(t, p.r, Solida{p.color[0], p.color[1], p.color[2]}, p.antes) {
+			return
+		}
+	}
 	if g := it.dest.grab; g != nil {
-		// Hasta que se pinte se guardan los intervalos, que ocupan mucho menos que los píxeles.
-		g.pesar(4*len(p.acc) + 8*len(t.iv) + 4*len(t.ini))
+		it.dest.sellar()
+		peso := 4*len(p.acc) + 8*len(t.iv) + 4*len(t.ini) + g.pesar(p.antes) + g.pesar(rec)
+		g.apuntar(cmdGrab{f: func(d *Lienzo) { p.componer(d, t, rec) }}, peso)
+		return
 	}
 	it.dest.directo(func(d *Lienzo) { p.componer(d, t, rec) })
 }
@@ -822,9 +841,6 @@ func (it *Interprete) vaciarPend() {
 func (p *pinturaPend) componer(d *Lienzo, t *tramos, rec *Cobertura) {
 	d.ultimo = nil
 	r, antes := p.r, p.antes
-	if p.acc == nil && antes == nil {
-		antes = rec // el recorte sigue como estaba
-	}
 	if !d.bordes {
 		antes, rec = nil, nil
 	}

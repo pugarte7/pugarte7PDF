@@ -320,26 +320,33 @@ func (t *windings) change(begin []int32, y, at float64) {
 		}
 		t.active = t.active[:n]
 	}
-	for ; t.begun < len(begin); t.begun++ {
+	last := t.begun
+	for last < len(begin) && t.edges[begin[last]].y <= y {
+		last++
+	}
+	if (last-t.begun)*len(t.active) > 1<<12 {
+		t.loose = true // quicker to sort them all
+	}
+	for ; t.begun < last; t.begun++ {
 		e := &t.edges[begin[t.begun]]
-		if e.y > y {
-			break
-		}
 		if e.end <= y {
 			continue
 		}
 		t.known, t.nextEnd = false, min(t.nextEnd, e.end)
 		q := sweepEdge{windEdge: *e, bottom: e.at(max(at, e.y))}
-		t.active = append(t.active, q)
-		if len(t.active) > 64 || t.loose {
-			t.loose = true
+		if t.loose {
+			t.active = append(t.active, q)
 			continue
 		}
-		j := len(t.active) - 1
-		for ; j > 0 && q.before(&t.active[j-1]); j-- {
-			t.active[j] = t.active[j-1]
+		j, n := 0, len(t.active)
+		for n > j {
+			if m := (j + n) / 2; q.before(&t.active[m]) {
+				n = m
+			} else {
+				j = m + 1
+			}
 		}
-		t.active[j] = q
+		t.active = slices.Insert(t.active, j, q)
 	}
 }
 

@@ -55,18 +55,44 @@ type parteTrazado struct {
 }
 
 type grabacion struct {
-	cmds     []cmdGrab
-	peso     int              // octetos, más o menos
-	entregar func(*grabacion) // ver pesar
+	cmds []cmdGrab
+	peso int // octetos que sujeta, más o menos
+	// Las coberturas contadas de las que comparten muchos comandos: las de los recortes y las máscaras.
+	vistas   map[*Cobertura]struct{}
+	entregar func(*grabacion) // ver apuntar
 }
 
-// pesar cuenta n octetos más, de lo último que se ha grabado. Cuando son muchos no se espera al final del trozo para dárselos al
-// ensamblador: de un trozo pueden salir GB, de grupos que ocupan toda la página o de geometría.
-func (g *grabacion) pesar(n int) {
-	if g.peso += n; g.entregar != nil && g.peso > maxGrabado/32 {
+const pesoCmd = 128 // el de un comando, sin lo que sujeta
+
+// apuntar graba c, que sujeta n octetos. Cuando ya son muchos no se espera al final del trozo para dárselos al ensamblador: de un
+// trozo pueden salir GB, de grupos que ocupan toda la página o de geometría.
+func (g *grabacion) apuntar(c cmdGrab, n int) {
+	g.cmds = append(g.cmds, c)
+	g.peso += n + pesoCmd
+	if g.llena(0) {
 		g.entregar(g)
-		g.cmds, g.peso = nil, 0
+		g.cmds, g.peso, g.vistas = nil, 0, nil
 	}
+}
+
+// llena dice si, con n octetos más, hay que entregar ya lo grabado.
+func (g *grabacion) llena(n int) bool {
+	return g.entregar != nil && g.peso+n > maxGrabado/32
+}
+
+// pesar da los octetos de c, la primera vez.
+func (g *grabacion) pesar(c *Cobertura) int {
+	if c == nil {
+		return 0
+	}
+	if _, ya := g.vistas[c]; ya {
+		return 0
+	}
+	if g.vistas == nil {
+		g.vistas = map[*Cobertura]struct{}{}
+	}
+	g.vistas[c] = struct{}{}
+	return 4 * len(c.A)
 }
 
 // cmdGrab: una cola de pintura o una operación directa sobre el lienzo.
