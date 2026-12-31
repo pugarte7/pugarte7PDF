@@ -74,6 +74,37 @@ func TestNestedPatternPoints(t *testing.T) {
 	}
 }
 
+// Where the cells of the inner pattern paint nothing, what the outer cell painted before shows.
+func TestNestedPatternGaps(t *testing.T) {
+	const side = 200
+	for name, outer := range map[string]string{
+		"one shape":  "1 0 0 rg 0 0 100 100 re f /Pattern cs /B scn 0 0 100 100 re f",
+		"two shapes": "1 0 0 rg 0 0 100 100 re f /Pattern cs /B scn 0 0 100 50 re f 0 50 100 50 re f",
+	} {
+		for _, size := range []float64{20, 5, 2.5, .25} { // units of an inner cell; an outer one has 40
+			got, _ := drawOf(t, side, "/Pattern << /A 5 0 R >>", nestedPage(outer, "0 .6 .2 rg 0 0 10 20 re f", size/2)...)
+			sum := 0.
+			for y := range side {
+				for x := range side {
+					stripe := 0.
+					for i := range 256 {
+						u, v := back((float64(x)+(float64(i%16)+.5)/16)*5, 1000-(float64(y)+(float64(i/16)+.5)/16)*5, 10, .4, 100)
+						if u, _ = back(u, v, 25, size/8, 20); u < 10 {
+							stripe += 1. / 256
+						}
+					}
+					for k, c := range [3]float64{255 * (1 - stripe), 153 * stripe, 51 * stripe} {
+						sum += math.Abs(float64(got[3*(y*side+x)+k]) - c)
+					}
+				}
+			}
+			if mean := sum / (3 * side * side); mean > 6 {
+				t.Errorf("%s, inner cells of %g units: %.1f levels away from the mean of the points", name, size, mean)
+			}
+		}
+	}
+}
+
 // Cells that are too small for the points give their mean colour: what shows of each shape.
 func TestNestedPatternMean(t *testing.T) {
 	const cell = "0 .6 .2 rg 0 0 20 20 re f 0 g 5 5 10 10 re f 1 g 10 5 10 10 re f"

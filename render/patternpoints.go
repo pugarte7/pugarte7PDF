@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"gopdf/pdf"
 )
@@ -55,8 +56,9 @@ type cellShapes struct {
 	mean     [4]float64 // premultiplied
 	meanOk   bool
 
-	mu  sync.Mutex
-	top map[Matriz]*cellNode // by where the pattern is on the device
+	mu   sync.Mutex
+	top  map[Matriz]*cellNode // by where the pattern is on the device
+	full atomic.Int32         // 1 if it leaves nothing unpainted, -1 if it does, 0 if nobody has asked (see opaque)
 }
 
 // cellShape is a filled outline with a colour or another pattern.
@@ -480,6 +482,41 @@ func (c *cellShapes) makeArea() {
 	}
 }
 
+// opaque says whether c leaves nothing unpainted, with all the patterns inside it.
+func (it *Interprete) opaque(c *cellShapes) bool {
+	if known := c.full.Load(); known != 0 {
+		return known > 0
+	}
+	seen := map[*cellShapes]bool{c: true}
+	for left := []*cellShapes{c}; len(left) > 0; {
+		d := left[len(left)-1]
+		left = left[:len(left)-1]
+		d.onceArea.Do(d.makeArea)
+		sum := 0.0
+		for n := range d.shapes {
+			sum += d.area[n]
+			if col := &d.shapes[n].col; col.Patron != nil && d.area[n] > 0 {
+				in := it.shapesOf(col.Patron, col)
+				if in == nil {
+					c.full.Store(-1)
+					return false
+				} else if !seen[in] {
+					seen[in], left = true, append(left, in)
+				}
+			}
+		}
+		if sum < 1-1e-6 {
+			c.full.Store(-1)
+			return false
+		}
+	}
+	c.full.Store(1)
+	return true
+}
+
+// hides says whether the shape n of c, filled with the cell in, hides what is under it: tiles and areas take it for granted.
+func (it *Interprete) hides(n int, in *cellShapes) bool { return n == 0 || it.opaque(in) }
+
 // meanColor gives the mean colour of a cell, premultiplied, with all the patterns inside it.
 func (it *Interprete) meanColor(c *cellShapes) ([4]float64, bool) {
 	c.onceMean.Do(func() {
@@ -503,7 +540,7 @@ func (it *Interprete) meanColor(c *cellShapes) ([4]float64, bool) {
 						continue
 					}
 					in := it.shapesOf(s.col.Patron, &s.col)
-					if in == nil {
+					if in == nil || !it.hides(n, in) {
 						return
 					}
 					left += w
@@ -579,7 +616,7 @@ func (b *nodeBuilder) node(c *cellShapes, d Matriz) *cellNode {
 			continue
 		}
 		in := b.it.shapesOf(col.Patron, col)
-		if in == nil {
+		if in == nil || !b.it.hides(i, in) {
 			return nil
 		}
 		m := col.Patron.M.Mul(col.Patron.Base)
