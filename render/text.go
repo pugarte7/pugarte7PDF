@@ -72,6 +72,7 @@ type Tipo struct {
 	anchosCID *byCID[float64]
 	de14      bool        // es una de las 14 estándar: se dibuja con su forma aunque /Widths diga otra cosa
 	susti     bool        // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
+	deSis     bool        // sustituida por una del sistema, no por una Go
 	aUnic     aUnicode    // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
 	mismoGid  bool        // sustituida por la del mismo nombre: sin /ToUnicode, los CID son sus glifos
 	coleccion string      // Type0 sin incrustar: la de sus CID (ver prepararAsia)
@@ -340,7 +341,7 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	}
 	e := estiloDe(base, flags)
 	if s := fuenteSustituta(base, e); s != nil {
-		f.sf = s.sf
+		f.sf, f.deSis = s.sf, true
 		if e.familia == "symbol" || e.familia == "dingbats" || s.cmaps.simbolos != nil && s.cmaps.unicode == nil {
 			f.cmaps, f.propia = s.cmaps, true
 		}
@@ -551,6 +552,18 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			f.anchos[code] = notdef
 			if g := f.gidProg[code]; g != 0 {
 				_, f.anchos[code] = f.prog.contorno(g)
+			}
+		}
+	}
+	// Una del sistema que no mide lo que la estándar que se le parece lleva sus propios anchos.
+	if t := metricaEstandar(base); len(f.anchos) == 0 && f.deSis && t != nil && !f.sf.mide(t) {
+		em := float64(f.sf.upem) / 1000
+		if f.falta == 0 {
+			f.falta = f.sf.avance(f.sf.cmaps.runa(' ')) / em
+		}
+		for code, g := range f.gid {
+			if g != 0 {
+				f.anchos[code] = f.sf.avance(g) / em
 			}
 		}
 	}

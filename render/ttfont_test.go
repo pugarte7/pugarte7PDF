@@ -431,6 +431,15 @@ func TestSystemFontByGlyph(t *testing.T) {
 	}
 }
 
+// Without /Widths, a font of the system that does not measure what Helvetica or Times do is set with its own advances, and what
+// it lacks leaves a space.
+func TestSystemFontWidths(t *testing.T) {
+	systemFont(t, "testsans", bars(10).with("cmap", cmapTable(subtable{3, 1, format4(map[int]int{'A': 1, 'B': 2})})))
+	if got := barsWith(t, [][2]string{{"<< /Type /Font /Subtype /TrueType /BaseFont /TestSans /Encoding /WinAnsiEncoding >>", ""}}, "A", "AB", "ACB"); got != "1 1+7 1+12" {
+		t.Errorf("%s, want 1 1+7 1+12", got)
+	}
+}
+
 func TestStyleByName(t *testing.T) {
 	for name, want := range map[string]string{"DejaVuSansMono": "courier", "MonotypeCorsiva": "arial", "AAAAAA+MonotypeCorsiva": "arial", "CourierNewPSMT": "courier"} {
 		if got := estiloDe(name, 32).familia; got != want {

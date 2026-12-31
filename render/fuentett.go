@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/binary"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -174,6 +175,16 @@ func (t tablasTT) medidas(g int) (av, margen int, hay bool) {
 func (f *truetype) avance(g int) float64 {
 	av, _, _ := f.t.medidas(g)
 	return float64(av)
+}
+
+// mide dice si la fuente tiene los anchos t, los de una de las 14 estándar.
+func (f *truetype) mide(t *[256]uint16) bool {
+	for _, c := range "Mn" {
+		if math.Abs(f.avance(f.cmaps.runa(c))/float64(f.upem)*1000-float64(t[c])) > 2 {
+			return false
+		}
+	}
+	return true
 }
 
 // contorno da el glifo g a esas escalas por unidad de la fuente; vacío si está roto.
