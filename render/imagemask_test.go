@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"testing"
@@ -170,5 +171,73 @@ func TestImageMaskMemory(t *testing.T) {
 			t.Errorf("%s: %d MB, no more than %d expected", c.name, used, c.megabyte)
 		}
 		d.Cerrar()
+	}
+}
+
+// chess gives w x h samples, alternately a and b, in blocks of n x n.
+func chess(w, h, n int, a, b string) string {
+	var s strings.Builder
+	for i := range w * h {
+		if (i%w/n+i/w/n)%2 == 0 {
+			s.WriteString(a)
+		} else {
+			s.WriteString(b)
+		}
+	}
+	return s.String()
+}
+
+// The samples of an image and those of its mask do not have to match: each one keeps its own place.
+func TestMaskSamplesInTheirPlace(t *testing.T) {
+	const dict = "/Type /XObject /Subtype /Image /BitsPerComponent 8 /Width %d /Height %d "
+	for _, c := range [][5]int{{4, 4, 1, 5, 5}, {5, 5, 1, 4, 4}, {3, 7, 1, 7, 3}, {600, 600, 200, 5, 7}, {600, 4, 150, 7, 7}} {
+		w, h, n, mw, mh := c[0], c[1], c[2], c[3], c[4]
+		nh := min(n, h)
+		if h < n {
+			nh = 1
+		}
+		var colours strings.Builder
+		for y := range h {
+			colours.WriteString(chess(w, 1, n, []string{"\xff\x00\x00", "\x00\x00\xff"}[y/nh%2], []string{"\x00\x00\xff", "\xff\x00\x00"}[y/nh%2]))
+		}
+		for _, turn := range []Matriz{{1000, 0, 0, 1000, 0, 0}, {0, 1000, -1000, 0, 1000, 0}, {-1000, 0, 0, -1000, 1000, 1000}} {
+			inv, _ := turn.Inversa()
+			_, at := drawOf(t, 200, "/XObject << /I 5 0 R >>",
+				[2]string{"", fmt.Sprintf("%g %g %g %g %g %g cm /I Do", turn[0], turn[1], turn[2], turn[3], turn[4], turn[5])},
+				[2]string{fmt.Sprintf(dict, w, h) + "/ColorSpace /DeviceRGB /SMask 6 0 R", colours.String()},
+				[2]string{fmt.Sprintf(dict, mw, mh) + "/ColorSpace /DeviceGray", chess(mw, mh, 1, "\xff", "\x66")})
+			bad := 0
+			for i := range 40 * 40 {
+				x, y := i%40*25+12, i/40*25+12
+				u, v := inv.Aplicar(float64(x), float64(y))
+				odd := func(nx, ny int) (odd, border bool) {
+					a, b := u*float64(nx), (1-v)*float64(ny)
+					for _, f := range []float64{a, b} {
+						border = border || math.Abs(f-math.Round(f)) < .06
+					}
+					return (int(a)+int(b))%2 == 1, border
+				}
+				blue, border := odd(w/n, h/nh)
+				faint, border2 := odd(mw, mh)
+				if border || border2 {
+					continue
+				}
+				want := [3]int{255, 0, 0}
+				if blue {
+					want = [3]int{0, 0, 255}
+				}
+				for k := range want {
+					if faint {
+						want[k] = 255 - (255-want[k])*2/5
+					}
+				}
+				if !pareceA(at(x, y), want) {
+					bad++
+				}
+			}
+			if bad > 0 {
+				t.Errorf("%v, %v: %d points of another colour", c, turn, bad)
+			}
+		}
 	}
 }
