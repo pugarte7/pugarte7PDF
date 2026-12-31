@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
+	"weak"
 
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/gofont/gobolditalic"
@@ -117,6 +118,7 @@ type Tipo struct {
 	usada
 	rapidos  [256]atomic.Pointer[glifoRapido] // los últimos, por código (ver glifoDe)
 	tipo     int                              // 0 simple, 1 Type0, 3 Type3
+	trae     *incrustado
 	sf       *truetype
 	prog     *programaFuente // CFF o Type 1 incrustado
 	cmaps    *cmapsTT        // las cmap de una TrueType u OpenType incrustada
@@ -320,7 +322,8 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 				f.vert = cidVertical(d, cid["W2"])
 			}
 			fdesc := d.Dic(cid["FontDescriptor"])
-			f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
+			f.trae = fuenteIncrustada(d, fdesc)
+			f.sf, f.prog, f.cmaps = f.trae.sf, f.trae.prog, f.trae.cmaps
 			switch m := d.Resolver(cid["CIDToGIDMap"]).(type) {
 			case *pdf.Stream:
 				b, _ := pdf.DecodificarHasta(m, d, 2*(maxCID+1))
@@ -333,7 +336,9 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			}
 			// Una CIDFontType2 da números de glifo, también con contornos CFF. Los de un CFF suelto, si trae /CIDToGIDMap.
 			if f.prog != nil && d.Nombre(cid["Subtype"]) == "CIDFontType2" && (f.cmaps != nil || f.cidGid != nil) {
-				f.prog.cids = nil
+				p := *f.prog
+				p.cids = nil
+				f.prog = &p
 			}
 		}
 		f.prepararAsia(d, cid, base)
@@ -373,7 +378,8 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		}
 	default:
 		fdesc := d.Dic(fd["FontDescriptor"])
-		f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
+		f.trae = fuenteIncrustada(d, fdesc)
+		f.sf, f.prog, f.cmaps = f.trae.sf, f.trae.prog, f.trae.cmaps
 		if f.sf == nil && f.prog == nil {
 			f.sustituir(d, fd, base)
 			f.de14 = sub == "Type1" && (anchosEstandar[base] != [256]uint16{} || strings.HasPrefix(base, "Courier"))
@@ -412,43 +418,77 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	f.sf = fuenteGoPara(base)
 }
 
-// fuenteIncrustada lee el programa de fuente del descriptor: TrueType; CFF, solo o en una OpenType; o Type 1.
-func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*truetype, *programaFuente, *cmapsTT) {
-	if fdesc == nil {
-		return nil, nil, nil
+// incrustado: el programa que trae una fuente, ya abierto: TrueType, o CFF o Type 1. Es de todas las que traen el mismo stream y no
+// cambia.
+type incrustado struct {
+	sf    *truetype
+	prog  *programaFuente
+	cmaps *cmapsTT
+}
+
+// En pdf.Doc.Aparte, el de cada stream mientras lo tenga alguna fuente.
+type (
+	claveIncrustado struct{ s *pdf.Stream }
+	unIncrustado    struct {
+		mu sync.Mutex
+		p  weak.Pointer[incrustado]
 	}
+)
+
+func (u *unIncrustado) abrir(d *pdf.Doc, s *pdf.Stream) *incrustado {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	p := u.p.Value()
+	if p == nil {
+		p = abrirIncrustado(d, s)
+		u.p = weak.Make(p)
+	}
+	return p
+}
+
+// fuenteIncrustada da el programa de fuente del descriptor, vacío si no lo trae o no se entiende.
+func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) *incrustado {
 	for _, k := range []pdf.Name{"FontFile2", "FontFile3", "FontFile"} {
 		s := d.Str(fdesc[k])
 		if s == nil {
 			continue
 		}
-		b, err := leerPrograma(d, s)
-		if err != nil || len(b) == 0 {
-			continue
-		}
-		// Por su contenido, no por la clave: hay ficheros con un CFF en FontFile, o una TrueType en FontFile3.
-		var p *programaFuente
-		var cmaps *cmapsTT
-		if bytes.HasPrefix(b, []byte("%!")) || b[0] == 0x80 {
-			p, err = leerType1(b)
-		} else if p, cmaps = abrirOpenTypeCFF(b); p == nil {
-			if bytes.HasPrefix(b, []byte("OTTO")) { // un CFF que no se ha podido leer, que no lo siga sfnt: no tiene límites
-				b = append([]byte{0, 1, 0, 0}, b[4:]...)
-			}
-			if f, cm := abrirTrueType(b, &d.PasosFuentes); f != nil {
-				f.ocupa += len(b)
-				return f, nil, cm
-			}
-			if p, err = leerCFF(b); err != nil {
-				p, err = leerType1(b)
-			}
-		}
-		if err == nil {
-			p.ocupa, p.pasos = len(b), &d.PasosFuentes
-			return nil, p, cmaps
+		u := porDocumento(d, claveIncrustado{s}, func() *unIncrustado { return new(unIncrustado) })
+		if p := u.abrir(d, s); p.sf != nil || p.prog != nil {
+			return p
 		}
 	}
-	return nil, nil, nil
+	return &incrustado{}
+}
+
+// abrirIncrustado lee un programa de fuente: TrueType; CFF, solo o en una OpenType; o Type 1.
+func abrirIncrustado(d *pdf.Doc, s *pdf.Stream) *incrustado {
+	b, err := leerPrograma(d, s)
+	if err != nil || len(b) == 0 {
+		return &incrustado{}
+	}
+	// Por su contenido, no por la clave: hay ficheros con un CFF en FontFile, o una TrueType en FontFile3.
+	var p *programaFuente
+	var cmaps *cmapsTT
+	if bytes.HasPrefix(b, []byte("%!")) || b[0] == 0x80 {
+		p, err = leerType1(b)
+	} else if p, cmaps = abrirOpenTypeCFF(b); p == nil {
+		if bytes.HasPrefix(b, []byte("OTTO")) { // un CFF que no se ha podido leer, que no lo siga sfnt: no tiene límites
+			b = append([]byte{0, 1, 0, 0}, b[4:]...)
+		}
+		if f, cm := abrirTrueType(b, &d.PasosFuentes); f != nil {
+			f.ocupa += len(b)
+			return &incrustado{f, nil, cm}
+		}
+		if p, err = leerCFF(b); err != nil {
+			p, err = leerType1(b)
+		}
+	}
+	if err != nil {
+		return &incrustado{}
+	}
+	p.ocupa, p.pasos = len(b), &d.PasosFuentes
+	return &incrustado{nil, p, cmaps}
 }
 
 // maxCID: un CID tiene 16 bits.

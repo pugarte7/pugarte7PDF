@@ -192,7 +192,8 @@ func leerCFF(b []byte) (*programaFuente, error) {
 		return nil, err
 	}
 	top := dicCFF(tops[0])
-	p := &programaFuente{gsubrs: gsubrs, nombres: map[string]int{}, matriz: milesimas}
+	p := nuevoPrograma()
+	p.gsubrs = gsubrs
 	if v := top[1207]; len(v) == 6 {
 		p.matriz = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 	}

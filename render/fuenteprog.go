@@ -21,12 +21,12 @@ type programaFuente struct {
 	ocupa   int            // octetos del programa, si va incrustado
 	// Type 2 (CFF)
 	gsubrs  [][]byte
-	fdSubrs [][][]byte   // subrutinas locales de cada FD (CFF CID)
-	fdMat   []Matriz     // matriz de glifo a em de cada FD (CFF CID)
-	runas   map[rune]int // carácter -> glifo (ver glifoRuna)
-	fdSel   []uint8      // FD de cada glifo (CFF CID)
-	defW    []float64    // defaultWidthX de cada FD (o del único Private)
-	nomW    []float64    // nominalWidthX
+	fdSubrs [][][]byte          // subrutinas locales de cada FD (CFF CID)
+	fdMat   []Matriz            // matriz de glifo a em de cada FD (CFF CID)
+	runas   func() map[rune]int // carácter -> glifo (ver glifoRuna)
+	fdSel   []uint8             // FD de cada glifo (CFF CID)
+	defW    []float64           // defaultWidthX de cada FD (o del único Private)
+	nomW    []float64           // nominalWidthX
 	esCID   bool
 	cids    []int32       // CID de cada glifo (CFF CID); nil si el CID es el número del glifo
 	deCID   map[int32]int // glifo de cada CID; nil si van en orden
@@ -49,20 +49,26 @@ func (p *programaFuente) glifoRuna(r rune) int {
 	if r == 0 {
 		return 0
 	}
-	if p.runas == nil {
-		p.runas = map[rune]int{}
+	return p.runas()[r]
+}
+
+func nuevoPrograma() *programaFuente {
+	p := &programaFuente{nombres: map[string]int{}, matriz: milesimas}
+	p.runas = sync.OnceValue(func() map[rune]int {
+		m := map[rune]int{}
 		for n, g := range p.nombres {
 			if strings.IndexByte(n, '.') >= 0 {
 				continue
 			}
 			if x := runaDeNombre(n); x != 0 {
-				if h, ya := p.runas[x]; !ya || g < h {
-					p.runas[x] = g
+				if h, ya := m[x]; !ya || g < h {
+					m[x] = g
 				}
 			}
 		}
-	}
-	return p.runas[r]
+		return m
+	})
+	return p
 }
 
 // glifoCID: glifo de un CID en una fuente Type0.
