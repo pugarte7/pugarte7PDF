@@ -64,8 +64,16 @@ var waysObjects = func() [][2]string {
 	}
 }()
 
+// waysDoc makes a page with that content. After a line %%OBJECT n comes another one for the stream n.
 func waysDoc(t testing.TB, content string) (*pdf.Doc, *pdf.Pagina) {
 	t.Helper()
+	parts := strings.Split(content, "%%OBJECT ")
+	content = parts[0]
+	others := map[string]string{}
+	for _, p := range parts[1:] {
+		n, c, _ := strings.Cut(p, "\n")
+		others[n] = c
+	}
 	var b bytes.Buffer
 	var at []int
 	add := func(o [2]string) {
@@ -81,7 +89,10 @@ func waysDoc(t testing.TB, content string) (*pdf.Doc, *pdf.Pagina) {
 	add([2]string{"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"})
 	add([2]string{"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000 1000] /Contents 4 0 R /Resources 5 0 R >>"})
 	add([2]string{"", content + "\n"})
-	for _, o := range waysObjects {
+	for i, o := range waysObjects {
+		if c := others[strconv.Itoa(5+i)]; c != "" && o[1] != "" {
+			o[1] = c
+		}
 		add(o)
 	}
 	x := b.Len()
@@ -130,7 +141,8 @@ func (w way) draw(t testing.TB, content string, side int) []byte {
 	if w.late > 0 {
 		lateDepth = w.late - 1
 	}
-	d, p := waysDoc(t, content+"%"+strings.Repeat("-", minContenidoSaltos)) // long enough to be skipped over in bands
+	padding := "%" + strings.Repeat("-", minContenidoSaltos) + "\n" // long enough to be skipped over in bands
+	d, p := waysDoc(t, strings.ReplaceAll(content, "%%OBJECT ", padding+"%%OBJECT ")+padding)
 	defer d.Cerrar()
 	return DibujarPagina(d, p, side, side, NuevasCaches())
 }
@@ -139,9 +151,23 @@ func (w way) String() string {
 	return fmt.Sprintf("piece %d, limit %d, band %d, late %d", w.piece, w.limit, w.band, w.late)
 }
 
-// randomPage gives a content with something of everything, also wrong, a token per line so that it can be cut anywhere.
+// randomPage gives a page with something of everything, that now and then gives other contents to its forms, cells and glyphs.
 func randomPage(r *rand.Rand, n int) string {
 	var b strings.Builder
+	randomContent(r, &b, n)
+	for range r.IntN(5) {
+		o := []int{7, 8, 10, 12, 13, 14, 17, 20, 22, 23}[r.IntN(10)]
+		fmt.Fprintf(&b, "%%%%OBJECT %d\n", o)
+		if o < 10 {
+			b.WriteString([]string{"8\n0\nd0\n", "8\n0\n0\n0\n8\n8\nd1\n"}[r.IntN(2)] + ".01\n0\n0\n.01\n0\n0\ncm\n")
+		}
+		randomContent(r, &b, 1+r.IntN(15))
+	}
+	return b.String()
+}
+
+// randomContent writes n things, some of them wrong, a token per line so that it can be cut anywhere.
+func randomContent(r *rand.Rand, b *strings.Builder, n int) {
 	x := func() string {
 		if r.IntN(3) == 0 {
 			return fmt.Sprintf("%.2f", r.Float64()*1040-20)
@@ -224,7 +250,6 @@ func randomPage(r *rand.Rand, n int) string {
 			b.WriteString(pick("% a comment (q\n", "1\n2\n", "(a)\n", "<<\n/A\n[1\n2]\n>>\n", "<6162\n63>\n", "nada\n", "1.2.3\n--4\n", "/N\n/M\nDP\n", "]\n>\n"))
 		}
 	}
-	return b.String()
 }
 
 // unlike says how two drawings differ.
@@ -249,12 +274,18 @@ var waysCases = []struct{ name, content string }{
 	{"cells and then another colour", "/P2 scn 329 89 m 853 512 l 721 939 l f 0 .3 .8 rg"},
 	{"nested states and a clip", "100 100 m 900 200 l 500 900 l h W n 0 0 q q Q 300 100 m 600 900 l 100 500 l h W n Q .5 g 0 0 1000 1000 re f"},
 	{"glyphs out of their boxes", "/Half gs BT /F3 139 Tf 179 305.96 Td (cac) Tj -50 0 Td (aca) Tj ET"},
+	{"glyph with a fixed colour", "/F3 500 Tf (b) Tj %%OBJECT 8 8 0 0 -2 7 7 d1 1 0 0 rg 0 0 5 5 re f 0 G 0 1 0 RG 5 5 2 2 re B"},
+}
+
+// tokenPerLine leaves the content ready to be cut after each token.
+func tokenPerLine(content string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(content, " ", "\n"), "%%OBJECT\n", "%%OBJECT ") + "\n"
 }
 
 func TestSameInAllWays(t *testing.T) {
 	for _, c := range waysCases {
 		t.Run(c.name, func(t *testing.T) {
-			content := strings.ReplaceAll(c.content, " ", "\n") + "\n"
+			content := tokenPerLine(c.content)
 			for _, side := range []int{100, 300} {
 				want := way{}.draw(t, content, side)
 				for _, w := range []way{{piece: 7}, {piece: 9}, {piece: 23}, {piece: 63}, {piece: 90}, {piece: 400}, {band: 16}, {band: 19}, {band: 48}, {late: 1}} {
