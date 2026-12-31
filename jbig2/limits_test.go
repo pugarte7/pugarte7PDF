@@ -179,6 +179,30 @@ func TestHugePage(t *testing.T) {
 	}
 }
 
+// A region that says that it is far taller than its page, for a damaged bit or because it is a lie, draws the rows of the page.
+func TestTallRegion(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	m := dibujo(r, 150, 60)
+	c := nuevoCod()
+	c.generica(m, 0, false, plantillas[0].ats, make([]uint8, 1<<16), nil)
+	for _, height := range []int{60, 1 << 17, 1 << 30} {
+		for _, page := range []int{60, 0xFFFFFFFF} {
+			f := &fichero{}
+			f.pagina(1, 150, page, false, 60)
+			f.segmento(2, 38, nil, append(conAT(append(cabRegion(150, height, 0, 0, opO), 0), plantillas[0].ats), c.fin()...))
+			im, _ := Decodificar(f.b, nil, 150, 60)
+			if im == nil || im.H != 60 {
+				t.Fatalf("height %d, page %d: no page", height, page)
+			}
+			for y := range im.H {
+				if word(im, y, 0) != m.fila(y)[0] {
+					t.Fatalf("height %d, page %d: row %d is %x, want %x", height, page, y, word(im, y, 0), m.fila(y)[0])
+				}
+			}
+		}
+	}
+}
+
 // The bitmaps that an image has at once are bounded by its own size: a few bytes can ask for far larger ones, or for many.
 func TestLiveBitmaps(t *testing.T) {
 	const w, h = 4960, 7016 // an A4 at 600 dpi
