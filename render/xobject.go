@@ -51,7 +51,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		h.vivos += octetosPix * dest.R.W() * dest.R.H()
 	}
 	h.txt.tm, h.txt.tlm = Identidad, Identidad
-	h.enGlifo = it.enGlifo
+	h.enGlifo, h.velado = it.enGlifo, it.velado
 	if it.puntos > 0 {
 		h.covs = it.covs // en un azulejo, lo de dentro de los grupos acaba también con él
 	}
@@ -250,6 +250,10 @@ func (it *Interprete) formulario(s *pdf.Stream) {
 	}
 	if it.repite() && !it.gastar(int64(min(lim.W()*lim.H(), 1<<20)/16)) {
 		return
+	}
+	if !it.velado && (it.gs.AlfaR < 1 || it.gs.Modo != FNormal || it.gs.Mascara != nil) {
+		it.velado = true
+		defer func() { it.velado = false }()
 	}
 	if it.soloCopias {
 		if it.previas.sobran.Load() || conCopia && it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
@@ -480,16 +484,6 @@ func (m *memoMascaras) soltar() {
 	m.hechas, m.octetos = nil, 0
 }
 
-// sinNada: un contenido con nada más que q, Q y blancos.
-func sinNada(b []byte) bool {
-	for _, c := range b {
-		if c != 'q' && c != 'Q' && !pdf.EsBlanco(c) {
-			return false
-		}
-	}
-	return true
-}
-
 // dibujarMascara dibuja el grupo de sm y lo pasa a opacidades.
 func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	d := it.doc
@@ -506,15 +500,12 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	var bc [3]float32
 	if lum {
 		esp := it.c.espacio(d, d.Dic(g.Dict["Group"])["CS"], it.recursos)
-		if v := d.Nums(sm["BC"]); len(v) > 0 {
+		if v := numsHasta(d, sm["BC"], maxNumerosFuncion); len(v) > 0 {
 			if esp != nil && len(v) >= esp.N() && esp.N() > 0 {
 				bc[0], bc[1], bc[2] = esp.RGB(v)
 			}
-		} else if _, ok := esp.(esCMYK); ok && sinNada(it.c.contenido(d, g)) {
-			// Sin /BC, el color inicial del espacio, que es el negro (11.6.5.2), también en CMYK. Pero hay programas que dejan
-			// máscaras con un grupo CMYK vacío, y los demás lectores no las aplican.
-			bc = [3]float32{1, 1, 1}
 		}
+		// Sin /BC, el color inicial del espacio, que es el negro (11.6.5.2): también en CMYK, y con el grupo vacío.
 	}
 	tr := it.c.funcion(d, sm["TR"])
 	if d.Nombre(sm["TR"]) == "Identity" || tr != nil && tr.NumSalidas() != 1 {
@@ -561,7 +552,7 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 			h.baseFija, h.puntos = &patrones, 0
 		}
 		h.gs.Estilo.fino = it.gs.Estilo.fino / float64(f)
-		h.lienzoVacio, h.soloForma, h.soloAlfa, h.colorFijo = !sobreFondo, false, false, false
+		h.lienzoVacio, h.velado, h.soloForma, h.soloAlfa, h.colorFijo = !sobreFondo, true, false, false, false
 		h.formulario(g)
 		l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
 		out := cov.A[(franja.Y0-r.Y0)*w:]
@@ -635,6 +626,8 @@ type heredado struct {
 	alfaForma  bool
 	fijo       bool // ver colorFijo
 	glifo      bool // ver enGlifo
+	velado     bool
+	transfer   *transferFunction
 }
 
 // huellaGuiones identifica unos guiones por lo que valen.
@@ -669,7 +662,7 @@ func (it *Interprete) heredado(s *pdf.Stream) heredado {
 	g, e := &it.gs, &it.gs.Estilo
 	h := heredado{espR: idEspacio(g.Relleno.Esp), espT: idEspacio(g.Trazo.Esp), r: [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b},
 		t: [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, estilo: [4]float64{e.Ancho, e.fino, e.Inglete, e.Fase}, cap: e.Cap, join: e.Join,
-		guiones: it.trabajo.huella(e.Guiones), texto: g.Texto, alfaForma: g.alfaForma, fijo: it.colorFijo, glifo: it.enGlifo}
+		guiones: it.trabajo.huella(e.Guiones), texto: g.Texto, alfaForma: g.alfaForma, fijo: it.colorFijo, glifo: it.enGlifo, velado: it.velado, transfer: g.transfer}
 	if it.doc.Dic(s.Dict["Resources"]) == nil {
 		h.recursos = reflect.ValueOf(it.recursos).Pointer()
 	}

@@ -83,6 +83,7 @@ type Estado struct {
 	Mascara    *Cobertura
 	apartadas  *opacidades // ver soloForma
 	Texto      EstadoTexto
+	transfer   *transferFunction // /TR o /TR2, si cambia algo
 }
 
 // Interprete ejecuta un stream de contenido sobre un lienzo.
@@ -100,6 +101,7 @@ type Interprete struct {
 	soloAlfa  bool        // sin modos de fusión: solo importa la opacidad (ver grupoFundido)
 	soloForma bool        // todo opaco, sin modos: solo importa la forma (ver exclusionforma.go)
 	vivos     int         // octetos de los lienzos de los grupos que tiene por encima, y del suyo (ver porFranjas)
+	velado    bool        // dentro de un grupo que no se pinta opaco (ver transfers)
 	puntos    int         // si no es cero, la página se dibuja punto a punto, con estos de lado por píxel (ver puntoapunto.go)
 	alDoble   bool        // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
 	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).
@@ -688,12 +690,19 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			} else {
 				var o any
 				if ops[len(ops)-1].t == tNombre {
-					o = pdf.Name(ops[len(ops)-1].s)
+					n := pdf.Name(ops[len(ops)-1].s)
+					if !it.c.hayEspacio(it.doc, n, it.recursos) {
+						return // sigue el color de antes, como en los demás lectores
+					}
+					o = n
 				} else {
 					o = ops[len(ops)-1].o
 				}
 				esp := it.c.espacio(it.doc, o, it.recursos)
 				col = Color{Esp: esp, C: esp.Inicial()}
+				if o == pdf.Name("DeviceCMYK") { // empieza en negro también con el que los recursos ponen en su lugar
+					col.C = esCMYK{}.Inicial()
+				}
 				if ops[len(ops)-1].t == tNombre {
 					u.nombre = append(u.nombre[:0], ops[len(ops)-1].s...)
 					u.esp, u.ini = esp, col.C
@@ -715,6 +724,11 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			col.Patron = it.patron(pdf.Name(ops[len(ops)-1].s))
 			ops = ops[:len(ops)-1]
 			if pe, ok := col.Esp.(esPatron); ok && pe.base != nil {
+				if p := col.Patron; p != nil && sinColor(pe.base) {
+					if pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"])); p.Tipo == 1 && pt == 2 {
+						col.Patron = nil // sus celdas no dejan nada
+					}
+				}
 				v := []float64{}
 				for _, o := range ops {
 					if o.t == tNum {
@@ -1445,8 +1459,7 @@ func (it *Interprete) pintarPunto(f *formaPunto, x, y float64) bool {
 	if it.gs.AlfaT <= 0 {
 		return true
 	}
-	c := &it.gs.Trazo
-	return it.dest.encolarPunto(r, f, x, y, Solida{c.r, c.g, c.b}, it.gs.AlfaT)
+	return it.dest.encolarPunto(r, f, x, y, it.solid(&it.gs.Trazo), it.gs.AlfaT)
 }
 
 func (it *Interprete) trazarAparte(lim, caja IRect) bool {
@@ -1551,10 +1564,11 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 			}
 			return
 		}
+		f = it.transferredPattern(f, col)
 	} else if sinColor(col.Esp) {
 		return
 	} else {
-		f = Solida{col.r, col.g, col.b}
+		f = it.solid(col)
 	}
 	p := it.pintura(f, alfa)
 	p.Forma = forma
@@ -1699,6 +1713,10 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 			gs.Modo = it.c.modoFusion(d, v)
 		case "AIS":
 			gs.alfaForma, _ = d.Resolver(v).(bool)
+		case "TR", "TR2":
+			if k == "TR2" || ext["TR2"] == nil {
+				gs.transfer = it.c.transfer(d, v)
+			}
 		case "SMask":
 			if d.Nombre(v) == "None" {
 				gs.Mascara = nil
@@ -1780,7 +1798,7 @@ func (it *Interprete) pinturaEnCola(col *Color, caja IRect, siempre bool) (Solid
 	if gs.Modo != FNormal || gs.Mascara != nil || col.Patron != nil || sinColor(col.Esp) {
 		return Solida{}, nil, false
 	}
-	s := Solida{col.r, col.g, col.b}
+	s := it.solid(col)
 	if gs.Rec.esRect() || !siempre && gs.Rec.libre(caja) {
 		return s, nil, true
 	}
@@ -1797,7 +1815,7 @@ func (it *Interprete) pinturaEncolable(col *Color, caja IRect) (Solida, bool) {
 	if sinColor(col.Esp) {
 		return Solida{}, false
 	}
-	return Solida{col.r, col.g, col.b}, true
+	return it.solid(col), true
 }
 
 // convexoContiene dice si el trazado actual es un único polígono convexo que contiene el rectángulo r entero

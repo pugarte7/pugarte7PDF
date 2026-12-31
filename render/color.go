@@ -15,7 +15,9 @@ type EspacioColor interface {
 
 type esGray struct{}
 type esRGB struct{}
-type esCMYK struct{}
+type esCMYK struct {
+	deICC bool // está en lugar de un ICCBased
+}
 
 func (esGray) N() int { return 1 }
 func (esGray) RGB(c []float64) (float32, float32, float32) {
@@ -113,8 +115,8 @@ type claveCal struct {
 	w     [3]float64
 }
 
-// leerCal: gris y RGB calibrados (8.6.5.2 y 8.6.5.3). Son como un perfil ICC de curvas y matriz, con el blanco llevado
-// al de sRGB; si dan lo mismo que sRGB, se quedan en él.
+// leerCal: gris y RGB calibrados (8.6.5.2 y 8.6.5.3). Son como un perfil ICC de curvas y matriz; si dan lo mismo que sRGB,
+// se quedan en él.
 func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
 	var plano EspacioColor = esRGB{}
 	if n == 1 {
@@ -124,7 +126,7 @@ func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
 	if len(p) == 0 {
 		return plano
 	}
-	k := claveCal{n: n, gamma: [3]float64{1, 1, 1}, m: [9]float64{1, 0, 0, 0, 1, 0, 0, 0, 1}, w: [3]float64{0.9505, 1, 1.089}}
+	k := claveCal{n: n, gamma: [3]float64{1, 1, 1}, m: [9]float64{1, 0, 0, 0, 1, 0, 0, 0, 1}, w: blancoSRGB}
 	if n == 1 {
 		if g, ok := pdf.Num(d.Resolver(p["Gamma"])); ok {
 			k.gamma[0] = g
@@ -136,9 +138,7 @@ func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
 		if a := d.Nums(p["Matrix"]); len(a) >= 9 {
 			copy(k.m[:], a)
 		}
-		if w := d.Nums(p["WhitePoint"]); len(w) >= 3 && min(w[0], w[1], w[2]) > 0 {
-			copy(k.w[:], w)
-		}
+		k.w = leerBlanco(d, p)
 	}
 	for _, g := range k.gamma {
 		if !(g > 0) {
@@ -156,21 +156,70 @@ func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
 		}
 		e.curvas[i] = c
 	}
-	// A XYZ, el blanco al de sRGB, y de ahí a sRGB lineal.
-	aSRGB := [9]float64{3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570}
-	esc := [3]float64{0.9505 / k.w[0], 1 / k.w[1], 1.089 / k.w[2]}
+	x := xyzASRGB(k.w)
 	for i := range 3 {
-		for j := range 3 {
-			v := 0.0
-			for q := range 3 {
-				v += aSRGB[3*i+q] * esc[q] * k.m[3*j+q]
-			}
-			e.matriz[3*i+j] = float32(v)
+		for j := range 3 { // las columnas de la matriz de A, B y C a XYZ son filas en /Matrix
+			e.matriz[3*i+j] = float32(x[3*i]*k.m[3*j] + x[3*i+1]*k.m[3*j+1] + x[3*i+2]*k.m[3*j+2])
 		}
 	}
 	r := e.simple()
 	d.Aparte.Store(k, r)
 	return r
+}
+
+// limites: entre qué valores va la componente i de e, que es lo que da una imagen sin /Decode (tabla 90).
+func limites(e EspacioColor, i int) (float64, float64) {
+	switch e := e.(type) {
+	case esLab:
+		if i > 0 {
+			return e.rango[2*i-2], e.rango[2*i-1]
+		}
+		return 0, 100
+	case *esICC:
+		if e.lab {
+			return [...]float64{0, -128, -128}[i], [...]float64{100, 127, 127}[i]
+		}
+	case *esAcotado:
+		return e.rango[2*i], e.rango[2*i+1]
+	}
+	return 0, 1
+}
+
+// blancoSRGB: D65.
+var blancoSRGB = [3]float64{0.9505, 1, 1.089}
+
+// blancoD50: el de los perfiles ICC y el de un CIELab que no diga otro en un JPX.
+var blancoD50 = [3]float64{0.9642, 1, 0.8249}
+
+// bradford lleva de XYZ a la respuesta de los conos, donde se adapta un blanco a otro.
+var bradford = [9]float64{0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296}
+
+// xyzASRGB da la matriz de XYZ, con ese blanco, a sRGB lineal.
+func xyzASRGB(blanco [3]float64) [9]float64 {
+	aSRGB := [9]float64{3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570}
+	inversa := [9]float64{0.9869929, -0.1470543, 0.1599627, 0.4323053, 0.5183603, 0.0492912, -0.0085287, 0.0400428, 0.9684867}
+	de, a := por3x3(bradford, blanco), por3x3(bradford, blancoSRGB)
+	if min(de[0], de[1], de[2]) <= 0 {
+		return aSRGB // no es un blanco
+	}
+	var m [9]float64
+	for j := range 3 {
+		// La columna j: qué da cada eje de XYZ.
+		var x [3]float64
+		for i := range x {
+			x[i] = bradford[3*i+j] * a[i] / de[i]
+		}
+		x = por3x3(aSRGB, por3x3(inversa, x))
+		m[j], m[3+j], m[6+j] = x[0], x[1], x[2]
+	}
+	return m
+}
+
+func por3x3(m [9]float64, v [3]float64) (r [3]float64) {
+	for i := range r {
+		r[i] = m[3*i]*v[0] + m[3*i+1]*v[1] + m[3*i+2]*v[2]
+	}
+	return
 }
 
 func gammaSRGB(v float64) float32 {
@@ -180,13 +229,47 @@ func gammaSRGB(v float64) float32 {
 	}
 	return float32(1.055*math.Pow(v, 1/2.4) - 0.055)
 }
-func (esCMYK) Inicial() []float64 { return []float64{0, 0, 0, 1} }
+func (e esCMYK) Inicial() []float64 {
+	if e.deICC {
+		return make([]float64, 4)
+	}
+	return []float64{0, 0, 0, 1}
+}
 
-type esLab struct{ wp, rango []float64 }
+type esLab struct {
+	rango  [4]float64 // el de a* y el de b*
+	matriz [9]float64 // de X, Y y Z, cada uno respecto al del blanco, a sRGB lineal
+}
+
+func leerLab(d *pdf.Doc, o any) EspacioColor {
+	p := d.Dic(o)
+	e := esLab{rango: [4]float64{-100, 100, -100, 100}}
+	if r := numsHasta(d, p["Range"], 4); len(r) == 4 {
+		copy(e.rango[:], r)
+	}
+	return e.con(leerBlanco(d, p))
+}
+
+// con da el espacio con ese blanco.
+func (e esLab) con(blanco [3]float64) esLab {
+	e.matriz = xyzASRGB(blanco)
+	for i := range e.matriz {
+		e.matriz[i] *= blanco[i%3]
+	}
+	return e
+}
+
+// leerBlanco da el /WhitePoint de un espacio calibrado; si no vale, el de sRGB.
+func leerBlanco(d *pdf.Doc, p pdf.Dict) [3]float64 {
+	if w := numsHasta(d, p["WhitePoint"], 3); len(w) == 3 && min(w[0], w[1], w[2]) > 0 {
+		return [3]float64(w)
+	}
+	return blancoSRGB
+}
 
 func (esLab) N() int { return 3 }
 func (e esLab) RGB(c []float64) (float32, float32, float32) {
-	l, a, b := c[0], c[1], c[2]
+	l, a, b := recortar(c[0], 0, 100), recortar(c[1], e.rango[0], e.rango[1]), recortar(c[2], e.rango[2], e.rango[3])
 	fy := (l + 16) / 116
 	fx := fy + a/500
 	fz := fy - b/200
@@ -196,21 +279,11 @@ func (e esLab) RGB(c []float64) (float32, float32, float32) {
 		}
 		return 3 * (6.0 / 29) * (6.0 / 29) * (t - 4.0/29)
 	}
-	// El blanco del espacio es el blanco de sRGB (adaptación en XYZ).
-	x, y, z := 0.9505*g(fx), g(fy), 1.089*g(fz)
-	r := 3.2406*x - 1.5372*y - 0.4986*z
-	gg := -0.9689*x + 1.8758*y + 0.0415*z
-	bb := 0.0557*x - 0.2040*y + 1.0570*z
-	return gammaSRGB(r), gammaSRGB(gg), gammaSRGB(bb)
+	v := por3x3(e.matriz, [3]float64{g(fx), g(fy), g(fz)})
+	return gammaSRGB(v[0]), gammaSRGB(v[1]), gammaSRGB(v[2])
 }
-func (esLab) Inicial() []float64 { return []float64{0, 0, 0} }
-
-// rangos: el de a* y el de b*.
-func (e esLab) rangos() []float64 {
-	if len(e.rango) >= 4 {
-		return e.rango
-	}
-	return []float64{-100, 100, -100, 100}
+func (e esLab) Inicial() []float64 {
+	return []float64{0, recortar(0, e.rango[0], e.rango[1]), recortar(0, e.rango[2], e.rango[3])}
 }
 
 type esIndexado struct {
@@ -242,17 +315,11 @@ func (e *esIndexado) enBase(indice float64, comp []float64) {
 		i = int(min(math.Floor(indice+0.5), float64(max(e.hival, 0))))
 	}
 	for k := range comp {
-		comp[k] = 0
+		a, b := limites(e.base, k)
+		comp[k] = a
 		if p := i*len(comp) + k; p < len(e.tabla) {
-			comp[k] = float64(e.tabla[p]) / 255
+			comp[k] = a + float64(e.tabla[p])/255*(b-a)
 		}
-	}
-	if l, ok := e.base.(esLab); ok {
-		// Lab indexado: los bytes se escalan al rango.
-		r := l.rangos()
-		comp[0] *= 100
-		comp[1] = r[0] + comp[1]*(r[1]-r[0])
-		comp[2] = r[2] + comp[2]*(r[3]-r[2])
 	}
 }
 func (esIndexado) Inicial() []float64 { return []float64{0} }
@@ -269,6 +336,8 @@ func sinColor(e EspacioColor) bool {
 	switch e := e.(type) {
 	case esPatron:
 		return true
+	case *esIndexado:
+		return sinColor(e.base)
 	case *esSeparacion:
 		return e.ninguno
 	}
@@ -308,92 +377,100 @@ func (esPatron) N() int                                      { return 0 }
 func (esPatron) RGB(c []float64) (float32, float32, float32) { return 0, 0, 0 }
 func (esPatron) Inicial() []float64                          { return nil }
 
-// LeerEspacio interpreta un espacio de color (nombre o array), mirando los recursos si hace falta.
-func LeerEspacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
-	return leerEspacio(d, o, recursos, 0)
+// lectorEspacio lee un espacio de color y los que lleva dentro.
+type lectorEspacio struct {
+	c *Caches
+	d *pdf.Doc
+	// recursos: los espacios con nombre del contenido que lo usa, y entre ellos los que van en lugar de los de dispositivo.
+	recursos pdf.Dict
+	// nombres: dentro del array había nombres de los recursos.
+	nombres bool
 }
 
-func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
+// porOmision: los que unos recursos pueden poner en lugar de los de dispositivo (8.6.5.6).
+var porOmision = [...]pdf.Name{"DefaultGray", "DefaultRGB", "DefaultCMYK"}
+
+// dispositivo da el espacio de dispositivo e, o el que ponen en su lugar los recursos si vale para eso.
+func (l *lectorEspacio) dispositivo(e EspacioColor, nombre pdf.Name) EspacioColor {
+	o, ok := l.recursos[nombre]
+	if !ok {
+		return e
+	}
+	s := l.c.espacio(l.d, o, nil)
+	switch s.(type) {
+	case esLab, *esIndexado, esPatron:
+		return e
+	}
+	if s.N() != e.N() {
+		return e
+	}
+	return s
+}
+
+// nombrado busca el espacio que se llama n en los recursos. G, RGB y CMYK solo son abreviaturas en las imágenes en línea: si
+// los recursos tienen un espacio que se llame así, es ese.
+func (l *lectorEspacio) nombrado(n pdf.Name) (any, bool) {
+	switch n {
+	case "DeviceGray", "DeviceRGB", "DeviceCMYK", "Pattern":
+		return nil, false
+	}
+	o, ok := l.recursos[n]
+	return o, ok
+}
+
+func (l *lectorEspacio) leer(o any, prof int) EspacioColor {
 	if prof > 10 {
 		return esRGB{}
 	}
-	o = d.Resolver(o)
-	switch v := o.(type) {
+	d := l.d
+	switch v := d.Resolver(o).(type) {
 	case pdf.Name:
-		if v == "G" || v == "RGB" || v == "CMYK" { // ver Caches.espacio
-			if x, ok := d.Dic(recursos["ColorSpace"])[v]; ok {
-				return leerEspacio(d, x, nil, prof+1)
-			}
+		if x, ok := l.nombrado(v); ok {
+			l.nombres = true
+			return l.leer(x, prof+1)
 		}
 		switch v {
-		case "DeviceGray", "G", "CalGray":
-			return esGray{}
-		case "DeviceRGB", "RGB", "CalRGB":
-			return esRGB{}
+		case "DeviceGray", "G":
+			return l.dispositivo(esGray{}, "DefaultGray")
+		case "DeviceRGB", "RGB":
+			return l.dispositivo(esRGB{}, "DefaultRGB")
 		case "DeviceCMYK", "CMYK":
-			return esCMYK{}
+			return l.dispositivo(esCMYK{}, "DefaultCMYK")
+		case "CalRGB":
+			return esRGB{}
 		case "Pattern":
 			return esPatron{}
-		case "Indexed", "I":
-			return esGray{}
 		}
-		if recursos != nil {
-			if cs := d.Dic(recursos["ColorSpace"]); cs != nil {
-				if x, ok := cs[v]; ok {
-					return leerEspacio(d, x, nil, prof+1)
-				}
-			}
-		}
-		return esGray{}
 	case pdf.Array:
 		if len(v) == 0 {
 			return esGray{}
 		}
-		nombre := d.Nombre(v[0])
-		switch nombre {
+		switch nombre := d.Nombre(v[0]); nombre {
 		case "DeviceGray", "G":
-			return esGray{}
+			return l.dispositivo(esGray{}, "DefaultGray")
 		case "CalGray":
 			if len(v) > 1 {
 				return leerCal(d, v[1], 1)
 			}
-			return esGray{}
 		case "DeviceRGB", "RGB":
-			return esRGB{}
+			return l.dispositivo(esRGB{}, "DefaultRGB")
 		case "CalRGB":
 			if len(v) > 1 {
 				return leerCal(d, v[1], 3)
 			}
 			return esRGB{}
 		case "DeviceCMYK", "CMYK":
-			return esCMYK{}
+			return l.dispositivo(esCMYK{}, "DefaultCMYK")
 		case "Lab":
-			e := esLab{}
 			if len(v) > 1 {
-				p := d.Dic(v[1])
-				e.wp = d.Nums(p["WhitePoint"])
-				e.rango = d.Nums(p["Range"])
+				return leerLab(d, v[1])
 			}
-			return e
+			return leerLab(d, nil)
 		case "ICCBased":
 			if len(v) > 1 {
 				if s := d.Str(v[1]); s != nil {
-					n, _ := pdf.Int(d.Resolver(s.Dict["N"]))
-					if e := espacioICC(d, s, n); e != nil {
-						return e
-					}
-					if alt := s.Dict["Alternate"]; alt != nil && !(prof > 0 && d.Nombre(alt) == "") {
-						// Si no cuadra con /N (o se refiere a sí mismo), manda /N.
-						if e := leerEspacio(d, alt, recursos, prof+1); e.N() == n || n != 1 && n != 3 && n != 4 {
-							return e
-						}
-					}
-					switch n {
-					case 1:
-						return esGray{}
-					case 4:
-						return esCMYK{}
-					}
+					e := l.conPerfil(s, prof)
+					return deICC(e, numsHasta(d, s.Dict["Range"], 2*e.N()))
 				}
 			}
 			return esRGB{}
@@ -401,51 +478,66 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 			if len(v) < 4 {
 				return esGray{}
 			}
-			base := leerEspacio(d, v[1], recursos, prof+1)
+			base := l.leer(v[1], prof+1)
 			hi, _ := pdf.Int(d.Resolver(v[2]))
+			// La tabla se recuerda con el espacio: solo lo que se puede usar de ella.
+			hi = min(max(hi, 0), 255)
+			largo := (hi + 1) * base.N()
 			var tabla []byte
 			switch t := d.Resolver(v[3]).(type) {
 			case pdf.String:
-				tabla = []byte(t)
+				tabla = []byte(t[:min(len(t), largo)])
 			case *pdf.Stream:
-				tabla, _ = pdf.DecodificarAcotado(t, d)
+				tabla, _ = pdf.DecodificarHasta(t, d, largo)
 			}
 			return &esIndexado{base: base, hival: hi, tabla: tabla}
-		case "Separation":
+		case "Separation", "DeviceN":
 			if len(v) < 4 {
 				return esGray{}
 			}
-			e := &esSeparacion{n: 1, alt: leerEspacio(d, v[2], recursos, prof+1), f: LeerFuncion(d, v[3])}
-			if d.Nombre(v[1]) == "None" {
-				e.ninguno = true
+			tintas := []any{v[1]}
+			if nombre == "DeviceN" {
+				tintas = d.Arr(v[1])
 			}
-			if d.Nombre(v[1]) == "All" {
+			e := &esSeparacion{n: max(len(tintas), 1), alt: l.leer(v[2], prof+1), f: l.c.funcion(d, v[3]), ninguno: len(tintas) > 0}
+			for _, t := range tintas {
+				e.ninguno = e.ninguno && d.Nombre(t) == "None"
+			}
+			if nombre == "Separation" && d.Nombre(v[1]) == "All" {
 				e.alt = esGray{}
 				e.f = &funcInversa{}
 			}
 			return e
-		case "DeviceN":
-			if len(v) < 4 {
-				return esGray{}
-			}
-			n := len(d.Arr(v[1]))
-			if n == 0 {
-				n = 1
-			}
-			e := &esSeparacion{n: n, alt: leerEspacio(d, v[2], recursos, prof+1), f: LeerFuncion(d, v[3]), ninguno: true}
-			for _, t := range d.Arr(v[1]) {
-				e.ninguno = e.ninguno && d.Nombre(t) == "None"
-			}
-			e.ninguno = e.ninguno && len(d.Arr(v[1])) > 0
-			return e
 		case "Pattern":
 			if len(v) > 1 {
-				return esPatron{base: leerEspacio(d, v[1], recursos, prof+1)}
+				return esPatron{base: l.leer(v[1], prof+1)}
 			}
 			return esPatron{}
 		}
 	}
 	return esGray{}
+}
+
+// conPerfil da el espacio con que se pinta un ICCBased: el del perfil s o, si no se entiende, el alternativo o el de dispositivo.
+func (l *lectorEspacio) conPerfil(s *pdf.Stream, prof int) EspacioColor {
+	n, _ := pdf.Int(l.d.Resolver(s.Dict["N"]))
+	if e := l.c.espacioICC(l.d, s, n); e != nil {
+		return e
+	}
+	if alt := s.Dict["Alternate"]; alt != nil {
+		// Si no cuadra con /N (o se refiere a sí mismo), manda /N.
+		otro := lectorEspacio{c: l.c, d: l.d} // no es de los que cambian los recursos
+		if e := otro.leer(alt, prof+1); e.N() == n || n != 1 && n != 3 && n != 4 {
+			return e
+		}
+	}
+	switch n {
+	case 1:
+		return esGray{}
+	case 4:
+		return esCMYK{}
+	}
+	return esRGB{}
 }
 
 // funcInversa: 1 - x (para la separación /All).

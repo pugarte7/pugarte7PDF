@@ -64,6 +64,10 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	if img == nil {
 		return
 	}
+	if t := it.gs.transfer; t != nil && s.Dict["SMask"] != nil { // no es del todo opaca (11.7.5.2)
+		it.gs.transfer = nil
+		defer func() { it.gs.transfer = t }()
+	}
 	borde := ctm
 	if img.exacta && it.sinPareja(s) {
 		borde = bordeSuave(exacta, ctm, pix, it.pagina)
@@ -242,7 +246,8 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 		if it.gs.Relleno.Patron == nil && sinColor(it.gs.Relleno.Esp) {
 			return
 		}
-		f.col = [3]float32{it.gs.Relleno.r, it.gs.Relleno.g, it.gs.Relleno.b}
+		s := it.solid(&it.gs.Relleno)
+		f.col = [3]float32{s.R, s.G, s.B}
 		if it.gs.Relleno.Patron != nil {
 			// Máscara pintada con un patrón: se usa la máscara como cobertura.
 			mc := &Cobertura{R: cov.R, A: make([]float32, len(cov.A))}
@@ -258,6 +263,9 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 		}
 	}
 	p := it.pintura(f, it.gs.AlfaR)
+	if !img.mascara && it.transfers(&it.gs.Relleno) {
+		p.Fuente = &transferred{f, it.gs.transfer}
+	}
 	if p.Blanda = img.blanda; img.blanda && it.soloForma && !it.gs.alfaForma {
 		p.Fuente = Solida{}
 	}
@@ -480,6 +488,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if cso != nil {
 			esp = it.c.espacio(d, abreviaturaEspacio(cso), recursos)
 		}
+		if sinColor(esp) {
+			return nil
+		}
 	}
 	dec := d.Nums(get("Decode", "D"))
 	filtro, _ := d.UltimoFiltro(s)
@@ -618,12 +629,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if indexado {
 			dmin[c], dmax[c] = 0, maxv
 		} else {
-			dmin[c], dmax[c] = 0, 1
-			if l, ok := esp.(esLab); ok {
-				if dmax[c] = 100; c > 0 {
-					dmin[c], dmax[c] = l.rangos()[2*c-2], l.rangos()[2*c-1]
-				}
-			}
+			dmin[c], dmax[c] = limites(esp, c)
 		}
 		if len(dec) >= 2*c+2 {
 			dmin[c], dmax[c] = dec[2*c], dec[2*c+1]
@@ -669,6 +675,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	rapido := bpc == 8 && !indexado && (n == 3 || n == 1) && esDecodeNormal(dmin, dmax)
 	// Con un perfil ICC también: se reduce tal cual y se convierten los píxeles que salen.
 	icc, _ := esp.(*esICC)
+	if icc != nil && icc.lab {
+		icc = nil
+	}
 	if _, ok := esp.(esRGB); n == 3 && !ok && icc == nil {
 		rapido = false
 	}

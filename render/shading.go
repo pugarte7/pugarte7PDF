@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/bits"
 	"os"
-	"reflect"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -43,6 +43,9 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 	if s.Esp == nil || s.Esp.N() == 0 {
 		s.Esp = esRGB{}
 	}
+	if sinColor(s.Esp) {
+		return nil
+	}
 	if fo := dic["Function"]; fo != nil {
 		s.F = it.c.funcion(d, fo)
 		// Una función de tantas entradas como haga falta para el tipo; si no, el sombreado no vale.
@@ -54,8 +57,8 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 			return nil
 		}
 	}
-	s.Caja = d.Nums(dic["BBox"])
-	s.Fondo = d.Nums(dic["Background"])
+	s.Caja = numsHasta(d, dic["BBox"], 4)
+	s.Fondo = numsHasta(d, dic["Background"], s.Esp.N())
 	return s
 }
 
@@ -68,15 +71,25 @@ func (it *Interprete) sombreado(nombre pdf.Name) {
 		return
 	}
 	lim := it.limite()
+	var cov *Cobertura
 	if len(sh.Caja) >= 4 {
-		r := Rect{min(sh.Caja[0], sh.Caja[2]), min(sh.Caja[1], sh.Caja[3]), max(sh.Caja[0], sh.Caja[2]), max(sh.Caja[1], sh.Caja[3])}
-		lim = lim.Interseca(r.Transformar(it.gs.CTM).Pixeles())
+		r, m := Rect{min(sh.Caja[0], sh.Caja[2]), min(sh.Caja[1], sh.Caja[3]), max(sh.Caja[0], sh.Caja[2]), max(sh.Caja[1], sh.Caja[3])}, it.gs.CTM
+		lim = lim.Interseca(r.Transformar(m).Pixeles())
+		w, h := r.X1-r.X0, r.Y1-r.Y0
+		if recta := min(math.Abs(m[1])*w+math.Abs(m[2])*h, math.Abs(m[0])*w+math.Abs(m[3])*h); !(recta < 0.01) && !lim.Vacio() {
+			// Girada: no llega a todos los píxeles del rectángulo que la contiene.
+			l := NuevasLineas()
+			l.caja(r, m)
+			if cov = it.conRecorte(Rasterizar(l, lim, false)); cov == nil {
+				return
+			}
+			lim = cov.R
+		}
 	}
 	if lim.Vacio() {
 		return
 	}
-	var cov *Cobertura
-	if !it.gs.Rec.esRect() {
+	if cov == nil && !it.gs.Rec.esRect() {
 		cov = it.gs.Rec.cobertura().comoMascara()
 	}
 	it.pintarSombreado(sh, it.gs.CTM, lim, cov, it.gs.AlfaR, false)
@@ -98,14 +111,21 @@ func (it *Interprete) pintarSombreado(sh *Sombreado, ctm Matriz, lim IRect, cov 
 		if f == nil {
 			return
 		}
+		if it.transfers(&it.gs.Relleno) {
+			f = &transferred{f, it.gs.transfer}
+		}
 		it.dest.Componer(cov, lim, it.pintura(f, alfa))
 	case 4, 5, 6, 7:
 		l := it.mallaEnLienzo(sh, ctm, lim)
 		if l == nil {
 			return
 		}
-		if it.dest.ko { // el recorte es forma, y no opacidad
-			it.dest.Componer(cov, lim.Interseca(l.R), it.pintura(&fuenteLienzo{l}, alfa))
+		if t := it.transfers(&it.gs.Relleno); t || it.dest.ko { // con exclusión, el recorte es forma, y no opacidad
+			f := Fuente(&fuenteLienzo{l})
+			if t {
+				f = &transferred{f, it.gs.transfer}
+			}
+			it.dest.Componer(cov, lim.Interseca(l.R), it.pintura(f, alfa))
 			return
 		}
 		if cov != nil && it.gs.Mascara == nil {
@@ -151,12 +171,13 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 		if sh.F == nil {
 			return nil
 		}
-		dom := d.Nums(sh.Dict["Domain"])
+		dom := numsHasta(d, sh.Dict["Domain"], 4)
 		if len(dom) < 4 {
 			dom = []float64{0, 1, 0, 1}
 		}
 		m := Identidad
-		if v := d.Nums(sh.Dict["Matrix"]); len(v) == 6 {
+		if a := d.Arr(sh.Dict["Matrix"]); len(a) == 6 {
+			v := d.Nums(a)
 			m = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 		}
 		inv, ok := m.Mul(ctm).Inversa()
@@ -176,8 +197,8 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 		if sh.F == nil {
 			return nil
 		}
-		coords := d.Nums(sh.Dict["Coords"])
-		dom := d.Nums(sh.Dict["Domain"])
+		coords := numsHasta(d, sh.Dict["Coords"], 6)
+		dom := numsHasta(d, sh.Dict["Domain"], 2)
 		if len(dom) < 2 {
 			dom = []float64{0, 1}
 		}
@@ -190,7 +211,8 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 		if !ok {
 			return nil
 		}
-		f := &fuenteGradiente{inv: inv, tipo: sh.Tipo, t0: dom[0], t1: dom[1], ext: ext}
+		f := &fuenteGradiente{inv: inv, tipo: sh.Tipo, ext: ext}
+		var largo float64 // el del eje, en píxeles
 		if sh.Tipo == 2 {
 			if len(coords) < 4 {
 				return nil
@@ -199,16 +221,25 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 			if f.c[0] == f.c[2] && f.c[1] == f.c[3] {
 				return nil // sin eje no pinta nada (8.7.4.5.3)
 			}
+			dx, dy := f.c[2]-f.c[0], f.c[3]-f.c[1]
+			den := dx*dx + dy*dy
+			f.eje = [3]float64{(inv[0]*dx + inv[1]*dy) / den, (inv[2]*dx + inv[3]*dy) / den, ((inv[4]-f.c[0])*dx + (inv[5]-f.c[1])*dy) / den}
+			largo = 1 / math.Hypot(f.eje[0], f.eje[1])
 		} else {
 			if len(coords) < 6 {
 				return nil
 			}
 			copy(f.c[:], coords)
-			if f.c[0] == f.c[3] && f.c[1] == f.c[4] && f.c[2] == f.c[5] {
-				return nil // ni con los dos círculos iguales (8.7.4.5.4)
+			if f.c[2] == f.c[5] && (f.c[2] == 0 || f.c[0] == f.c[3] && f.c[1] == f.c[4]) {
+				return nil // ni con los dos círculos iguales, o entre dos puntos (8.7.4.5.4)
 			}
+			// Donde los círculos están más separados.
+			largo = (math.Hypot(f.c[3]-f.c[0], f.c[4]-f.c[1]) + math.Abs(f.c[5]-f.c[2])) * ctm.EscalaMax()
 		}
-		f.lut = it.c.degradado(sh.F, sh.Esp, f.t0, f.t1)
+		f.tabla = it.c.gradient(sh.F, sh.Esp, dom[0], dom[1], largo)
+		for i := range f.eje {
+			f.eje[i] *= float64(f.tabla.steps)
+		}
 		return f
 	}
 	return nil
@@ -304,203 +335,85 @@ func (s *fuenteFuncion) Fila(y, x0, x1 int, out []float32) {
 }
 
 type fuenteGradiente struct {
-	inv    Matriz
-	tipo   int
-	c      [6]float64
-	t0, t1 float64
-	ext    [2]bool
-	lut    *tablaDegradado
-}
-
-// tablaDegradado: los colores de un degradado, de un extremo al otro.
-type tablaDegradado [3 * 1024]float32
-
-type claveDegradado struct {
-	f      Funcion
-	esp    EspacioColor
-	t0, t1 float64
-}
-
-// maxDegradados: cuántas tablas de degradado se guardan (12 KB cada una).
-const maxDegradados = 1024
-
-// degradado da la tabla de colores de f en esp entre t0 y t1. Se guarda: un dibujo puede usar el mismo degradado en miles
-// de sitios.
-func (c *Caches) degradado(f Funcion, esp EspacioColor, t0, t1 float64) *tablaDegradado {
-	k := claveDegradado{f, esp, t0, t1}
-	guardar := reflect.TypeOf(f).Comparable() && reflect.TypeOf(esp).Comparable() && t0 == t0 && t1 == t1
-	if guardar {
-		c.mu.Lock()
-		t := c.degradados[k]
-		c.mu.Unlock()
-		if t != nil {
-			return t
-		}
-	}
-	t := new(tablaDegradado)
-	var in [1]float64
-	n, pasos := esp.N(), len(t)/3
-	out := make([]float64, max(8, n, f.NumSalidas()))
-	previos := evalSeguidos(f, t0, t1, pasos)
-	for k := range pasos {
-		in[0] = t0 + (t1-t0)*float64(k)/float64(pasos-1)
-		if previos != nil {
-			clear(out)
-			copy(out, previos[k*f.NumSalidas():][:f.NumSalidas()])
-		} else {
-			f.Eval(in[:], out[:max(n, f.NumSalidas())])
-		}
-		t[3*k], t[3*k+1], t[3*k+2] = esp.RGB(out[:n])
-	}
-	if guardar {
-		c.mu.Lock()
-		if len(c.degradados) >= maxDegradados {
-			clear(c.degradados)
-		}
-		c.degradados[k] = t
-		c.mu.Unlock()
-	}
-	return t
-}
-
-// evalSeguidos evalúa f en pasos puntos de t0 a t1, por lotes y entre varios hilos, si es un programa PostScript de una
-// entrada (los hay de varios megas); si no, nil.
-func evalSeguidos(f Funcion, t0, t1 float64, pasos int) []float64 {
-	ps, ok := f.(*funcionPS)
-	if !ok || ps.nIn != 1 || ps.nOut == 0 {
-		return nil
-	}
-	res := make([]float64, pasos*ps.nOut)
-	eval := func(a, b int) {
-		in := make([]float64, b-a)
-		for i := range in {
-			in[i] = t0 + (t1-t0)*float64(a+i)/float64(pasos-1)
-		}
-		outs := make([][]float64, ps.nOut)
-		for k := range outs {
-			outs[k] = make([]float64, b-a)
-		}
-		ps.EvalLote([][]float64{in}, outs, b-a)
-		for k, o := range outs {
-			for i, v := range o {
-				res[(a+i)*ps.nOut+k] = v
-			}
-		}
-	}
-	const lote = 32
-	ini := time.Now()
-	eval(0, min(lote, pasos))
-	hilos := 1
-	if time.Since(ini) > 100*time.Microsecond {
-		hilos = runtime.GOMAXPROCS(0)
-	}
-	var sig atomic.Int64
-	var wg sync.WaitGroup
-	seguir := func() {
-		for k := int(sig.Add(lote)); k < pasos; k = int(sig.Add(lote)) {
-			eval(k, min(k+lote, pasos))
-		}
-	}
-	for range hilos - 1 {
-		wg.Go(seguir)
-	}
-	seguir()
-	wg.Wait()
-	return res
+	inv   Matriz
+	tipo  int
+	c     [6]float64
+	ext   [2]bool
+	tabla *gradientTable
+	eje   [3]float64 // axial: el paso de la tabla que toca en (x, y) es eje[0]*x + eje[1]*y + eje[2]
 }
 
 func (g *fuenteGradiente) Fila(y, x0, x1 int, out []float32) {
-	py := float64(y) + 0.5
-	n := len(g.lut)/3 - 1
-	for x := x0; x < x1; x++ {
-		u, v := g.inv.Aplicar(float64(x)+0.5, py)
-		o := out[4*(x-x0) : 4*(x-x0)+4]
-		s, ok := g.parametro(u, v)
-		if !ok {
-			o[3] = 0
-			continue
+	py, pasos := float64(y)+0.5, float64(g.tabla.steps)
+	var sitios [256]float64
+	for x0 < x1 {
+		s := sitios[:min(x1-x0, len(sitios))]
+		if g.tipo == 2 {
+			fila := g.eje[1]*py + g.eje[2]
+			for i := range s {
+				s[i] = g.eje[0]*(float64(x0+i)+0.5) + fila
+			}
+			if !g.ext[0] || !g.ext[1] {
+				for i, z := range s {
+					if z < 0 && !g.ext[0] || z > pasos && !g.ext[1] {
+						s[i] = math.NaN()
+					}
+				}
+			}
+		} else {
+			g.parametros(g.inv[2]*py+g.inv[4], g.inv[3]*py+g.inv[5], g.inv[0], g.inv[1], float64(x0)+0.5, pasos, s)
 		}
-		k := int(s*float64(n) + 0.5)
-		if k < 0 {
-			k = 0
-		}
-		if k > n {
-			k = n
-		}
-		o[0], o[1], o[2], o[3] = g.lut[3*k], g.lut[3*k+1], g.lut[3*k+2], 1
+		g.tabla.paint(s, out[:4*len(s)])
+		x0, out = x0+len(s), out[4*len(s):]
 	}
 }
 
-// parametro devuelve la posición normalizada [0,1] del punto en el gradiente.
-func (g *fuenteGradiente) parametro(u, v float64) (float64, bool) {
-	if g.tipo == 2 {
-		dx, dy := g.c[2]-g.c[0], g.c[3]-g.c[1]
-		den := dx*dx + dy*dy
-		var t float64
-		if den > 0 {
-			t = ((u-g.c[0])*dx + (v-g.c[1])*dy) / den
-		}
-		if t < 0 {
-			if !g.ext[0] {
-				return 0, false
-			}
-			t = 0
-		}
-		if t > 1 {
-			if !g.ext[1] {
-				return 0, false
-			}
-			t = 1
-		}
-		return t, true
-	}
-	// Radial: buscar el mayor s con |p - c(s)| = r(s), r(s) >= 0.
-	x0, y0, r0, x1, y1, r1 := g.c[0], g.c[1], g.c[2], g.c[3], g.c[4], g.c[5]
-	cdx, cdy, dr := x1-x0, y1-y0, r1-r0
-	pdx, pdy := u-x0, v-y0
+// parametros deja en s la posición, de 0 a largo, de los puntos (u + (x+i)·du, v + (x+i)·dv) en un gradiente radial; NaN donde no
+// pinta.
+func (g *fuenteGradiente) parametros(u, v, du, dv, x, largo float64, s []float64) {
+	// El mayor t con |p - c(t)| = r(t), r(t) >= 0. Es a·t² - 2b·t + c = 0.
+	r0, cdx, cdy, dr := g.c[2], g.c[3]-g.c[0], g.c[4]-g.c[1], g.c[5]-g.c[2]
 	a := cdx*cdx + cdy*cdy - dr*dr
-	b := pdx*cdx + pdy*cdy + r0*dr
-	c := pdx*pdx + pdy*pdy - r0*r0
-	var cand [2]float64
-	nc := 0
-	if math.Abs(a) < 1e-12 {
-		if b != 0 {
-			cand[0] = c / (2 * b)
-			nc = 1
-		}
-	} else {
+	if math.Abs(a) <= 1e-10*(cdx*cdx+cdy*cdy+dr*dr) {
+		a = 0 // los círculos se tocan por dentro: lo que queda es el redondeo de las coordenadas
+	}
+	u, v = u-g.c[0], v-g.c[1]
+	b0, db := u*cdx+v*cdy+r0*dr, du*cdx+dv*cdy
+	for i := range s {
+		k := x + float64(i)
+		px, py := u+k*du, v+k*dv
+		b, c := b0+k*db, px*px+py*py-r0*r0
 		disc := b*b - a*c
 		if disc < 0 {
-			return 0, false
-		}
-		sq := math.Sqrt(disc)
-		s1, s2 := (b+sq)/a, (b-sq)/a
-		if s1 < s2 {
-			s1, s2 = s2, s1
-		}
-		cand[0], cand[1] = s1, s2
-		nc = 2
-	}
-	for k := 0; k < nc; k++ {
-		s := cand[k]
-		if r0+s*dr < 0 {
+			s[i] = math.NaN()
 			continue
 		}
-		if s > 1 {
-			if !g.ext[1] {
-				continue
-			}
-			return 1, true
+		// Sin restar números casi iguales. Con a = 0 solo hay una.
+		q := math.Sqrt(disc)
+		if b < 0 {
+			q = -q
 		}
-		if s < 0 {
-			if !g.ext[0] {
-				continue
-			}
-			return 0, true
+		q += b
+		t, otra := q/a, c/q
+		if a == 0 || t < otra || t != t {
+			t, otra = otra, t
 		}
-		return s, true
+		if t >= 0 && t <= 1 && r0+t*dr >= 0 {
+			s[i] = t * largo
+			continue
+		}
+		if !g.vale(t, r0, dr) {
+			if t = otra; !g.vale(t, r0, dr) {
+				t = math.NaN()
+			}
+		}
+		s[i] = min(max(t, 0), 1) * largo
 	}
-	return 0, false
+}
+
+// vale dice si el círculo de la posición t pinta.
+func (g *fuenteGradiente) vale(t, r0, dr float64) bool {
+	return r0+t*dr >= 0 && (t >= 0 || g.ext[0]) && (t <= 1 || g.ext[1]) && !math.IsInf(t, 0)
 }
 
 // ---------------------------------------------------------------- mallas
@@ -557,7 +470,7 @@ type lectorMalla struct {
 
 // nuevoLectorMalla: nil si al diccionario le falta algo. El espacio que da es el de los colores que se leen.
 func nuevoLectorMalla(d *pdf.Doc, sh *Sombreado, datos []byte, ctm Matriz) (*lectorMalla, EspacioColor) {
-	l := &lectorMalla{lectorBits: lectorBits{b: datos}, ctm: ctm, dec: d.Nums(sh.Dict["Decode"])}
+	l := &lectorMalla{lectorBits: lectorBits{b: datos}, ctm: ctm}
 	l.bpf, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerFlag"]))
 	l.bpc, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerCoordinate"]))
 	l.bpcomp, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerComponent"]))
@@ -566,6 +479,7 @@ func nuevoLectorMalla(d *pdf.Doc, sh *Sombreado, datos []byte, ctm Matriz) (*lec
 	if sh.F != nil {
 		l.nums = 1
 	}
+	l.dec = numsHasta(d, sh.Dict["Decode"], 4+2*l.nums)
 	l.ncomp = l.nums
 	if p, ok := esp.(*esIndexado); ok && sh.F == nil {
 		// Los índices pasan al espacio de base antes de interpolar nada (8.7.4.4).
@@ -600,12 +514,6 @@ func (l *lectorMalla) color(pos int, c []float64) {
 		c[k] = l.dec[4+2*k] + float64(l.en(pos, l.bpcomp))*(l.dec[5+2*k]-l.dec[4+2*k])/l.maxK
 		pos += l.bpcomp
 	}
-}
-
-// vertice lee el que empieza en pos.
-func (l *lectorMalla) vertice(pos int, v *vertice) {
-	v.x, v.y = l.punto(pos)
-	l.color(pos+l.bitsPunto(), v.c)
 }
 
 // zona da la parte de lim en la que cae la malla, según n puntos: sitio dice dónde está cada uno. Con muchos se mira primero
@@ -669,7 +577,7 @@ type mallaClave struct {
 func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Lienzo {
 	d := it.doc
 	t0 := time.Now()
-	datos, err := pdf.DecodificarAcotado(sh.St, d)
+	datos, err := it.c.inflar(d, sh.St, sh.St.Tope())
 	if err != nil {
 		return nil
 	}
@@ -692,36 +600,34 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 			return nil
 		}
 		ras := pintor(NuevoLienzo(zona))
-		mem := make([]float64, 4*lec.ncomp)
-		var v [4]vertice // los tres del último triángulo y el que se lee
-		for i := range v {
-			v[i].c = mem[i*lec.ncomp : (i+1)*lec.ncomp]
-		}
-		a, b, c, nuevo := &v[0], &v[1], &v[2], &v[3]
-		hay := false
-		for k := 0; k < n; k++ {
-			// De la bandera solo cuentan los dos últimos bits (tabla 82).
-			f := lec.en(k*bits, lec.bpf) & 3
-			lec.vertice(k*bits+lec.bpf, nuevo)
-			switch {
-			case f == 0:
-				if k+2 >= n {
-					return ras.l
+		a, b, c := -1, 0, 0 // dónde empiezan los vértices del último triángulo
+		k := 0
+		lec.pintar(ras, n, func(t []triMalla) int {
+			m := 0
+			for ; k < n && m < len(t); k++ {
+				pos := k*bits + lec.bpf
+				// De la bandera solo cuentan los dos últimos bits (tabla 82).
+				switch f := lec.en(k*bits, lec.bpf) & 3; {
+				case f == 0:
+					if k+2 >= n {
+						k = n
+						return m
+					}
+					// Los dos siguientes son del mismo triángulo.
+					a, b, c = pos, pos+bits, pos+2*bits
+					k += 2
+				case a < 0 || f == 3:
+					continue
+				case f == 1:
+					a, b, c = b, c, pos
+				case f == 2:
+					b, c = c, pos
 				}
-				// Los dos siguientes son del mismo triángulo.
-				a, nuevo = nuevo, a
-				lec.vertice((k+1)*bits+lec.bpf, b)
-				lec.vertice((k+2)*bits+lec.bpf, c)
-				k, hay = k+2, true
-			case !hay || f == 3:
-				continue
-			case f == 1:
-				a, b, c, nuevo = b, c, nuevo, a
-			case f == 2:
-				b, c, nuevo = c, nuevo, b
+				t[m].pos = [3]int{a, b, c}
+				m++
 			}
-			ras.tri(a, b, c)
-		}
+			return m
+		})
 		return ras.l
 	case 5:
 		vpr, _ := pdf.Int(d.Resolver(sh.Dict["VerticesPerRow"]))
@@ -743,26 +649,22 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 			return nil
 		}
 		ras := pintor(NuevoLienzo(zona))
-		if vpr >= 64 && len(datos) > 1<<20 {
+		if vpr >= 64 && len(datos) > 1<<20 && lec.reticulaFina(zona, bits, vpr, filas) {
 			mallaReticulaParalela(ras, lec, bits, vpr, filas)
 			return ras.l
 		}
-		mem := make([]float64, 2*vpr*lec.ncomp)
-		prev, cur := make([]vertice, vpr), make([]vertice, vpr)
-		for k := range prev {
-			prev[k].c = mem[2*k*lec.ncomp : (2*k+1)*lec.ncomp]
-			cur[k].c = mem[(2*k+1)*lec.ncomp : (2*k+2)*lec.ncomp]
-		}
-		for f := range filas {
-			for k := range cur {
-				lec.vertice((f*vpr+k)*bits, &cur[k])
+		f, k := 0, 0
+		lec.pintar(ras, 2*(filas-1)*(vpr-1), func(t []triMalla) int {
+			m := 0
+			for ; f+1 < filas && m+2 <= len(t); m += 2 {
+				p, q := (f*vpr+k)*bits, ((f+1)*vpr+k)*bits
+				t[m].pos, t[m+1].pos = [3]int{p, p + bits, q}, [3]int{p + bits, q + bits, q}
+				if k++; k+1 == vpr {
+					f, k = f+1, 0
+				}
 			}
-			for k := 0; f > 0 && k+1 < vpr; k++ {
-				ras.tri(&prev[k], &prev[k+1], &cur[k])
-				ras.tri(&prev[k+1], &cur[k+1], &cur[k])
-			}
-			prev, cur = cur, prev
-		}
+			return m
+		})
 		return ras.l
 	case 6, 7:
 		return lec.parches(sh.Tipo, lim, pintor)
@@ -778,18 +680,114 @@ func conRelleno(n, bits, vpr int) bool {
 	return n%fila == 0 || (filas*bits*vpr+7)/8 != n
 }
 
-// rasTri pinta triángulos de Gouraud muestreando el centro de cada píxel. Los posteriores tapan a los
-// anteriores, como manda la especificación.
+// triMalla: dónde empiezan en el flujo los vértices de un triángulo, dónde caen y en qué filas [y0, y1) puede pintar.
+type triMalla struct {
+	pos    [3]int
+	x, y   [3]float64
+	y0, y1 int32
+}
+
+// maxLoteTri: cuántos triángulos se leen antes de dibujarlos.
+const maxLoteTri = 1 << 14
+
+// pintar pinta en ras los triángulos de una malla, que son n como mucho. siguientes llena los pos de los que quepan en t y
+// dice cuántos son: cero si no quedan.
+func (l *lectorMalla) pintar(ras *rasTri, n int, siguientes func(t []triMalla) int) {
+	R := ras.l.R
+	lote := make([]triMalla, min(n, maxLoteTri))
+	for {
+		t := lote[:siguientes(lote)]
+		if len(t) == 0 {
+			return
+		}
+		paralelo(0, len(t), 16*len(t), func(a, b int) {
+			for k := a; k < b; k++ {
+				q := &t[k]
+				for i, pos := range q.pos {
+					q.x[i], q.y[i] = l.punto(pos)
+				}
+				y0, y1 := centros(min(q.y[0], q.y[1], q.y[2]), max(q.y[0], q.y[1], q.y[2]), R.Y0, R.Y1)
+				if x0, x1 := centros(min(q.x[0], q.x[1], q.x[2]), max(q.x[0], q.x[1], q.x[2]), R.X0, R.X1); x0 >= x1 {
+					y1 = y0
+				}
+				q.y0, q.y1 = int32(y0), int32(y1)
+			}
+		})
+		filas, m, ya, yb := 0, 0, R.Y1, R.Y0
+		for i := range t {
+			if q := &t[i]; q.y0 < q.y1 {
+				filas += int(q.y1 - q.y0)
+				ya, yb = min(ya, int(q.y0)), max(yb, int(q.y1))
+				m++
+			}
+		}
+		if m == 0 {
+			continue
+		}
+		trabajo := 8*len(t) + R.W()*min(filas/2, yb-ya)
+		ras.porFranjas(ya, yb, filas/m, trabajo, func(r *rasTri) {
+			mem := make([]float64, 3*l.ncomp)
+			var v [3]vertice
+			for i := range v {
+				v[i].c = mem[i*l.ncomp : (i+1)*l.ncomp]
+			}
+			for k := len(t) - 1; k >= 0; k-- {
+				q := &t[k]
+				if max(int(q.y0), r.y0) >= min(int(q.y1), r.y1) {
+					continue
+				}
+				for i := range v {
+					v[i].x, v[i].y = q.x[i], q.y[i]
+					l.color(q.pos[i]+l.bitsPunto(), v[i].c)
+				}
+				r.tri(&v[0], &v[1], &v[2])
+			}
+		})
+	}
+}
+
+// centros da los píxeles [i, j) de [r0, r1) cuyo centro está entre a y b.
+func centros(a, b float64, r0, r1 int) (int, int) {
+	i, j := int(math.Ceil(max(a, float64(r0))-0.5)), int(math.Floor(min(b, float64(r1))-0.5))+1
+	return max(i, r0), min(j, r1)
+}
+
+// reticulaFina dice si las celdas de una retícula son de pocos píxeles, según unas cuantas.
+func (l *lectorMalla) reticulaFina(zona IRect, bits, vpr, filas int) bool {
+	const muestras, media = 256, 256
+	area := 0
+	for i := range muestras {
+		k := i * ((filas-1)*(vpr-1) - 1) / (muestras - 1)
+		p := (k/(vpr-1)*vpr + k%(vpr-1)) * bits
+		x, y := l.punto(p)
+		caja := Rect{x, y, x, y}
+		for _, q := range [3]int{p + bits, p + vpr*bits, p + (vpr+1)*bits} {
+			x, y := l.punto(q)
+			caja = Rect{min(caja.X0, x), min(caja.Y0, y), max(caja.X1, x), max(caja.Y1, y)}
+		}
+		if z := caja.dentroDe(zona); !z.Vacio() {
+			area += z.W() * z.H()
+		}
+	}
+	return area < muestras*media
+}
+
+// rasTri pinta triángulos de Gouraud muestreando el centro de cada píxel. Los posteriores tapan a los anteriores, como manda
+// la especificación: en cada lote se pintan empezando por el último, y donde ya hay uno no se pinta otro.
 type rasTri struct {
 	l        *Lienzo
 	f        Funcion // si no es nil, lo que se interpola es su parámetro
 	esp      EspacioColor
 	col, out []float64
-	y0, y1   int // franja de filas que se puede escribir (si y1 > 0)
+	y0, y1   int      // las filas que puede escribir
+	hechos   []uint64 // los píxeles pintados en este lote, un bit cada uno
+	ancho    int      // palabras de hechos por fila
+	ini, fin [3][2]float64
 }
 
 func nuevoRasTri(l *Lienzo, f Funcion, esp EspacioColor, ncomp int) *rasTri {
-	r := &rasTri{l: l, f: f, esp: esp, col: make([]float64, ncomp)}
+	r := &rasTri{l: l, f: f, esp: esp, col: make([]float64, ncomp), y0: l.R.Y0, y1: l.R.Y1, ancho: (l.R.W() + 63) / 64}
+	r.hechos = make([]uint64, r.ancho*l.R.H())
 	if f != nil {
 		r.out = make([]float64, max(esp.N(), f.NumSalidas()))
 	}
@@ -798,9 +796,25 @@ func nuevoRasTri(l *Lienzo, f Funcion, esp EspacioColor, ncomp int) *rasTri {
 
 // otro da uno igual para otro hilo, que solo escribe las filas [y0, y1).
 func (r *rasTri) otro(y0, y1 int) *rasTri {
-	o := nuevoRasTri(r.l, r.f, r.esp, len(r.col))
+	o := *r
+	o.col, o.out = make([]float64, len(r.col)), make([]float64, len(r.out))
 	o.y0, o.y1 = y0, y1
-	return o
+	return &o
+}
+
+// porFranjas pinta un lote en las filas [y0, y1), repartidas entre los hilos. alto es el medio de sus piezas: las que caen en
+// dos franjas se miran en las dos, así que no son mucho más bajas que ellas.
+func (r *rasTri) porFranjas(y0, y1, alto, trabajo int, pintar func(r *rasTri)) {
+	if y0 >= y1 {
+		return
+	}
+	hilos := 4 * runtime.NumCPU()
+	alto = max(8, (y1-y0+hilos-1)/hilos, min(32, alto))
+	paralelo(0, (y1-y0+alto-1)/alto, trabajo, func(a, b int) {
+		o := r.otro(y0+a*alto, min(y0+b*alto, y1))
+		clear(o.hechos[(o.y0-r.l.R.Y0)*r.ancho : (o.y1-r.l.R.Y0)*r.ancho])
+		pintar(o)
+	})
 }
 
 // color da el de los valores que hay en col.
@@ -814,35 +828,12 @@ func (r *rasTri) color() (float32, float32, float32) {
 
 func (r *rasTri) tri(a, b, c *vertice) {
 	R := r.l.R
-	miny := min(a.y, b.y, c.y)
-	maxy := max(a.y, b.y, c.y)
-	if r.y1 > 0 && (maxy < float64(r.y0) || miny > float64(r.y1)) {
+	y0, y1 := centros(min(a.y, b.y, c.y), max(a.y, b.y, c.y), r.y0, r.y1)
+	if y0 >= y1 {
 		return
 	}
-	minx := min(a.x, b.x, c.x)
-	maxx := max(a.x, b.x, c.x)
-	// Centros de píxel dentro de la caja: x + 0.5 en [minx, maxx].
-	x0 := int(math.Ceil(minx - 0.5))
-	x1 := int(math.Floor(maxx - 0.5))
-	y0 := int(math.Ceil(miny - 0.5))
-	y1 := int(math.Floor(maxy - 0.5))
-	if x0 < R.X0 {
-		x0 = R.X0
-	}
-	if y0 < R.Y0 {
-		y0 = R.Y0
-	}
-	if x1 >= R.X1 {
-		x1 = R.X1 - 1
-	}
-	if y1 >= R.Y1 {
-		y1 = R.Y1 - 1
-	}
-	if r.y1 > 0 {
-		y0 = max(y0, r.y0)
-		y1 = min(y1, r.y1-1)
-	}
-	if x0 > x1 || y0 > y1 {
+	x0, x1 := centros(min(a.x, b.x, c.x), max(a.x, b.x, c.x), R.X0, R.X1)
+	if x0 >= x1 {
 		return
 	}
 	den := (b.y-c.y)*(a.x-c.x) + (c.x-b.x)*(a.y-c.y)
@@ -850,24 +841,62 @@ func (r *rasTri) tri(a, b, c *vertice) {
 		return
 	}
 	inv := 1 / den
+	const eps = -1e-9
+	// Dónde empieza o acaba el triángulo en cada fila, por cada peso: en las anchas no se miran los demás píxeles.
+	ni, nf := 0, 0
+	if x1-x0 > 16 {
+		dx := [3]float64{(b.y - c.y) * inv, (c.y - a.y) * inv, (a.y - b.y) * inv}
+		dy := [3]float64{(c.x - b.x) * inv, (a.x - c.x) * inv, (b.x - a.x) * inv}
+		for i, d := range dx {
+			// El peso es d·x + dy·y, desde el vértice c; en el tercero, uno más.
+			k := [2]float64{(eps - float64(i/2)) / d, -dy[i] / d}
+			if k[0] += c.x - 0.5; d > 0 {
+				r.ini[ni] = k
+				ni++
+			} else if d < 0 {
+				r.fin[nf] = k
+				nf++
+			}
+		}
+	}
 	col := r.col
 	ca, cb, cc := a.c[:len(col)], b.c[:len(col)], c.c[:len(col)]
-	for y := y0; y <= y1; y++ {
+	for y := y0; y < y1; y++ {
 		py := float64(y) + 0.5
-		for x := x0; x <= x1; x++ {
-			px := float64(x) + 0.5
+		xa, xb := x0, x1
+		if ni+nf > 0 {
+			fa, fb := float64(x0), float64(x1)
+			for _, k := range r.ini[:ni] {
+				fa = max(fa, k[0]+k[1]*(py-c.y))
+			}
+			for _, k := range r.fin[:nf] {
+				fb = min(fb, k[0]+k[1]*(py-c.y))
+			}
+			if !(fa <= fb+1) {
+				continue
+			}
+			// Uno más por cada lado, que el que decide es el peso.
+			xa, xb = max(x0, int(fa)-1), min(x1, int(fb)+2)
+		}
+		fila := r.hechos[(y-R.Y0)*r.ancho:][:r.ancho]
+		for x := xa - R.X0; x < xb-R.X0; x++ {
+			if h := fila[x>>6] >> (x & 63); h&1 != 0 {
+				x += bits.TrailingZeros64(^h) - 1 // los pintados que van seguidos
+				continue
+			}
+			px := float64(x+R.X0) + 0.5
 			w0 := ((b.y-c.y)*(px-c.x) + (c.x-b.x)*(py-c.y)) * inv
 			w1 := ((c.y-a.y)*(px-c.x) + (a.x-c.x)*(py-c.y)) * inv
 			w2 := 1 - w0 - w1
-			const eps = -1e-9
 			if w0 < eps || w1 < eps || w2 < eps {
 				continue
 			}
+			fila[x>>6] |= 1 << (x & 63)
 			for k := range col {
 				col[k] = w0*ca[k] + w1*cb[k] + w2*cc[k]
 			}
 			rr, gg, bb := r.color()
-			p := r.l.P[4*((y-R.Y0)*R.W()+(x-R.X0)):]
+			p := r.l.P[4*((y-R.Y0)*R.W()+x):]
 			p[0], p[1], p[2], p[3] = rr, gg, bb, 1
 		}
 	}
@@ -956,12 +985,13 @@ func (l *lectorMalla) parches(tipo int, lim IRect, pintor func(*Lienzo) *rasTri)
 				q.medir(lim)
 			}
 		})
-		trabajo, altos, n := 0, 0.0, 0
+		trabajo, altos, area, n := 0, 0.0, 0.0, 0
 		caja := Rect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
 		for i := range lote {
 			if q := &lote[i]; q.n > 0 {
 				trabajo += (q.n + 1) * (q.n + 1)
 				altos += q.y1 - q.y0
+				area += (q.x1 - q.x0) * (q.y1 - q.y0)
 				n++
 				caja = Rect{min(caja.X0, q.x0), min(caja.Y0, q.y0), max(caja.X1, q.x1), max(caja.Y1, q.y1)}
 			}
@@ -978,16 +1008,12 @@ func (l *lectorMalla) parches(tipo int, lim IRect, pintor func(*Lienzo) *rasTri)
 			ras = pintor(NuevoLienzo(R))
 		}
 		if n > 0 {
-			// Cada hilo, unas filas: dentro de ellas van en su orden, que es el que dice cuál tapa a cuál. Los que caen en dos
-			// se subdividen en las dos: que no sean mucho más bajas que ellos.
-			hilos := 4 * runtime.NumCPU()
-			alto := max(8, (R.H()+hilos-1)/hilos, int(min(32, altos/float64(n))))
-			paralelo(0, (R.H()+alto-1)/alto, 64*trabajo, func(fa, fb int) {
-				ya, yb := R.Y0+fa*alto, min(R.Y0+fb*alto, R.Y1)
-				r := ras.otro(ya, yb)
+			z := caja.dentroDe(R)
+			trabajo = 64*trabajo + int(min(area, float64(z.W()*z.H())))
+			ras.porFranjas(z.Y0, z.Y1, int(min(32, altos/float64(n))), trabajo, func(r *rasTri) {
 				var g rejillaParche
-				for i := range lote {
-					if q := &lote[i]; q.n > 0 && q.y1 >= float64(ya) && q.y0 <= float64(yb) {
+				for i := len(lote) - 1; i >= 0; i-- {
+					if q := &lote[i]; q.n > 0 && q.y1 >= float64(r.y0) && q.y0 <= float64(r.y1) {
 						q.triangulos(r, &g)
 					}
 				}
@@ -1164,20 +1190,17 @@ func (q *parche) triangulos(ras *rasTri, g *rejillaParche) {
 		}
 		return r
 	}
-	ya, yb := math.Inf(-1), math.Inf(1)
-	if ras.y1 > 0 {
-		ya, yb = float64(ras.y0), float64(ras.y1)
-	}
+	ya, yb := float64(ras.y0), float64(ras.y1)
 	// Donde el parche se pliega queda encima lo de mayor v y, a igual v, lo de mayor u (8.7.4.5.7).
-	for j := range N {
-		for i := range N {
+	for j := N - 1; j >= 0; j-- {
+		for i := N - 1; i >= 0; i-- {
 			a, b := i*M+j, (i+1)*M+j
 			y0, y1 := min(Y[a], Y[a+1], Y[b], Y[b+1]), max(Y[a], Y[a+1], Y[b], Y[b+1])
 			if y1 < ya || y0 > yb || sinCentro(y0, y1) || sinCentro(min(X[a], X[a+1], X[b], X[b+1]), max(X[a], X[a+1], X[b], X[b+1])) {
 				continue
 			}
-			ras.tri(vert(i, j), vert(i+1, j), vert(i, j+1))
 			ras.tri(vert(i+1, j), vert(i+1, j+1), vert(i, j+1))
+			ras.tri(vert(i, j), vert(i+1, j), vert(i, j+1))
 		}
 	}
 }

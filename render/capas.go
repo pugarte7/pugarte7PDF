@@ -17,7 +17,7 @@ import (
 type estadoCapas struct {
 	baseApagada bool
 	estados     map[pdf.Ref]bool // si se ven
-	vistos      sync.Map         // pdf.Ref -> bool: visibilidad ya decidida
+	vistos      sync.Map         // claveObj -> bool: visibilidad ya decidida
 	expresiones sync.Map         // pdf.Ref -> bool: valor de una expresión (/VE) ya calculada
 	pasos       atomic.Int64     // nodos mirados en total
 }
@@ -101,22 +101,29 @@ func (e *estadoCapas) grupoVisible(r pdf.Ref) bool {
 // visibleOC dice si se ve el contenido con /OC o (una referencia o un diccionario, OCG u OCMD). Lo que no
 // se entiende se ve.
 func (it *Interprete) visibleOC(o any) bool {
-	r, esRef := o.(pdf.Ref)
+	k, ok := claveObj(o)
+	if !ok {
+		return true
+	}
 	e := it.c.capas(it.doc)
-	if esRef {
-		if v, ok := e.vistos.Load(r); ok {
-			return v.(bool)
-		}
+	if v, ok := e.vistos.Load(k); ok {
+		return v.(bool)
 	}
-	quedan := maxPasosOC
+	v := it.mirarOC(o)
+	e.vistos.Store(k, v)
+	return v
+}
+
+// mirarOC es visibleOC sin recordar nada, para lo que va escrito en el contenido: cada vez que se lee es otro objeto.
+func (it *Interprete) mirarOC(o any) bool {
+	e := it.c.capas(it.doc)
+	tope := maxPasosOC
 	if e.pasos.Load() > 64*maxPasosOC {
-		quedan = 32
+		tope = 32
 	}
+	quedan := tope
 	v := it.visibleOCProf(o, &quedan) || quedan <= 0
-	e.pasos.Add(int64(maxPasosOC - quedan))
-	if esRef {
-		e.vistos.Store(r, v)
-	}
+	e.pasos.Add(int64(tope - quedan))
 	return v
 }
 
@@ -157,6 +164,9 @@ func (it *Interprete) visibleOCProf(o any, quedan *int) bool {
 		}
 		algunoOn, algunoOff := false, false
 		for _, g := range grupos {
+			if *quedan <= 0 {
+				return true
+			}
 			if x := d.Dic(g); x == nil || !paraVer(d, x) {
 				continue // los nulos y los borrados no cuentan (tabla 99)
 			}
@@ -237,7 +247,7 @@ func (it *Interprete) marcaContenido(op string, ops []operando) {
 				// Sin resolver: los OCG se identifican por su referencia.
 				oculta = !it.visibleOC(it.doc.Dic(it.recursos["Properties"])[pdf.Name(p.s)])
 			case tObj:
-				oculta = !it.visibleOC(p.o)
+				oculta = !it.mirarOC(p.o)
 			}
 		}
 		it.marcas = append(it.marcas, oculta)

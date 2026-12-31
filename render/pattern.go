@@ -280,7 +280,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 			}
 			h := it.subinterprete(l, gs, p.Recursos)
 			h.baseFija = &ctm
-			h.enCopia, h.soloAlfa = true, false
+			h.enCopia, h.soloAlfa, h.velado = true, false, false // vale para otros usos
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
 		}
@@ -1060,7 +1060,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	// en orden es lo mismo que componer el lienzo intermedio, que es opaco donde se pintó.
 	px, py := math.Hypot(D[0], D[1]), math.Hypot(D[2], D[3]) // píxeles por unidad
 	contiguas := math.Abs(cb.X1-cb.X0-xs)*px < 0.01 && math.Abs(cb.Y1-cb.Y0-ys)*py < 0.01
-	directo := (!contiguas || it.dest.grab == nil) && alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && !it.dest.ko && coberturaLlena(cov)
+	directo := (!contiguas || it.dest.grab == nil) && alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && !it.dest.ko && it.gs.transfer == nil && coberturaLlena(cov)
 	dest := it.dest
 	var rec *Recorte
 	if directo {
@@ -1111,7 +1111,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	if it.dest.grab != nil {
 		dest.retenido = true
 	}
-	pin := it.pintura(&fuenteLienzo{dest}, alfa)
+	pin := it.pintura(it.transferredPattern(&fuenteLienzo{dest}, col), alfa)
 	pin.Forma = forma
 	it.dest.Componer(cov, cov.R, pin)
 	dest.Liberar()

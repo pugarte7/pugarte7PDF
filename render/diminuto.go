@@ -110,9 +110,9 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	x0, y0 := int(math.Floor(bx0)), int(math.Floor(by0))
 	x1, y1 := int(math.Ceil(bx1)), int(math.Ceil(by1))
 	x1, y1 = max(x1, x0+1), max(y1, y0+1)
-	lim := it.limite()
+	lim, s := it.limite(), it.solid(col)
 	if !it.gs.Rec.libre(IRect{x0, y0, x1, y1}) {
-		return it.diminutoEnBorde(IRect{x0, y0, x1, y1}, p, Solida{col.r, col.g, col.b}, alfa)
+		return it.diminutoEnBorde(IRect{x0, y0, x1, y1}, p, s, alfa)
 	}
 	if x0 < lim.X0 || y0 < lim.Y0 || x1 > lim.X1 || y1 > lim.Y1 {
 		return false
@@ -121,19 +121,19 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 		return true
 	}
 	if x1 <= x0+2 && y1 <= y0+2 {
-		if q, ok := rectanguloDe(p); ok && it.dest.encolarCuadrado(IRect{x0, y0, x1, y1}, q, Solida{col.r, col.g, col.b}, alfa) {
+		if q, ok := rectanguloDe(p); ok && it.dest.encolarCuadrado(IRect{x0, y0, x1, y1}, q, s, alfa) {
 			return true
 		}
 	}
 	if x1 == x0+1 && y1 == y0+1 {
 		// Entero en un píxel: su cobertura es su área, y no hace falta guardar el polígono.
 		a := float32(math.Abs(areaDoble(p)) / 2)
-		if it.dest.encolarPixel(x0, y0, Solida{col.r, col.g, col.b}, alfa*min(a, 1)) {
+		if it.dest.encolarPixel(x0, y0, s, alfa*min(a, 1)) {
 			return true
 		}
 	}
 	// Con la cola, la cobertura se calcula al vaciarla, en el núcleo de cada franja.
-	if it.dest.encolarPoligono(IRect{x0, y0, x1, y1}, p, Solida{col.r, col.g, col.b}, alfa) {
+	if it.dest.encolarPoligono(IRect{x0, y0, x1, y1}, p, s, alfa) {
 		return true
 	}
 	var cel [ladoDiminuto * ladoDiminuto]float32
@@ -152,10 +152,9 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	for i, v := range celdas {
 		celdas[i] = min(v, 1)
 	}
-	if it.dest.encolarCeldas(IRect{x0, y0, x1, y1}, celdas, Solida{col.r, col.g, col.b}, alfa, nil) {
+	if it.dest.encolarCeldas(IRect{x0, y0, x1, y1}, celdas, s, alfa, nil) {
 		return true
 	}
-	sr, sg, sb := col.r, col.g, col.b
 	it.dest.directo(func(d *Lienzo) {
 		for cy := y0; cy < y1; cy++ {
 			fila := d.P[4*((cy-d.R.Y0)*d.R.W()+(x0-d.R.X0)):]
@@ -167,13 +166,13 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 				a = min(a, 1) * alfa
 				q := fila[4*cx : 4*cx+4 : 4*cx+4]
 				if a >= 1 {
-					q[0], q[1], q[2], q[3] = sr, sg, sb, 1
+					q[0], q[1], q[2], q[3] = s.R, s.G, s.B, 1
 					continue
 				}
 				k := 1 - a
-				q[0] = q[0]*k + sr*a
-				q[1] = q[1]*k + sg*a
-				q[2] = q[2]*k + sb*a
+				q[0] = q[0]*k + s.R*a
+				q[1] = q[1]*k + s.G*a
+				q[2] = q[2]*k + s.B*a
 				q[3] = q[3]*k + a
 			}
 		}

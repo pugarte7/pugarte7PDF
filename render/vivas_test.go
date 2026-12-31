@@ -55,7 +55,7 @@ func TestVivas(t *testing.T) {
 		case 7:
 			return nums(4) + uno("k", "K")
 		case 8:
-			return uno("/DeviceRGB", "/DeviceGray", "/P", "/DeviceCMYK", "", "/Device#52GB") + " " + uno("cs", "CS")
+			return uno("/DeviceRGB", "/DeviceGray", "/P", "/DeviceCMYK", "", "/Device#52GB", "/Nope") + " " + uno("cs", "CS")
 		case 9:
 			return nums(1+r.Intn(4)) + uno("sc", "scn", "SC", "SCN")
 		case 10, 11:

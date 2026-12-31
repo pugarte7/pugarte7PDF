@@ -236,7 +236,7 @@ func labJPX(datos []byte, bits int) EspacioColor {
 		de := func(i int) float64 { return float64(binary.BigEndian.Uint32(datos[4*i:])) }
 		ra, a0, rb, b0 = de(2), de(3), de(4), de(5)
 	}
-	return esLab{rango: []float64{-a0 * ra / tope, ra - a0*ra/tope, -b0 * rb / tope, rb - b0*rb/tope}}
+	return esLab{rango: [4]float64{-a0 * ra / tope, ra - a0*ra/tope, -b0 * rb / tope, rb - b0*rb/tope}}.con(blancoD50)
 }
 
 // bitsJPX da las muestras de una que hace de plantilla: un canal de un bit (7.4.9), ocho en cada octeto.

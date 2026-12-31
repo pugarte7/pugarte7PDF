@@ -21,7 +21,7 @@ func TestFuncionConOtrasEntradas(t *testing.T) {
 				tam = append(tam, 2)
 			}
 			mu.Dict["Size"] = tam
-			fs = append(fs, leerMuestreada(&pdf.Doc{}, mu, numeros(dom), numeros("0 1 0 1 0 1")))
+			fs = append(fs, NuevasCaches().leerMuestreada(&pdf.Doc{}, mu, numeros(dom), numeros("0 1 0 1 0 1")))
 			for k, f := range fs {
 				if f == nil {
 					continue
