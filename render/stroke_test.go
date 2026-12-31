@@ -243,7 +243,8 @@ func TestGuionesLejanos(t *testing.T) {
 	}
 }
 
-// Por puntos, un trazo solo deja las piezas que se ven en su azulejo, y dentro queda la misma cobertura.
+// Por puntos, un trazo solo deja las piezas que se ven en su azulejo, y dentro queda la misma cobertura, a menos de un nivel: donde se
+// cruzan bordes en un píxel, windings.go es aproximado.
 func TestTrazoSoloLoVisible(t *testing.T) {
 	r := rand.New(rand.NewSource(5))
 	var tr Trazado
@@ -283,7 +284,7 @@ func TestTrazoSoloLoVisible(t *testing.T) {
 			if a > 0 {
 				pintado++
 			}
-			if d := math.Abs(float64(a - solo.A[k])); d > 1e-3 {
+			if d := math.Abs(float64(a - solo.A[k])); d > 1.0/255 {
 				t.Fatalf("caso %d: en el píxel %d, %v con todo y %v con lo visible", caso, k, a, solo.A[k])
 			}
 		}
