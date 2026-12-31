@@ -151,7 +151,8 @@ type tesela struct {
 	ppt            map[int][]byte
 	cabeceras      []byte
 	vistas         int
-	bloques        *int // los pedidos en toda la imagen
+	bloques        *int // los pedidos en toda la imagen, o en ella si se sabe que caben todos
+	caben          int  // los que tendrá, si llegan todos
 	comp           []compTesela
 }
 
@@ -597,10 +598,16 @@ func repartir(n int, f func(i int)) error {
 	return nil
 }
 
-// enTrozos reparte [0, n) en tramos seguidos entre los núcleos.
-func enTrozos(n int, f func(a, b int)) {
-	k := min(n, 4*runtime.GOMAXPROCS(0))
-	if n < 64 {
+// reparto hace f con [0, n) en tramos seguidos. Entre todos tratan tantas muestras.
+type reparto func(n, muestras int, f func(a, b int))
+
+// minMuestras: con menos por tramo no compensa despertar a otro núcleo.
+const minMuestras = 1 << 12
+
+// enTrozos los reparte entre los núcleos.
+func enTrozos(n, muestras int, f func(a, b int)) {
+	k := min(n, 4*runtime.GOMAXPROCS(0), muestras/minMuestras)
+	if k < 2 {
 		f(0, n)
 		return
 	}
@@ -608,6 +615,8 @@ func enTrozos(n int, f func(a, b int)) {
 		panic(err)
 	}
 }
+
+func seguido(n, _ int, f func(a, b int)) { f(0, n) }
 
 // Decodificar devuelve los planos de los componentes, saltándose los reducir niveles más finos. Solo se puede llamar
 // una vez. Con datos cortados o estropeados devuelve lo que haya podido leer.
@@ -646,16 +655,36 @@ func (im *Imagen) Decodificar(reducir int) (planos []Plano, err error) {
 		b  *bloque
 	}
 	var tareas []tarea
-	bloques, faltan := 0, 0
+	bloques, faltan, caben := 0, 0, 0
 	for i, t := range im.teselas {
 		if t != nil && im.montar(t, i, &bloques) != nil {
-			t, im.teselas[i] = nil, nil
+			im.teselas[i] = nil
+		} else if t != nil {
+			caben += t.caben
 		}
+	}
+	if len(im.teselas) > 1 && bloques+caben <= maxBloques {
+		// No hay que contar los de todas juntas: los paquetes de cada una se leen aparte.
+		if err := repartir(len(im.teselas), func(i int) {
+			if t := im.teselas[i]; t != nil {
+				t.bloques = new(int)
+				t.leerPaquetes()
+			}
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, t := range im.teselas {
+			if t != nil {
+				t.leerPaquetes()
+			}
+		}
+	}
+	for _, t := range im.teselas {
 		if t == nil {
 			faltan++
 			continue
 		}
-		t.leerPaquetes()
 		for c := range t.comp {
 			tc := &t.comp[c]
 			hasta := len(tc.res) - 1 - reducir
@@ -714,23 +743,41 @@ func (im *Imagen) Decodificar(reducir int) (planos []Plano, err error) {
 			p.V = make([]int32, p.W*p.H)
 		}
 	}
-	for _, t := range im.teselas {
-		if t == nil {
-			continue
+	// Todos los componentes de todas las teselas a la vez. El que acaba el último de los de su tesela la mezcla y la vuelca.
+	type parte struct{ t, c int }
+	var partes []parte
+	quedan := make([]atomic.Int32, len(im.teselas))
+	for i, t := range im.teselas {
+		if t != nil {
+			quedan[i].Store(int32(len(t.comp)))
+			for c := range t.comp {
+				partes = append(partes, parte{i, c})
+			}
 		}
-		for c := range t.comp {
-			t.comp[c].sintetizar(reducir)
+	}
+	dentro := reparto(enTrozos)
+	if len(partes) > 4*runtime.GOMAXPROCS(0) {
+		dentro = seguido
+	}
+	if err := repartir(len(partes), func(i int) {
+		q := partes[i]
+		t := im.teselas[q.t]
+		t.comp[q.c].sintetizar(reducir, dentro)
+		if quedan[q.t].Add(-1) > 0 {
+			return
 		}
 		if t.par.mct && len(t.comp) >= 3 {
-			t.mezclar()
+			t.mezclar(dentro)
 		}
 		for c := range t.comp {
 			tc := &t.comp[c]
 			if tc.hay || len(planos[c].V) > 1 {
-				tc.volcar(&planos[c], reducir)
+				tc.volcar(&planos[c], reducir, dentro)
 			}
 			tc.ent, tc.flo, tc.res = nil, nil, nil
 		}
+	}); err != nil {
+		return nil, err
 	}
 	return planos, nil
 }
@@ -807,6 +854,10 @@ func (im *Imagen) montar(t *tesela, num int, bloques *int) error {
 				bn.x0, bn.y0, bn.x1, bn.y1 = f(tc.x0, xo), f(tc.y0, yo), f(tc.x1, xo), f(tc.y1, yo)
 				if err := bn.cuantizar(&tc.par.q, r, max(0, 3*(r-1)+1+k)*min(r, 1), ic.bits, tc.par.reversible); err != nil {
 					return err
+				}
+				xcb, ycb := min(tc.par.xcb, rs.ppx-menos), min(tc.par.ycb, rs.ppy-menos)
+				if bn.x1 > bn.x0 && bn.y1 > bn.y0 {
+					t.caben += min((techo2(bn.x1, xcb)-bn.x0>>xcb)*(techo2(bn.y1, ycb)-bn.y0>>ycb), maxBloques)
 				}
 				rs.bandas = append(rs.bandas, bn)
 			}
@@ -918,7 +969,7 @@ func (tc *compTesela) colocar(t *descodificador, r int, bn *banda, b *bloque) {
 	}
 }
 
-func (tc *compTesela) sintetizar(reducir int) {
+func (tc *compTesela) sintetizar(reducir int, en reparto) {
 	if !tc.hay {
 		return
 	}
@@ -929,18 +980,18 @@ func (tc *compTesela) sintetizar(reducir int) {
 			continue
 		}
 		if tc.ent != nil {
-			inversa53(tc.ent, tc.w, w, h, rs.x0&1, rs.y0&1, enTrozos)
+			inversa53(tc.ent, tc.w, w, h, rs.x0&1, rs.y0&1, en)
 		} else {
-			inversa97(tc.flo, tc.w, w, h, rs.x0&1, rs.y0&1, enTrozos)
+			inversa97(tc.flo, tc.w, w, h, rs.x0&1, rs.y0&1, en)
 		}
 	}
 }
 
 // mezclar deshace la transformación de color de los tres primeros componentes (anexo G).
-func (t *tesela) mezclar() {
+func (t *tesela) mezclar(en reparto) {
 	a, b, c := &t.comp[0], &t.comp[1], &t.comp[2]
 	if a.ent != nil && len(b.ent) == len(a.ent) && len(c.ent) == len(a.ent) {
-		enTrozos(len(a.ent), func(i, j int) {
+		en(len(a.ent), len(a.ent), func(i, j int) {
 			for ; i < j; i++ {
 				y, u, v := a.ent[i], b.ent[i], c.ent[i]
 				g := y - (u+v)>>2
@@ -948,7 +999,7 @@ func (t *tesela) mezclar() {
 			}
 		})
 	} else if a.flo != nil && len(b.flo) == len(a.flo) && len(c.flo) == len(a.flo) {
-		enTrozos(len(a.flo), func(i, j int) {
+		en(len(a.flo), len(a.flo), func(i, j int) {
 			for ; i < j; i++ {
 				y, u, v := a.flo[i], b.flo[i], c.flo[i]
 				a.flo[i], b.flo[i], c.flo[i] = y+1.402*v, y-0.344136*u-0.714136*v, y+1.772*u
@@ -958,7 +1009,7 @@ func (t *tesela) mezclar() {
 }
 
 // volcar copia la tesela al plano, con el desplazamiento de nivel y los topes del componente.
-func (tc *compTesela) volcar(p *Plano, reducir int) {
+func (tc *compTesela) volcar(p *Plano, reducir int, en reparto) {
 	rs := &tc.res[len(tc.res)-1-reducir]
 	x, y := rs.x0-p.ox0, rs.y0-p.oy0
 	lo, hi, mas := int32(0), int32(1)<<uint(p.Bits)-1, int32(1)<<uint(p.Bits-1)
@@ -968,7 +1019,7 @@ func (tc *compTesela) volcar(p *Plano, reducir int) {
 	if p.Signo {
 		lo, hi, mas = -mas, mas-1, 0
 	}
-	enTrozos(tc.h, func(a, b int) {
+	en(tc.h, tc.w*tc.h, func(a, b int) {
 		for j := a; j < b; j++ {
 			o := p.V[(y+j)*p.W+x : (y+j)*p.W+x+tc.w]
 			if tc.ent != nil {

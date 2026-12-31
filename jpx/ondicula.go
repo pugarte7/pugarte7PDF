@@ -17,7 +17,7 @@ var pesos97 = [4]float32{delta97, gamma97, beta97, alfa97}
 
 // inversa53 e inversa97 deshacen un nivel en v (paso st): la región [0,w)x[0,h), con las bajas delante, pasa a tener
 // las muestras en su sitio. px, py: paridad de la primera columna y de la primera fila (1 si empieza en una alta).
-func inversa53(v []int32, st, w, h, px, py int, tareas func(n int, f func(a, b int))) {
+func inversa53(v []int32, st, w, h, px, py int, tareas reparto) {
 	inversa(v, st, w, h, px, py, 2, func(e int, d, p, q []int32) {
 		if e == 0 {
 			bajas53(d, p, q)
@@ -27,7 +27,7 @@ func inversa53(v []int32, st, w, h, px, py int, tareas func(n int, f func(a, b i
 	}, nil, tareas)
 }
 
-func inversa97(v []float32, st, w, h, px, py int, tareas func(n int, f func(a, b int))) {
+func inversa97(v []float32, st, w, h, px, py int, tareas reparto) {
 	inversa(v, st, w, h, px, py, 4, func(e int, d, p, q []float32) { elevar97(d, p, q, pesos97[e]) },
 		func(bajas, altas []float32) {
 			escalar97(bajas, k97)
@@ -36,13 +36,13 @@ func inversa97(v []float32, st, w, h, px, py int, tareas func(n int, f func(a, b
 }
 
 func inversa[T int32 | float32](v []T, st, w, h, px, py, pasos int, elevar func(e int, d, p, q []T),
-	escalar func(bajas, altas []T), tareas func(n int, f func(a, b int))) {
+	escalar func(bajas, altas []T), tareas reparto) {
 	if w == 1 && px == 1 {
 		for y := range h {
 			v[y*st] /= 2
 		}
 	} else if w > 1 {
-		tareas(h, func(a, b int) {
+		tareas(h, w*h, func(a, b int) {
 			t := make([]T, w)
 			nb := (w + 1 - px) / 2
 			for y := a; y < b; y++ {
@@ -71,7 +71,7 @@ func inversa[T int32 | float32](v []T, st, w, h, px, py, pasos int, elevar func(
 			v[x] /= 2
 		}
 	} else if h > 1 {
-		tareas((w+anchoV-1)/anchoV, func(a, b int) {
+		tareas((w+anchoV-1)/anchoV, w*h, func(a, b int) {
 			t := make([]T, h*anchoV)
 			nb := (h + 1 - py) / 2
 			l, a2 := t[:nb*anchoV], t[nb*anchoV:]

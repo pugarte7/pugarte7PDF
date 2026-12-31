@@ -5,6 +5,8 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 )
@@ -126,5 +128,35 @@ func BenchmarkDecodificar(b *testing.B) {
 	for b.Loop() {
 		im, _ := Abrir(d)
 		im.Decodificar(0)
+	}
+}
+
+// Lo mismo con un núcleo que con todos, también si faltan datos.
+func TestNucleosALaVez(t *testing.T) {
+	r := rand.New(rand.NewSource(2))
+	for _, f := range ficheros(t) {
+		b, _ := os.ReadFile(f)
+		for k := range 12 {
+			q := bytes.Clone(b)
+			if k > 0 {
+				q = q[:len(q)-r.Intn(len(q)*3/4)]
+				q[len(q)-1-r.Intn(len(q)/4)] ^= byte(1 + r.Intn(255))
+			}
+			var antes []Plano
+			for _, n := range []int{1, 7} {
+				func() {
+					defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(n))
+					im, err := Abrir(q)
+					if err != nil || !im.Cabe(k%3) || im.W*im.H > 1<<20 {
+						return
+					}
+					ps, _ := im.Decodificar(k % 3)
+					if n > 1 && !slices.EqualFunc(ps, antes, func(a, b Plano) bool { return a.W == b.W && a.H == b.H && slices.Equal(a.V, b.V) }) {
+						t.Errorf("%s, cambio %d: con %d núcleos no da lo mismo", f, k, n)
+					}
+					antes = ps
+				}()
+			}
+		}
 	}
 }
