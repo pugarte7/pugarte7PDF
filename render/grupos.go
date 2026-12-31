@@ -293,7 +293,11 @@ func (m *miradaUsos) mirar(dic pdf.Dict, lista bool) *nodoUso {
 					n.usos |= usoGrupos
 				}
 			}
-			seguir(o["Resources"], false)
+			r := d.Dic(o["Resources"])
+			if t := d.Nombre(o["Subtype"]); r == nil && (t == "Form" || t == "Type3") {
+				r = m.c.inherited.page // lo demás que hereda es de quien lo usa, que ya cuenta (ver inheritedResources)
+			}
+			seguir(r, false)
 		}
 	} else {
 		for _, v := range d.Dic(dic["ExtGState"]) {
