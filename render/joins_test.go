@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"math"
 	"testing"
 )
@@ -66,6 +67,21 @@ func TestBigCircles(t *testing.T) {
 		}
 		if len(l.S) == 0 || worst > 0.11 {
 			t.Errorf("radius %g: %d numbers, %.3f px away from the circle", r, len(l.S), worst)
+		}
+	}
+}
+
+// A sharp miter goes where the tangents of its curves say, and it is under the limit or over it as they do: a slight error in them moves the tip a
+// lot. Here 1/sin(half the angle) is 9.2, or 10.8.
+func TestMiterBetweenCurves(t *testing.T) {
+	for _, c := range []struct {
+		dy   float64
+		tip  bool
+		name string
+	}{{2.17, true, "under"}, {1.85, false, "over"}} {
+		s := fmt.Sprintf("8 w 10 M 10 50 m 20 49 30.1 %.2f 50 50 c 30.1 %.2f 20 51 10 50 c S", 50-c.dy, 50+c.dy)
+		if a := alfa30(pintar30([]byte(s), nil), 70, 50); (a > 0.99) != c.tip || (a < 0.01) == c.tip {
+			t.Errorf("%s the limit: %g at 20 from the corner", c.name, a)
 		}
 	}
 }

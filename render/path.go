@@ -376,6 +376,9 @@ func (tz *paraTrazo) cubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol f
 		// Con una pluma ancha para la curva se ve hacia dónde van la primera recta y la última, en el remate o en la unión
 		// que haya ahí: llevan un punto más, tan cerca de la punta que salen como la tangente.
 		dt, lim := 1/float64(n), tol/tz.hw
+		if lim < 1.0/8 {
+			lim /= 16 // y la punta de una unión en inglete se mueve mucho más que las rectas que la forman
+		}
 		ta := puntaCubica(x0, y0, x1, y1, x2, y2, x3, y3, dt, lim)
 		tb := puntaCubica(x3, y3, x2, y2, x1, y1, x0, y0, dt, lim)
 		if ta < dt {
