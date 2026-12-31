@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"gopdf/pdf"
 )
@@ -79,6 +80,32 @@ func TestRecordedClipsWeigh(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Errorf("%s: another drawing", c.name)
 		}
+	}
+}
+
+// A piece that has recorded too much may be holding the beginning of a clip that ends in the next one.
+func TestSplitClipsAndFullPieces(t *testing.T) {
+	var b strings.Builder
+	for k := range 400 {
+		fmt.Fprintf(&b, "q %.2f .5 0 rg %d %d 90 90 re f\n", float64(k%7)/7, k*7%900, k*13%900)
+		for i := range 40 {
+			fmt.Fprintf(&b, "%d %d %c\n", (k*31+i*i*17)%1000, (k*11+i*57)%1000, "ml"[min(i, 1)])
+		}
+		b.WriteString("h W n 0 .2 1 rg 0 0 1000 1000 re f Q\n")
+	}
+	want, _ := drawInPieces(t, "", b.String(), 5000, 1<<40)
+	done := make(chan bool)
+	go func() {
+		got, _ := drawInPieces(t, "", b.String(), 5000, 1)
+		done <- bytes.Equal(got, want)
+	}()
+	select {
+	case equal := <-done:
+		if !equal {
+			t.Error("another drawing")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("stuck")
 	}
 }
 
