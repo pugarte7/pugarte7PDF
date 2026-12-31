@@ -79,6 +79,22 @@ func TestReducedJPXIndices(t *testing.T) {
 	}
 }
 
+// How much an image is reduced depends on the samples it has, which can be fewer than its size says: here one every 2 x 2.
+func TestReducedJPXOfFewerSamples(t *testing.T) {
+	b := leerPrueba(t, "gris.j2k")
+	half := bytes.Clone(b)
+	for _, i := range []int{8, 12, 24, 28} { // image and tile
+		binary.BigEndian.PutUint32(half[i:], 2*binary.BigEndian.Uint32(half[i:]))
+	}
+	half[43], half[44] = 2, 2
+	for _, side := range []int{20, 41} {
+		want, got := drawJPX(t, 83, 61, side, "/ColorSpace /DeviceGray", b), drawJPX(t, 166, 122, side, "/ColorSpace /DeviceGray", half)
+		if n := far(want, got); n > 1 {
+			t.Errorf("at %d: %d", side, n)
+		}
+	}
+}
+
 // One channel of one bit is as good for a stencil as the same bits in any other filter (7.4.9), and there /Decode counts.
 // bits.j2k: x/5 + y/7 is a multiple of 3, or x > 40.
 func TestJPXStencil(t *testing.T) {

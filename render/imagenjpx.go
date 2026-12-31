@@ -47,7 +47,10 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, claves []uin
 	entera := indexado || im.Paleta != nil || claves != nil && opacidad == 0 ||
 		opacidad == 1 && slices.ContainsFunc(im.Canales, func(c jpx.Canal) bool { return c.Tipo == 1 })
 	reducir := 0
-	for !entera && reducir < im.Niveles() && g.deja(im.W, im.H, reducir+1) {
+	dx, dy := im.Paso()
+	q := g
+	q.rx, q.ry = g.rx/dx, g.ry/dy
+	for !entera && reducir < im.Niveles() && q.deja(im.W/dx, im.H/dy, reducir+1) {
 		reducir++
 	}
 	for reducir < im.Niveles() && !im.Cabe(reducir) {
@@ -61,8 +64,8 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, claves []uin
 	for _, p := range planos { // con submuestreo manda el más grande
 		o.w, o.h = max(o.w, p.W), max(o.h, p.H)
 	}
-	if g.nx == 0 {
-		o.g.rx, o.g.ry = max(1, g.rx>>uint(reducir)), max(1, g.ry>>uint(reducir))
+	if g.nx == 0 { // para las muestras que hay, que con submuestreo pueden ser menos
+		o.g.rx, o.g.ry = max(1, g.rx*o.w/im.W), max(1, g.ry*o.h/im.H)
 	}
 	canales := canalesJPX(im, planos, indexado)
 

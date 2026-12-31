@@ -547,6 +547,15 @@ func (im *Imagen) Niveles() int {
 	return n
 }
 
+// Paso dice cada cuántos píxeles hay una muestra en el componente que más tiene.
+func (im *Imagen) Paso() (dx, dy int) {
+	dx, dy = 255, 255
+	for _, c := range im.comps {
+		dx, dy = min(dx, c.dx), min(dy, c.dy)
+	}
+	return
+}
+
 // Cabe dice si la imagen, saltándose reducir niveles, no pasa del tope de muestras.
 func (im *Imagen) Cabe(reducir int) bool {
 	k := 1 << uint(reducir)
