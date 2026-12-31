@@ -128,7 +128,7 @@ func (g *heldGlyph) paint(h *Interprete) {
 		g.draw(h)
 		return
 	}
-	h.pintarGlifo(g.tr, g.m, 0, &h.txt)
+	h.pintarGlifo(g.tr, g.m, 0)
 }
 
 // samePaint says whether two states fill alike.

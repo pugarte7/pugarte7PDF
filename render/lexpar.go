@@ -625,8 +625,8 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 			t = t2
 		}
 		b := src.hasta(t.fin)
-		if t.bi || ip != nil && len(it.pila) > maxPilaTrozo {
-			// Imagen en línea, o demasiados estados guardados para llevárselos todos a cada trozo: desde el comienzo de
+		if t.bi || ip != nil && (len(it.pila) > maxPilaTrozo || it.txt.mancha != nil) {
+			// Imagen en línea, o demasiados estados guardados (o un lienzo) para llevárselos a cada trozo: desde el comienzo de
 			// este se sigue por el camino normal, con los operandos pendientes.
 			if ip != nil {
 				ip.terminar(k)
@@ -798,7 +798,7 @@ func (it *Interprete) operadorNums(op uint8, v []float64) {
 		ta := &it.txt
 		ta.tm, ta.tlm = Identidad, Identidad
 		ta.dentro = true
-		ta.recorte = nil
+		ta.recorte, ta.mancha = nil, nil
 	case numTd:
 		if n >= 2 {
 			ta := &it.txt

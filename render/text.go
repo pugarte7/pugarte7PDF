@@ -32,8 +32,71 @@ type EstadoTexto struct {
 
 type textoActivo struct {
 	tm, tlm Matriz
-	recorte *Trazado // trazados acumulados para los modos de recorte
+	recorte *Trazado    // trazados acumulados para los modos de recorte
+	mancha  *Interprete // si son demasiados, el que los pinta en un lienzo aparte (ver sumarAlRecorte)
 	dentro  bool
+}
+
+// copia da t con su propio recorte: el de t sigue creciendo.
+func (t textoActivo) copia() textoActivo {
+	if r := t.recorte; r != nil {
+		t.recorte = &Trazado{Ops: slices.Clone(r.Ops), P: slices.Clone(r.P), hay: r.hay}
+	}
+	return t
+}
+
+// maxOpsRecorteTexto: los trazados de un texto que recorta se guardan hasta aquí. Los de uno de unos MB no caben en memoria: se
+// pintan, y el recorte es lo que cubren.
+var maxOpsRecorteTexto = 1 << 16
+
+// sumarAlRecorte añade al recorte una letra, que m lleva a píxeles.
+func (it *Interprete) sumarAlRecorte(g *glifo, m *Matriz) {
+	ta, tr := &it.txt, g.tr
+	if ta.recorte == nil {
+		ta.recorte = &Trazado{hay: true}
+	}
+	if fueraDe(&g.caja, m, it.dest.R) {
+		return
+	}
+	r := ta.recorte
+	if ta.mancha == nil && len(r.Ops)+len(tr.Ops) > maxOpsRecorteTexto {
+		l := NuevoLienzo(it.dest.R)
+		l.serie = it.dest.serie
+		ta.mancha = nuevoInterprete(it.doc, l, Identidad, nil, nil, it.c, l.R)
+		ta.mancha.tr = *r
+		ta.mancha.rellenar(false)
+		*r = Trazado{hay: true}
+	}
+	if h := ta.mancha; h != nil {
+		h.pintarGlifo(tr, *m, 0)
+		return
+	}
+	r.Ops = append(r.Ops, tr.Ops...)
+	for k := 0; k+1 < len(tr.P); k += 2 {
+		x, y := m.Aplicar(tr.P[k], tr.P[k+1])
+		r.P = append(r.P, x, y)
+	}
+}
+
+// recortarConMancha interseca el recorte con lo que ha pintado h, que ya no hace falta.
+func (it *Interprete) recortarConMancha(h *Interprete) {
+	it.sinMarco()
+	it.vaciarPend()
+	it.liso.vale, it.gs.recCortado = false, false
+	h.vaciarPend()
+	h.dest.vaciarCola()
+	var cov *Cobertura
+	if r, l := it.limite(), h.dest; !r.Vacio() {
+		cov = &Cobertura{R: r, A: make([]float32, r.W()*r.H())}
+		for y := range r.H() {
+			p := l.P[4*((r.Y0+y-l.R.Y0)*l.R.W()+r.X0-l.R.X0):]
+			for x := range r.W() {
+				cov.A[y*r.W()+x] = p[4*x+3]
+			}
+		}
+	}
+	h.dest.Liberar()
+	it.recortarCon(cov)
 }
 
 // glifo es el contorno de un glifo en unidades de texto (1 = tamaño de la fuente), el área que cubre y su caja.
@@ -830,10 +893,13 @@ func (it *Interprete) operadorTexto(op string, ops []operando) {
 	case "BT":
 		ta.tm, ta.tlm = Identidad, Identidad
 		ta.dentro = true
-		ta.recorte = nil
+		ta.recorte, ta.mancha = nil, nil
 	case "ET":
 		ta.dentro = false
-		if ta.recorte != nil {
+		if ta.mancha != nil {
+			it.recortarConMancha(ta.mancha)
+			ta.recorte, ta.mancha = nil, nil
+		} else if ta.recorte != nil {
 			// Recorte con el texto acumulado (modos 4-7).
 			guard := it.tr
 			it.tr = *ta.recorte
@@ -1019,8 +1085,11 @@ func (it *Interprete) mostrar(s []byte) {
 					if vertical {
 						m = Matriz{1, 0, 0, 1, -vx / 1000, -vy / 1000}.Mul(m)
 					}
-					if it.apunte != nil || modo != 0 || !it.fuera(&g.caja, &m) {
-						it.pintarGlifo(g.tr, m, modo, ta)
+					if modo >= 4 {
+						it.sumarAlRecorte(g, &m)
+					}
+					if it.apunte != nil || modo&3 == 1 || modo&3 == 2 || !fueraDe(&g.caja, &m, it.limite()) {
+						it.pintarGlifo(g.tr, m, modo)
 					}
 				}
 			}
@@ -1175,17 +1244,16 @@ func tolGlifo(m Matriz) float64 {
 	return recortar(m.EscalaMax()*0.01, 0.01, tolAplanado)
 }
 
-// fuera dice si una letra de caja c, llevada al dispositivo por m, no puede tocar lo que se está pintando. Al dibujar por
+// fueraDe dice si una letra de caja c, llevada al dispositivo por m, no puede tocar lim, lo que se está pintando. Al dibujar por
 // bandas es lo que pasa con casi todas, y mirar la caja es mucho menos que mirar cada punto.
-func (it *Interprete) fuera(c *Rect, m *Matriz) bool {
-	lim := it.limite()
+func fueraDe(c *Rect, m *Matriz, lim IRect) bool {
 	x, y := m.Aplicar((c.X0+c.X1)/2, (c.Y0+c.Y1)/2)
 	w, h := (c.X1-c.X0)/2, (c.Y1-c.Y0)/2
 	dx, dy := math.Abs(m[0])*w+math.Abs(m[2])*h+1, math.Abs(m[1])*w+math.Abs(m[3])*h+1
 	return x+dx < float64(lim.X0) || x-dx > float64(lim.X1) || y+dy < float64(lim.Y0) || y-dy > float64(lim.Y1)
 }
 
-func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActivo) {
+func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int) {
 	lim := it.limite()
 	if lim.Vacio() && it.apunte == nil {
 		return
@@ -1201,7 +1269,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 			return
 		}
 	}
-	if caja.Pixeles().Interseca(lim).Vacio() && modo < 4 {
+	if caja.Pixeles().Interseca(lim).Vacio() {
 		return
 	}
 	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && !it.soloEstado
@@ -1212,7 +1280,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 			relleno = false
 		}
 	} else if it.holds(it.gs.AlfaT) || relleno && it.holds(it.gs.AlfaR) {
-		it.hold(heldGlyph{quad: quadOf(caja, &Identidad), draw: func(h *Interprete) { h.pintarGlifo(tr, m, modo&3, &h.txt) }})
+		it.hold(heldGlyph{quad: quadOf(caja, &Identidad), draw: func(h *Interprete) { h.pintarGlifo(tr, m, modo&3) }})
 		relleno, trazo = false, false
 	}
 	if trazo && relleno && it.trazoTransparente() && !it.dest.ko { // ahí ya lo quita el lienzo
@@ -1244,15 +1312,6 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	it.hueco = nil
 	if trazo {
 		it.trazandoGlifo(tr, m, it.trazar)
-	}
-	if modo >= 4 {
-		if ta.recorte == nil {
-			ta.recorte = &Trazado{}
-		}
-		t := transformarTrazado(tr, m)
-		ta.recorte.Ops = append(ta.recorte.Ops, t.Ops...)
-		ta.recorte.P = append(ta.recorte.P, t.P...)
-		ta.recorte.hay = true
 	}
 }
 
@@ -1288,7 +1347,7 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	b := it.c.contenido(it.doc, s)
 	if tr := f.contornoT3(code, b); tr != nil && m.Finita() {
 		if !tr.Vacio() {
-			it.pintarGlifo(tr, m, 0, &it.txt)
+			it.pintarGlifo(tr, m, 0)
 		}
 		return
 	}
