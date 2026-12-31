@@ -42,6 +42,7 @@ type Recorte struct {
 	copia  *Recorte
 	igual  *Recorte // el marco del que es copia, mientras no se estreche: tienen la misma cobertura
 	padre  *Recorte // el recorte dentro del que se hizo este, si no era un rectángulo de píxeles enteros (ver bordes.go)
+	antes  *Recorte // este mismo, como lo hizo y lo usó el trozo del contenido en el que está (ver enlazarRecortes)
 }
 
 // Color de relleno o de trazo.
@@ -844,11 +845,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			it.tr.Rect(v[0], v[1], v[2], v[3])
 		}
 	case "f", "F":
-		it.rellenar(false)
-		it.finTrazado()
+		it.fillPath(false)
 	case "f*":
-		it.rellenar(true)
-		it.finTrazado()
+		it.fillPath(true)
 	case "S":
 		it.trazar()
 		it.finTrazado()

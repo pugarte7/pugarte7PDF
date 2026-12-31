@@ -144,7 +144,8 @@ type trabajoTrozo struct {
 	// sigue la pasada de estado (ver cortar).
 	pend       *pinturaPend
 	dejarPend  bool
-	pendActual bool // en el recorte con el que acabó
+	pendActual bool       // en el recorte con el que acabó
+	recs       []*Recorte // los recortes con los que acabó: los guardados y el de ahora
 	// suelta: el trozo ya no le hace falta a quien llama (son tres: la pasada de estado, el trabajador y
 	// el ensamblador; el último devuelve el búfer de fichas).
 	suelta func()
@@ -162,6 +163,7 @@ type interPar struct {
 	fin       chan struct{}
 	wg        sync.WaitGroup
 	cerrado   bool
+	ensam     *trabajoTrozo // el último ensamblado
 	ultimo    *trabajoTrozo // el último repartido, aún sin aprobar
 	previo    *trabajoTrozo // el de antes, si tampoco lo está
 
@@ -434,6 +436,7 @@ func (ip *interPar) ensamblar() {
 		ip.ensamblado(pintado, siguiente)
 	}
 	for tb := range ip.orden {
+		ip.enlazarRecortes(tb.ini.pila, tb.ini.gs.Rec)
 		// Mientras espera al trozo, en cuanto el lienzo acaba de pintar algo se le da lo pendiente.
 		aprobado, partes := tb.aprobado, chan grabacion(nil)
 		for esperando := true; esperando; {
@@ -460,6 +463,7 @@ func (ip *interPar) ensamblar() {
 		dar(tb.peso, tb.k+1, func() {
 			if !tb.cortado { // si lo está, ni este ni los siguientes (no los hay: la pasada de estado no reparte más)
 				ip.repetir(tb)
+				ip.ensam = tb
 			}
 			tb.grab = nil
 		})
@@ -502,8 +506,31 @@ func (ip *interPar) repetir(tb *trabajoTrozo) {
 	}
 }
 
+// enlazarRecortes empareja los recortes que tiene la pasada de estado al acabar el último trozo ensamblado con los que ha hecho y
+// usado quien lo ha interpretado, que son otros: lo que había en su borde antes de pintar con ellos (ver bordes.go) lo tienen esos.
+func (ip *interPar) enlazarRecortes(pila []Estado, ahora *Recorte) {
+	if ip.ensam == nil || len(ip.ensam.recs) != len(pila)+1 {
+		return
+	}
+	for i, a := range ip.ensam.recs {
+		rc := ahora
+		if i < len(pila) {
+			rc = pila[i].Rec
+		}
+		if rc != nil && a != nil && rc != a && rc.antes == nil {
+			rc.antes = a
+		}
+	}
+	ip.ensam.recs = nil
+}
+
 func (tb *trabajoTrozo) guardarPend(h *Interprete) {
 	h.releaseGlyphs()
+	tb.recs = make([]*Recorte, 0, len(h.pila)+1)
+	for i := range h.pila {
+		tb.recs = append(tb.recs, h.pila[i].Rec)
+	}
+	tb.recs = append(tb.recs, h.gs.Rec)
 	tb.pend, h.pend = h.pend, nil
 	tb.pendActual = tb.pend != nil && tb.pend.rc == h.gs.Rec
 	if tb.pend != nil {
@@ -520,6 +547,7 @@ func (ip *interPar) terminar(k int) {
 	ip.cerrar()
 	it := ip.it
 	it.soloEstado = false
+	ip.enlazarRecortes(it.pila, it.gs.Rec)
 	if it.tr.ligero {
 		abierto := !it.tr.Vacio()
 		nuevo := Trazado{hay: it.tr.hay, cx: it.tr.cx, cy: it.tr.cy, sx: it.tr.sx, sy: it.tr.sy}

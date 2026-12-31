@@ -791,8 +791,7 @@ func (it *Interprete) operadorNums(op uint8, v []float64) {
 		}
 	case numF:
 		it.releaseGlyphs()
-		it.rellenar(false)
-		it.finTrazado()
+		it.fillPath(false)
 	case numBT:
 		it.releaseGlyphs()
 		ta := &it.txt

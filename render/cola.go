@@ -34,7 +34,7 @@ type elemCola struct {
 	alfa  float32
 	modo  uint8 // con mirarVueltas y unContorno
 	tipo  uint8
-	rec   uint16 // recorte por el que se multiplica su cobertura: cola.recs[rec-1]; 0, ninguno (solo elemSegs, elemFuturo, elemCeldas y elemJunta)
+	rec   uint16 // recorte por el que se multiplica su cobertura: cola.recs[rec-1]; 0, ninguno (solo elemSegs, elemFuturo, elemCeldas, elemJunta y elemEdge)
 }
 
 const (
@@ -50,6 +50,7 @@ const (
 	elemCuadrado        // un rectángulo diminuto (ver encolarCuadrado)
 	elemJunta           // el lado que comparten dos rellenos (ver juntas.go)
 	elemTramos          // un recorte entero, en cola.tramos (s0)
+	elemEdge            // no pinta: apunta lo que hay en el borde de un recorte (ver fillclip.go)
 )
 
 // Se suman al modo de un elemento: mirarVueltas si tiene Lineas.mirar, y unContorno si además no hace falta mientras no se crucen
@@ -1182,6 +1183,10 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		}
 		if e.tipo == elemTramos {
 			c.pintarTramos(q.tramos[e.s0], e, y0, y1, t)
+			continue
+		}
+		if e.tipo == elemEdge {
+			c.noteEdge(q.recs[e.rec-1], y0, y1)
 			continue
 		}
 		if e.tipo == elemFuturo {
