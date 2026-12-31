@@ -46,15 +46,23 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 	if sinColor(s.Esp) {
 		return nil
 	}
-	if fo := dic["Function"]; fo != nil {
-		s.F = it.c.funcion(d, fo)
-		// Una función de tantas entradas como haga falta para el tipo; si no, el sombreado no vale.
-		entradas := 1
-		if t == 1 {
-			entradas = 2
-		}
-		if m, ok := s.F.(*funcMuestreada); ok && len(m.tam) != entradas {
+	// Sin la función que le hace falta, o con una que no se entiende, el sombreado no vale: ni siquiera se pinta su fondo.
+	if fo := d.Resolver(dic["Function"]); fo != nil || t >= 1 && t <= 3 {
+		switch s.F = it.c.funcion(d, fo); f := s.F.(type) {
+		case nil:
 			return nil
+		case *funcArray: // una por componente
+			if len(f.fs) != s.Esp.N() {
+				return nil
+			}
+		case *funcMuestreada: // de tantas entradas como haga falta para el tipo
+			entradas := 1
+			if t == 1 {
+				entradas = 2
+			}
+			if len(f.tam) != entradas {
+				return nil
+			}
 		}
 	}
 	s.Caja = numsHasta(d, dic["BBox"], 4)
@@ -168,9 +176,6 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 	d := it.doc
 	switch sh.Tipo {
 	case 1:
-		if sh.F == nil {
-			return nil
-		}
 		dom := numsHasta(d, sh.Dict["Domain"], 4)
 		if len(dom) < 4 {
 			dom = []float64{0, 1, 0, 1}
@@ -194,9 +199,6 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 		}
 		return s
 	case 2, 3:
-		if sh.F == nil {
-			return nil
-		}
 		coords := numsHasta(d, sh.Dict["Coords"], 6)
 		dom := numsHasta(d, sh.Dict["Domain"], 2)
 		if len(dom) < 2 {

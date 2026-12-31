@@ -32,3 +32,38 @@ func TestCutFunctions(t *testing.T) {
 		}
 	}
 }
+
+// shadingWith paints a shading with that function over a green page, with sh and as a pattern with a blue background.
+func shadingWith(t *testing.T, function string, objs ...string) (direct, pattern [3]int) {
+	t.Helper()
+	const resources, page = "/Shading << /S 7 0 R >> /Pattern << /P << /PatternType 2 /Shading 7 0 R >> >>", "0 1 0 rg 0 0 100 100 re f "
+	objs = append([]string{"<< /ShadingType 2 /ColorSpace /DeviceRGB /Background [0 0 1] /Coords [0 0 60 0] /Function " + function + " >>"}, objs...)
+	return puntoDe(t, 40, 50, resources, page+"/S sh", objs...), puntoDe(t, 80, 50, resources, page+"/Pattern cs /P scn 0 0 100 100 re f", objs...)
+}
+
+// Without a function that gives all its components, a shading paints nothing, and neither does its background.
+func TestShadingWithoutFunction(t *testing.T) {
+	const gray = "<< /FunctionType 2 /Domain [0 1] /C0 [.5] /C1 [.5] /N 1 >>"
+	green := [3]int{0, 255, 0}
+	for _, c := range []struct {
+		name, function string
+		direct         [3]int // green: nothing is painted
+	}{
+		{"valid", plainRed, [3]int{255, 0, 0}},
+		{"three of one component", "[" + gray + gray + gray + "]", [3]int{128, 128, 128}},
+		{"null", "null", green},
+		{"missing", "99 0 R", green},
+		{"without type", "<< /Domain [0 1] /C0 [1 0 0] /C1 [1 0 0] /N 1 >>", green},
+		{"two of one component", "[" + gray + gray + "]", green},
+		{"one of three that is not valid", "[" + gray + " null " + gray + "]", green},
+		{"empty list", "[]", green},
+	} {
+		background := [3]int{0, 0, 255}
+		if c.direct == green {
+			background = green
+		}
+		if direct, pattern := shadingWith(t, c.function); !pareceA(direct, c.direct) || !pareceA(pattern, background) {
+			t.Errorf("%s: %v and %v instead of %v and %v", c.name, direct, pattern, c.direct, background)
+		}
+	}
+}
