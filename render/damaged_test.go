@@ -173,3 +173,14 @@ func TestMeshBits(t *testing.T) {
 		}
 	}
 }
+
+// There are seven types of shading: another number paints nothing, not even the background.
+func TestShadingType(t *testing.T) {
+	green := [3]int{0, 255, 0}
+	for _, kind := range []string{"0", "8", "-2", "/X", "null"} {
+		shading := "<< /ShadingType " + kind + " /ColorSpace /DeviceRGB /Background [0 0 1] /Coords [0 0 100 0] /Function " + plainRed + " >>"
+		if v := puntoDe(t, 50, 50, "/Pattern << /P << /PatternType 2 /Shading 7 0 R >> >>", "0 1 0 rg 0 0 100 100 re f /Pattern cs /P scn 0 0 100 100 re f", shading); !pareceA(v, green) {
+			t.Errorf("type %s: %v instead of %v", kind, v, green)
+		}
+	}
+}

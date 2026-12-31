@@ -39,13 +39,16 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 		return nil
 	}
 	t, _ := pdf.Int(d.Resolver(dic["ShadingType"]))
+	if t < 1 || t > 7 {
+		return nil
+	}
 	s := &Sombreado{Tipo: t, Dict: dic, St: st}
 	s.Esp = it.c.espacio(d, dic["ColorSpace"], it.recursos)
 	if s.Esp == nil || sinColor(s.Esp) {
 		return nil
 	}
 	// Sin la función que le hace falta, o con una que no se entiende, el sombreado no vale: ni siquiera se pinta su fondo.
-	if fo := d.Resolver(dic["Function"]); fo != nil || t >= 1 && t <= 3 {
+	if fo := d.Resolver(dic["Function"]); fo != nil || t <= 3 {
 		switch s.F = it.c.funcion(d, fo); f := s.F.(type) {
 		case nil:
 			return nil
