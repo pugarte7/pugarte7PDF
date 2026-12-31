@@ -1811,7 +1811,11 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 			if d.Nombre(v) == "None" {
 				gs.Mascara = nil
 			} else if sm := d.Dic(v); sm != nil {
-				gs.Mascara = it.mascaraSuave(sm)
+				if it.recorder != nil {
+					gs.Mascara = &Cobertura{} // sea cual sea, lo que se pinte con ella no es opaco (ver cellRecorder.add): no hace falta dibujarla
+				} else {
+					gs.Mascara = it.mascaraSuave(sm)
+				}
 			}
 		case "TK":
 			if tk, ok := d.Resolver(v).(bool); ok {

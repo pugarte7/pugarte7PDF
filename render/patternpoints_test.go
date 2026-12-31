@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"runtime"
 	"testing"
 
 	"gopdf/pdf"
@@ -160,6 +161,32 @@ func TestPatternPointsOnlyShapes(t *testing.T) {
 	alone := nestedPage("1 0 0 rg 10 10 30 40 re f 0 0 1 RG 4 w 2 2 96 96 re S", innerCell, 4)
 	if changes(alone) {
 		t.Error("the page changes with only one pattern")
+	}
+}
+
+// Reading a cell to know what it paints does not draw its soft masks, at 4096 pixels per side: one is enough to know that it is not opaque.
+func TestReadingCellsDrawsNoMasks(t *testing.T) {
+	defer func(v bool) { noPatternPoints = v }(noPatternPoints)
+	objs := append(nestedPage("/Soft gs "+outerCell, innerCell, 4),
+		[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>", ".5 g 0 0 100 100 re f"})
+	objs[1][0] = fmt.Sprintf(nestedTiling, 100., 100., 100., 100., turned(10, .4), "/Pattern << /B 6 0 R >> /ExtGState << /Soft << /SMask << /S /Luminosity /G 7 0 R >> >> >>")
+	draw := func(points bool) ([]byte, uint64) {
+		noPatternPoints, poolPix, poolCov = !points, almacenPix{}, almacenPix{}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		b, _ := drawOf(t, 100, "/Pattern << /A 5 0 R >>", objs...)
+		runtime.ReadMemStats(&after)
+		return b, after.TotalAlloc - before.TotalAlloc
+	}
+	want, least := draw(false)
+	got, used := draw(true)
+	if used > least+16<<20 {
+		t.Errorf("%d MB, and %d without reading the cells", used>>20, least>>20)
+	}
+	for i := range got {
+		if d := int(got[i]) - int(want[i]); d < -1 || d > 1 {
+			t.Fatalf("%d instead of %d in byte %d", got[i], want[i], i)
+		}
 	}
 }
 
