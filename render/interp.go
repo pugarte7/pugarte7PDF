@@ -1615,6 +1615,11 @@ func (it *Interprete) recortar(parImpar bool) {
 	it.liso.vale = false
 	if rc := it.gs.Rec; it.gs.recCortado && (rc.tr != nil || rc.marco != nil) {
 		it.recorteCortado = true
+		// En secuencia se estrecharía en el sitio, pero aún lo tiene algo grabado (o es de otro trozo): se estrecha otro igual.
+		it.gs.Rec = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, padre: rc}
+		if p := it.pend; p != nil && p.rc == rc {
+			p.rc = it.gs.Rec
+		}
 	}
 	it.gs.recCortado = false
 	lim := it.limite()

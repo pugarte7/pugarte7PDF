@@ -244,6 +244,8 @@ var waysCases = []struct{ name, content string }{
 	{"no current point", "100 100 700 300 re B* 100 900 900 200 v b"},
 	{"no current point after a skip", "406 797 401 165 re B* 959 725 918 220 v b"},
 	{"group with a transfer function", "/TR gs /X7 Do"},
+	{"group and then another clip", "100 100 m 900 200 l 500 900 l h W n q /X5 Do /X8 Do Q 300 100 m 600 900 l 100 500 l h W n 0 g 0 0 200 200 re f"},
+	{"group and then a clip in a frame", "100.5 100.5 700 700 re W n q .9 .2 -.2 .9 200 100 cm /X5 Do Q 300 100 m 600 900 l 100 500 l h W n"},
 }
 
 func TestSameInAllWays(t *testing.T) {
