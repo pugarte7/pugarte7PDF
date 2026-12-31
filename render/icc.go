@@ -3,6 +3,7 @@ package render
 import (
 	"encoding/binary"
 	"math"
+	"slices"
 	"sync"
 
 	"gopdf/pdf"
@@ -605,6 +606,14 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 	}
 	negro = recortar(negro, 0, 0.2)
 	e.tabla = make([]float32, 3*nodos)
+	if !lab || slices.Min(e.lados[:e.n]) < 5 {
+		// Con tan pocos nodos, o si son de luz lineal, no da igual interpolar aquí o en sRGB.
+		for i := range e.tabla {
+			e.tabla[i] = float32(valor(i))
+		}
+		e.exacta = func(v [3]float64) (r, g, b float32) { return color(aXYZ(v)) }
+		return true
+	}
 	for k := range nodos {
 		e.tabla[3*k], e.tabla[3*k+1], e.tabla[3*k+2] = color([3]float64(xyz[3*k:]))
 	}
