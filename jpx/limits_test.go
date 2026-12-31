@@ -6,6 +6,67 @@ import (
 	"testing"
 )
 
+// allocated: the MB that f asks for.
+func allocated(f func()) int {
+	var x, y runtime.MemStats
+	runtime.ReadMemStats(&x)
+	f()
+	runtime.ReadMemStats(&y)
+	return int((y.TotalAlloc - x.TotalAlloc) >> 20)
+}
+
+// single gives an image of w x h samples in one tile, with that style of coding and those packets.
+func single(w, h, components int, cod, packets []byte) []byte {
+	be := binary.BigEndian
+	b := []byte{0xFF, 0x4F}
+	seg := func(code byte, d []byte) { b = append(be.AppendUint16(append(b, 0xFF, code), uint16(2+len(d))), d...) }
+	siz := []byte{0, 0}
+	for _, v := range []int{w, h, 0, 0, w, h, 0, 0} {
+		siz = be.AppendUint32(siz, uint32(v))
+	}
+	siz = be.AppendUint16(siz, uint16(components))
+	for range components {
+		siz = append(siz, 7, 1, 1)
+	}
+	seg(0x51, siz)
+	seg(0x52, cod)
+	qcd := []byte{0x40}
+	for range 3*int(cod[5]) + 1 {
+		qcd = append(qcd, 8<<3)
+	}
+	seg(0x5C, qcd)
+	seg(0x90, append(be.AppendUint32([]byte{0, 0}, uint32(14+len(packets))), 0, 1))
+	return append(append(append(b, 0xFF, 0x93), packets...), 0xFF, 0xD9)
+}
+
+// A header of a hundred bytes can declare anything: what it costs has to follow the data.
+func TestMemoryFollowsTheData(t *testing.T) {
+	empty := make([]byte, 64)
+	for _, c := range []struct {
+		name string
+		b    []byte
+	}{
+		{"samples", single(3000, 3000, 3, []byte{0, 0, 0, 1, 0, 0, 4, 4, 0, 1}, empty)},
+		{"samples with levels", single(3000, 3000, 1, []byte{0, 0, 0, 1, 0, 5, 4, 4, 0, 0}, empty)},
+		{"blocks", single(4096, 3000, 1, []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1}, empty)},
+		{"precincts", single(500, 500, 1, []byte{1, 0, 0, 1, 0, 0, 4, 4, 0, 1, 0}, empty)},
+	} {
+		im, err := Abrir(c.b)
+		if err != nil {
+			t.Fatal(c.name, err)
+		}
+		var ps []Plano
+		if mb := allocated(func() { ps, err = im.Decodificar(0) }); err != nil || mb > 16 {
+			t.Errorf("%s: %v, %d MB", c.name, err, mb)
+		}
+		for _, p := range ps {
+			if len(p.V) != p.W*p.H || p.V[0] != 128 {
+				t.Errorf("%s: %d x %d, %d", c.name, p.W, p.H, p.V[0])
+			}
+		}
+	}
+}
+
 // tiled gives an image of side x side samples in tiles of one, all empty, with those markers in the header of each tile.
 func tiled(side, components int, markers ...byte) []byte {
 	be := binary.BigEndian
@@ -37,17 +98,16 @@ func TestTilesByComponents(t *testing.T) {
 	maxBloques = 1 << 14
 	cod := []byte{0xFF, 0x52, 0, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1}
 	for name, b := range map[string][]byte{"plain": tiled(30, 1000), "with their own parameters": tiled(30, 1000, cod...)} {
-		var x, y runtime.MemStats
-		runtime.ReadMemStats(&x)
-		im, err := Abrir(b)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := im.Decodificar(0); err != nil {
-			t.Error(err)
-		}
-		runtime.ReadMemStats(&y)
-		if mb := (y.TotalAlloc - x.TotalAlloc) >> 20; mb > 32 {
+		mb := allocated(func() {
+			im, err := Abrir(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := im.Decodificar(0); err != nil {
+				t.Error(err)
+			}
+		})
+		if mb > 32 {
 			t.Errorf("%s: %d MB", name, mb)
 		}
 	}

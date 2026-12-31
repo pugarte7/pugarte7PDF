@@ -23,7 +23,6 @@ type bloque struct {
 }
 
 type distrito struct { // «precinct» en una banda
-	bw, bh  int
 	bloques []bloque
 	inc     arbol
 	cer     arbol
@@ -34,7 +33,7 @@ type banda struct {
 	x0, y0, x1, y1 int
 	planos         int
 	delta          float32
-	dist           []distrito
+	dist           []*distrito // los que faltan no han traído nada (ver distrito)
 }
 
 type resolucion struct {
@@ -161,7 +160,7 @@ func (r *lectorCab) pasos() int {
 var errFin = errors.New("jpx: datos cortados")
 
 // paquete lee un paquete de los distritos k de la resolución. cab es de donde salen las cabeceras (nil: de los datos).
-func (tl *tesela) paquete(rs *resolucion, k, capa, estilo int) error {
+func (tl *tesela) paquete(rs *resolucion, k, capa int, par *parComp) error {
 	d := tl.datos
 	if len(d) == 0 {
 		return errFin
@@ -181,7 +180,10 @@ func (tl *tesela) paquete(rs *resolucion, k, capa, estilo int) error {
 	var trozos []trozo
 	if r.bit() != 0 {
 		for i := range rs.bandas {
-			ds := &rs.bandas[i].dist[k]
+			ds, err := rs.bandas[i].distrito(rs, k, par, tl.bloques)
+			if err != nil {
+				return err
+			}
 			for j := range ds.bloques {
 				b := &ds.bloques[j]
 				if !b.incluido {
@@ -211,7 +213,7 @@ func (tl *tesela) paquete(rs *resolucion, k, capa, estilo int) error {
 				}
 				for np > 0 {
 					if n := len(b.segs); n == 0 || b.segs[n-1].pasos == b.segs[n-1].max {
-						b.segs = append(b.segs, segmento{max: maxPasos(b.segs, estilo)})
+						b.segs = append(b.segs, segmento{max: maxPasos(b.segs, par.estilo)})
 					}
 					s := &b.segs[len(b.segs)-1]
 					q := min(np, s.max-s.pasos)
@@ -287,15 +289,20 @@ func (tl *tesela) recorrer(p progresion) error {
 		r, c, k int
 		x, y    int64
 	}
-	var ps []pos
+	antes := tl.vistas
+	for c := p.c0; c < min(p.c1, len(tl.comp)); c++ {
+		for r := p.r0; r < min(p.r1, len(tl.comp[c].res)); r++ {
+			if tl.vistas += len(tl.comp[c].res[r].capa); tl.vistas > maxVistas {
+				return errMal
+			}
+		}
+	}
+	ps := make([]pos, 0, tl.vistas-antes)
 	for c := p.c0; c < min(p.c1, len(tl.comp)); c++ {
 		tc := &tl.comp[c]
 		nl := len(tc.res) - 1
 		for r := p.r0; r < min(p.r1, nl+1); r++ {
 			rs := &tc.res[r]
-			if tl.vistas += rs.pw * rs.ph; tl.vistas > maxVistas {
-				return errMal
-			}
 			for k := 0; k < rs.pw*rs.ph; k++ {
 				q := pos{r: r, c: c, k: k}
 				if p.orden >= 2 {
@@ -339,7 +346,7 @@ func (tl *tesela) recorrer(p progresion) error {
 			return nil
 		}
 		rs.capa[q.k]++
-		return tl.paquete(rs, q.k, l, tl.comp[q.c].par.estilo)
+		return tl.paquete(rs, q.k, l, tl.comp[q.c].par)
 	}
 	capas := min(p.capas, tl.capas)
 	switch p.orden {

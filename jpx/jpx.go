@@ -22,9 +22,12 @@ const (
 // maxBloques: los de todas las teselas. Cada resolución de un componente de una tesela, aunque esté vacía, ocupa como cuatro.
 var maxBloques = 1 << 22
 
+// enorme: las imágenes de más de maxMuestras/2 se decodifican de una en una. Varias a la vez, cada una con su máscara, no cabrían.
+var enorme sync.Mutex
+
 var errMal = errors.New("jpx: fichero mal formado")
 
-// Plano son las muestras de un componente.
+// Plano son las muestras de un componente: una sola, si de él no ha llegado nada.
 type Plano struct {
 	W, H     int
 	Bits     int
@@ -131,8 +134,9 @@ type compTesela struct {
 	dx, dy         int
 	par            *parComp
 	res            []resolucion
-	// Coeficientes hasta la resolución pedida; uno de los dos.
+	// Coeficientes hasta la resolución pedida; uno de los dos, si ha llegado alguno.
 	w, h int
+	hay  bool
 	ent  []int32
 	flo  []float32
 }
@@ -147,6 +151,7 @@ type tesela struct {
 	ppt            map[int][]byte
 	cabeceras      []byte
 	vistas         int
+	bloques        *int // los pedidos en toda la imagen
 	comp           []compTesela
 }
 
@@ -547,6 +552,15 @@ func (im *Imagen) Niveles() int {
 	return n
 }
 
+// Paso dice cada cuántos píxeles hay una muestra en el componente que más tiene.
+func (im *Imagen) Paso() (dx, dy int) {
+	dx, dy = 255, 255
+	for _, c := range im.comps {
+		dx, dy = min(dx, c.dx), min(dy, c.dy)
+	}
+	return
+}
+
 // Cabe dice si la imagen, saltándose reducir niveles, no pasa del tope de muestras.
 func (im *Imagen) Cabe(reducir int) bool {
 	k := 1 << uint(reducir)
@@ -621,6 +635,10 @@ func (im *Imagen) Decodificar(reducir int) (planos []Plano, err error) {
 		}
 		planos = append(planos, p)
 	}
+	if total > maxMuestras/2 {
+		enorme.Lock()
+		defer enorme.Unlock()
+	}
 	type tarea struct {
 		tc *compTesela
 		r  int
@@ -628,13 +646,13 @@ func (im *Imagen) Decodificar(reducir int) (planos []Plano, err error) {
 		b  *bloque
 	}
 	var tareas []tarea
-	bloques := 0
+	bloques, faltan := 0, 0
 	for i, t := range im.teselas {
-		if t == nil {
-			continue
+		if t != nil && im.montar(t, i, &bloques) != nil {
+			t, im.teselas[i] = nil, nil
 		}
-		if err := im.montar(t, i, &bloques); err != nil {
-			im.teselas[i] = nil
+		if t == nil {
+			faltan++
 			continue
 		}
 		t.leerPaquetes()
@@ -643,22 +661,32 @@ func (im *Imagen) Decodificar(reducir int) (planos []Plano, err error) {
 			hasta := len(tc.res) - 1 - reducir
 			rs := &tc.res[hasta]
 			tc.w, tc.h = rs.x1-rs.x0, rs.y1-rs.y0
-			if tc.par.reversible {
-				tc.ent = make([]int32, tc.w*tc.h)
-			} else {
-				tc.flo = make([]float32, tc.w*tc.h)
-			}
 			for r := 0; r <= hasta; r++ {
 				for k := range tc.res[r].bandas {
 					bn := &tc.res[r].bandas[k]
-					for d := range bn.dist {
-						for j := range bn.dist[d].bloques {
-							if b := &bn.dist[d].bloques[j]; len(b.segs) > 0 {
+					for _, d := range bn.dist {
+						if d == nil {
+							continue
+						}
+						for j := range d.bloques {
+							if b := &d.bloques[j]; len(b.segs) > 0 {
 								tareas = append(tareas, tarea{tc, r, bn, b})
+								tc.hay = true
 							}
 						}
 					}
 				}
+			}
+		}
+		if t.par.mct && len(t.comp) >= 3 {
+			hay := t.comp[0].hay || t.comp[1].hay || t.comp[2].hay
+			t.comp[0].hay, t.comp[1].hay, t.comp[2].hay = hay, hay, hay
+		}
+		for c := range t.comp {
+			if tc := &t.comp[c]; tc.hay && tc.par.reversible {
+				tc.ent = make([]int32, tc.w*tc.h)
+			} else if tc.hay {
+				tc.flo = make([]float32, tc.w*tc.h)
 			}
 		}
 	}
@@ -672,7 +700,19 @@ func (im *Imagen) Decodificar(reducir int) (planos []Plano, err error) {
 		return nil, err
 	}
 	for c := range planos {
-		planos[c].V = make([]int32, planos[c].W*planos[c].H)
+		p, hay := &planos[c], faltan > 0 && faltan < len(im.teselas)
+		for _, t := range im.teselas {
+			hay = hay || t != nil && t.comp[c].hay
+		}
+		if !hay {
+			if p.W, p.H, p.V = 1, 1, []int32{0}; faltan == 0 && !p.Signo {
+				p.V[0] = 1 << uint(p.Bits-1)
+			}
+		} else if t := im.teselas[0]; len(im.teselas) == 1 && len(t.comp[c].ent) == p.W*p.H {
+			p.V = t.comp[c].ent // en el mismo sitio
+		} else {
+			p.V = make([]int32, p.W*p.H)
+		}
 	}
 	for _, t := range im.teselas {
 		if t == nil {
@@ -685,8 +725,11 @@ func (im *Imagen) Decodificar(reducir int) (planos []Plano, err error) {
 			t.mezclar()
 		}
 		for c := range t.comp {
-			t.comp[c].volcar(&planos[c], reducir)
-			t.comp[c].ent, t.comp[c].flo, t.comp[c].res = nil, nil, nil
+			tc := &t.comp[c]
+			if tc.hay || len(planos[c].V) > 1 {
+				tc.volcar(&planos[c], reducir)
+			}
+			tc.ent, tc.flo, tc.res = nil, nil, nil
 		}
 	}
 	return planos, nil
@@ -697,7 +740,7 @@ func (im *Imagen) montar(t *tesela, num int, bloques *int) error {
 	p, q := num%im.anchoTes, num/im.anchoTes
 	t.x0, t.y0 = max(im.tx+p*im.tw, im.x0), max(im.ty+q*im.th, im.y0)
 	t.x1, t.y1 = min(im.tx+(p+1)*im.tw, im.x1), min(im.ty+(q+1)*im.th, im.y1)
-	t.capas = t.par.capas
+	t.capas, t.bloques = t.par.capas, bloques
 	t.progs = t.par.progs
 	if len(t.progs) == 0 {
 		t.progs = []progresion{{0, 0, t.capas, 33, len(im.comps), t.par.orden}}
@@ -765,9 +808,6 @@ func (im *Imagen) montar(t *tesela, num int, bloques *int) error {
 				if err := bn.cuantizar(&tc.par.q, r, max(0, 3*(r-1)+1+k)*min(r, 1), ic.bits, tc.par.reversible); err != nil {
 					return err
 				}
-				if err := bn.repartirBloques(rs, menos, tc.par, bloques); err != nil {
-					return err
-				}
 				rs.bandas = append(rs.bandas, bn)
 			}
 		}
@@ -795,33 +835,42 @@ func (bn *banda) cuantizar(q *cuanto, r, i, bits int, reversible bool) error {
 	return nil
 }
 
-func (bn *banda) repartirBloques(rs *resolucion, menos uint, par *parComp, bloques *int) error {
-	bn.dist = make([]distrito, rs.pw*rs.ph)
-	ppx, ppy := rs.ppx-menos, rs.ppy-menos
-	xcb, ycb := min(par.xcb, ppx), min(par.ycb, ppy)
-	for k := range bn.dist {
-		d := &bn.dist[k]
-		px, py := rs.x0>>rs.ppx+k%rs.pw, rs.y0>>rs.ppy+k/rs.pw
-		x0, x1 := max(bn.x0, px<<ppx), min(bn.x1, (px+1)<<ppx)
-		y0, y1 := max(bn.y0, py<<ppy), min(bn.y1, (py+1)<<ppy)
-		if x1 <= x0 || y1 <= y0 {
-			continue
-		}
-		cx, cy := x0>>xcb, y0>>ycb
-		d.bw, d.bh = techo2(x1, xcb)-cx, techo2(y1, ycb)-cy
-		if *bloques += d.bw * d.bh; *bloques > maxBloques {
-			return errMal
-		}
-		d.bloques = make([]bloque, d.bw*d.bh)
-		for j := range d.bloques {
-			bx, by := cx+j%d.bw, cy+j/d.bw
-			d.bloques[j] = bloque{x0: int32(max(x0, bx<<xcb)), y0: int32(max(y0, by<<ycb)),
-				x1: int32(min(x1, (bx+1)<<xcb)), y1: int32(min(y1, (by+1)<<ycb))}
-		}
-		d.inc.hacer(d.bw, d.bh)
-		d.cer.hacer(d.bw, d.bh)
+// distrito da el k de la banda. No se hace hasta que llega un paquete con algo: cuántos hay, y con cuántos bloques, lo dice la
+// cabecera, que puede decir cualquier cosa.
+func (bn *banda) distrito(rs *resolucion, k int, par *parComp, bloques *int) (*distrito, error) {
+	if bn.dist == nil {
+		bn.dist = make([]*distrito, rs.pw*rs.ph)
 	}
-	return nil
+	if bn.dist[k] != nil {
+		return bn.dist[k], nil
+	}
+	d := &distrito{}
+	bn.dist[k] = d
+	ppx, ppy := rs.ppx, rs.ppy
+	if bn.tipo != bandaLL {
+		ppx, ppy = ppx-1, ppy-1
+	}
+	xcb, ycb := min(par.xcb, ppx), min(par.ycb, ppy)
+	px, py := rs.x0>>rs.ppx+k%rs.pw, rs.y0>>rs.ppy+k/rs.pw
+	x0, x1 := max(bn.x0, px<<ppx), min(bn.x1, (px+1)<<ppx)
+	y0, y1 := max(bn.y0, py<<ppy), min(bn.y1, (py+1)<<ppy)
+	if x1 <= x0 || y1 <= y0 {
+		return d, nil
+	}
+	cx, cy := x0>>xcb, y0>>ycb
+	bw, bh := techo2(x1, xcb)-cx, techo2(y1, ycb)-cy
+	if *bloques += bw * bh; *bloques > maxBloques {
+		return nil, errMal
+	}
+	d.bloques = make([]bloque, bw*bh)
+	for j := range d.bloques {
+		bx, by := cx+j%bw, cy+j/bw
+		d.bloques[j] = bloque{x0: int32(max(x0, bx<<xcb)), y0: int32(max(y0, by<<ycb)),
+			x1: int32(min(x1, (bx+1)<<xcb)), y1: int32(min(y1, (by+1)<<ycb))}
+	}
+	d.inc.hacer(bw, bh)
+	d.cer.hacer(bw, bh)
+	return d, nil
 }
 
 // colocar decodifica un bloque y deja sus coeficientes en su sitio del plano de la tesela.
@@ -870,6 +919,9 @@ func (tc *compTesela) colocar(t *descodificador, r int, bn *banda, b *bloque) {
 }
 
 func (tc *compTesela) sintetizar(reducir int) {
+	if !tc.hay {
+		return
+	}
 	for r := 1; r < len(tc.res)-reducir; r++ {
 		rs := &tc.res[r]
 		w, h := rs.x1-rs.x0, rs.y1-rs.y0
@@ -923,9 +975,13 @@ func (tc *compTesela) volcar(p *Plano, reducir int) {
 				for i, v := range tc.ent[j*tc.w : (j+1)*tc.w] {
 					o[i] = max(lo, min(v+mas, hi))
 				}
-			} else {
+			} else if tc.flo != nil {
 				for i, v := range tc.flo[j*tc.w : (j+1)*tc.w] {
 					o[i] = int32(max(float64(lo), min(math.RoundToEven(float64(v))+float64(mas), float64(hi))))
+				}
+			} else {
+				for i := range o {
+					o[i] = max(lo, min(mas, hi))
 				}
 			}
 		}
