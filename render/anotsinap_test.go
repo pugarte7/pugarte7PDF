@@ -16,6 +16,7 @@ func TestAnotacionesSinApariencia(t *testing.T) {
 	}{
 		{"/Subtype /Square /C [1 0 0] /IC [0 0 1] /BS << /W 10 >>", 15, 50, ro},
 		{"/Subtype /Square /C [1 0 0] /IC [0 0 1] /BS << /W 10 >>", 50, 50, az},
+		{"/Subtype /Square /IC [0 0 1] /Rect [10.6 10 90 90]", 10, 50, [3]byte{153, 153, 255}},
 		{"/Subtype /Circle /IC [0 0 1]", 50, 50, az},
 		{"/Subtype /Circle /IC [0 0 1]", 12, 12, bl},
 		{"/Subtype /Highlight /C [1 1 0] /QuadPoints [10 90 90 90 10 10 90 10]", 50, 50, [3]byte{255, 255, 0}},

@@ -190,8 +190,9 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 			}
 		}
 	}
+	const holgura = 10 // pegada a lo que se dibuja, el recorte le suavizaría el borde otra vez
 	return &pdf.Stream{Raw: b.Bytes(), Dict: pdf.Dict{"Subtype": pdf.Name("Form"),
-		"BBox":      pdf.Array{r[0], r[1], r[2], r[3]},
+		"BBox":      pdf.Array{r[0] - holgura, r[1] - holgura, r[2] + holgura, r[3] + holgura},
 		"Resources": pdf.Dict{"ExtGState": pdf.Dict{"G": gs}}}}
 }
 
