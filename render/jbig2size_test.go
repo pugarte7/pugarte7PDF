@@ -36,7 +36,11 @@ func TestJBIG2SmallerThanImage(t *testing.T) {
 				raw[y*stride+x/8] &^= 0x80 >> (x % 8)
 			}
 		}
-		for _, cm := range []string{"1000 0 0 1000 0 0", "730 0 0 -610 80 900", "3000 0 0 2500 -900 -900", "12000 0 0 10000 -4900 -4900", "600 300 -300 600 350 50"} {
+		for _, cm := range []string{
+			"1000 0 0 1000 0 0", "730 0 0 -610 80 900", "600 300 -300 600 350 50",
+			// several times in a page, in part or whole
+			"q 12000 0 0 10000 -4900 -4900 cm /I Do Q q 500 0 0 400 30 500 cm /I Do Q q 3000 0 0 2500 -900 -2300 cm /I Do Q 400 0 0 300 500 550",
+		} {
 			for _, dict := range []string{
 				"/ColorSpace /DeviceGray", "/ColorSpace /DeviceGray /Decode [1 0]", "/ImageMask true", "/ColorSpace /DeviceGray /Mask [1 1]",
 				"/ColorSpace /DeviceGray /SMask 6 0 R",

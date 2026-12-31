@@ -567,10 +567,11 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		r = bytes.NewReader(jp.px)
 		enMemoria = jp.px
 	} else if filtro == "JBIG2Decode" && s != nil {
-		if jb = leerJBIG2(d, s, w, h); jb == nil {
+		pag := leerJBIG2(d, s, w, h)
+		if pag == nil {
 			return nil
 		}
-		bpc = 1
+		jb, bpc = filasJBIG2(pag, w, h), 1
 		if !esMascara && esp.N() != 1 {
 			esp = esGray{}
 		}
