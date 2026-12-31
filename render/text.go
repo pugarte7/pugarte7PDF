@@ -1187,7 +1187,7 @@ func (it *Interprete) fuera(c *Rect, m *Matriz) bool {
 
 func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActivo) {
 	lim := it.limite()
-	if lim.Vacio() && it.apunte == nil {
+	if lim.Vacio() && it.apunte == nil && modo < 4 { // el recorte del texto lo aplica ET, quizá tras una Q
 		return
 	}
 	caja := tr.Caja(m)
@@ -1197,15 +1197,16 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	}
 	if it.apunte != nil {
 		it.apunte.nota(caja)
-		if lim.Vacio() {
+		if lim.Vacio() && modo < 4 {
 			return
 		}
 	}
 	if caja.Pixeles().Interseca(lim).Vacio() && modo < 4 {
 		return
 	}
-	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && !it.soloEstado
-	trazo := (modo == 1 || modo == 2 || modo == 5 || modo == 6) && !it.soloEstado
+	pinta := !it.soloEstado && !lim.Vacio()
+	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && pinta
+	trazo := (modo == 1 || modo == 2 || modo == 5 || modo == 6) && pinta
 	if !trazo {
 		if relleno && it.holds(it.gs.AlfaR) {
 			it.hold(heldGlyph{quad: quadOf(tr.Caja(Identidad), &m), tr: tr, m: m})
