@@ -178,7 +178,10 @@ func (t *trozoPS) guardar(items []psItem) []psItem {
 	return t.libre[ini : ini+n : ini+n]
 }
 
-const maxLineasPS = 4096 // líneas distintas que se recuerdan
+const (
+	maxLineasPS = 4096 // líneas distintas que se recuerdan
+	maxPilaPS   = 1000 // números en la pila; la norma pide 100
+)
 
 // analizarPS lee el programa. Devuelve el cuerpo del bloque exterior.
 //
@@ -438,7 +441,7 @@ func ejecutarPS(prog []psItem, pila []valorPS, prof int) []valorPS {
 		return v
 	}
 	push := func(v float64, ent bool) {
-		if len(pila) < 1000 {
+		if len(pila) < maxPilaPS {
 			pila = append(pila, valorPS{v, ent})
 		}
 	}
@@ -476,7 +479,7 @@ func ejecutarPS(prog []psItem, pila []valorPS, prof int) []valorPS {
 			}
 		case psCopy:
 			n := int(pop().v)
-			if n > 0 && n <= len(pila) {
+			if n > 0 && n <= len(pila) && len(pila)+n <= maxPilaPS {
 				pila = append(pila, pila[len(pila)-n:]...)
 			}
 		case psIndex:

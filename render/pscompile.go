@@ -358,7 +358,7 @@ func (c *constructorPS) paso(it *psItem) {
 	default:
 		c.operacion(it.op)
 	}
-	if len(c.pila) > 1000 {
+	if len(c.pila) > maxPilaPS {
 		c.fallar()
 	}
 }
