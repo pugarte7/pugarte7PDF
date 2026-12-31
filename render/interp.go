@@ -1004,8 +1004,17 @@ func (it *Interprete) finTrazado() {
 	it.reinicios++
 }
 
-// limite es la zona de dispositivo donde se puede pintar ahora mismo.
+// limite es la zona de dispositivo donde se puede pintar ahora mismo. Los recortes apuntados se aplican antes: estrechan la caja, y de
+// lo que se midiera con la de antes no se sabría después qué queda fuera (ver lleno).
 func (it *Interprete) limite() IRect {
+	if rc := it.gs.Rec; rc != nil && len(rc.ops) > 0 {
+		rc.tramos()
+	}
+	return it.cota()
+}
+
+// cota es una caja que contiene limite, sin aplicar los recortes apuntados.
+func (it *Interprete) cota() IRect {
 	r := it.dest.R
 	if it.gs.Rec != nil {
 		r = r.Interseca(it.gs.Rec.R)
@@ -1617,7 +1626,7 @@ func (it *Interprete) recortar(parImpar bool) {
 		it.recorteCortado = true
 	}
 	it.gs.recCortado = false
-	lim := it.limite()
+	lim := it.cota()
 	if lim.Vacio() {
 		it.gs.Rec = &Recorte{R: IRect{}}
 		return
