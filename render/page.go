@@ -447,8 +447,8 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	}
 	// banda dibuja la banda k en buf y la pasa a RGB; false si se abandonó (ver salirDeBandas).
 	// Las bandas van a la vez: la primera apunta lo que toca cada trozo del contenido y las demás la siguen (ver
-	// guiaSaltos). Si no se puede apuntar, va sola: llena las cachés (fuentes, fotos descomprimidas...), que se pagan una
-	// vez y valen igual para la página entera.
+	// guiaSaltos). Lo que va a las cachés (fuentes, fotos descomprimidas...) lo hace la primera que lo necesita, y vale igual
+	// para la página entera.
 	var guia *guiaSaltos
 	if !sinSaltos && !sinGuia && len(contenido) >= minContenidoSaltos {
 		guia = nuevaGuiaSaltos()
@@ -537,11 +537,6 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		}
 	}
 	sig.Store(1)
-	if guia == nil {
-		if primera(); control.salir.Load() || fallo.Load() != nil {
-			nh = 1
-		}
-	}
 	for h := 1; h < nh; h++ {
 		wg.Add(1)
 		go func() {
@@ -551,9 +546,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			liberar(buf)
 		}()
 	}
-	if guia != nil {
-		primera()
-	}
+	primera()
 	trabajar(buf0)
 	liberar(buf0)
 	wg.Wait()
