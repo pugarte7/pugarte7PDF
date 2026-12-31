@@ -205,19 +205,21 @@ func TestBrokenXrefChain(t *testing.T) {
 
 // In a hybrid file the objects of its /XRefStm are free in the table (7.5.8.4). If it cannot be read they are looked for.
 func TestBrokenXRefStm(t *testing.T) {
-	f := newFile().page(10, "")
-	f.obj(8, streamOf("/Type /ObjStm /N 1 /First 4", "6 0 << /Hidden 6 >>"))
-	x := f.Len()
-	f.WriteString("xref\n0 1\n0000000000 65535 f \n")
-	for n := 1; n < 4; n++ {
-		fmt.Fprintf(f, "%d 1\n%010d 00000 n \n", n, f.at[n])
-	}
-	f.WriteString("6 1\n0000000000 00001 f \ntrailer\n<< /Size 9 /Root 1 0 R /XRefStm 12 >>\n")
-	d, err := AbrirDatos(f.end(x))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if o, _ := d.Obj(6).(Dict); o["Hidden"] != 6 {
-		t.Errorf("object 6 is %v", d.Obj(6))
+	for _, at := range []string{"12", "0", "-20", "99999999999999999", "-9223372036854775808"} {
+		f := newFile().page(10, "")
+		f.obj(8, streamOf("/Type /ObjStm /N 1 /First 4", "6 0 << /Hidden 6 >>"))
+		x := f.Len()
+		f.WriteString("xref\n0 1\n0000000000 65535 f \n")
+		for n := 1; n < 4; n++ {
+			fmt.Fprintf(f, "%d 1\n%010d 00000 n \n", n, f.at[n])
+		}
+		fmt.Fprintf(f, "6 1\n0000000000 00001 f \ntrailer\n<< /Size 9 /Root 1 0 R /XRefStm %s >>\n", at)
+		d, err := AbrirDatos(f.end(x))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o, _ := d.Obj(6).(Dict); o["Hidden"] != 6 {
+			t.Errorf("at %s: object 6 is %v", at, d.Obj(6))
+		}
 	}
 }
