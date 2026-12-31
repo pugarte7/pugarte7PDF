@@ -262,6 +262,33 @@ func unlike(a, b []byte) (n, worst int) {
 	return n, worst
 }
 
+// patch finds 3x3 pixels together where two drawings differ by more than a level. The edges of a clip, narrower, may come out painted
+// twice when several pieces use it, and are not blended alike in the bands.
+func patch(a, b []byte, side int) (x, y int, found bool) {
+	run := make([]int, side*side) // rows of three pixels that differ, down to each one
+	for y := range side {
+		n := 0
+		for x := range side {
+			i := y*side + x
+			if _, worst := unlike(a[3*i:3*i+3], b[3*i:3*i+3]); worst <= 1 {
+				n = 0
+				continue
+			}
+			if n++; n < 3 {
+				continue
+			}
+			run[i] = 1
+			if y > 0 {
+				run[i] += run[i-side]
+			}
+			if run[i] == 3 {
+				return x - 2, y - 2, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
 // waysCases are contents that once came out different in some way. The tokens are separated by one space.
 var waysCases = []struct{ name, content string }{
 	{"clip that leaves nothing", "708 594 m 1012 970 l 419 304 l W* f* 829 141 474 430 re W f* -50 -50 1100 1100 re f"},
@@ -298,6 +325,19 @@ func TestSameInAllWays(t *testing.T) {
 	}
 }
 
+func TestRandomPages(t *testing.T) {
+	for seed := range uint64(40) {
+		r := rand.New(rand.NewPCG(seed, 1))
+		content, side := randomPage(r, 5+r.IntN(90)), 60+r.IntN(60)
+		want := way{}.draw(t, content, side)
+		for _, w := range []way{{piece: 1 + r.IntN(300)}, {piece: 1 + r.IntN(300), limit: 1 + r.IntN(200000)}, {band: 16 + r.IntN(40)}, {late: 1}, {}} {
+			if x, y, found := patch(want, w.draw(t, content, side), side); found {
+				t.Errorf("seed %d, %v, %d px: another colour at %d,%d", seed, w, side, x, y)
+			}
+		}
+	}
+}
+
 // The pass over the state says whether a piece counts, and may wait for the path that the piece before has left open; that one waits, when
 // there is much recorded, until what it has given is painted.
 func TestOpenPathWithLittleRoom(t *testing.T) {
@@ -310,7 +350,8 @@ func TestOpenPathWithLittleRoom(t *testing.T) {
 	}
 }
 
-// Some clips are narrowed in place, and only when they are used. What they leave is the same as with the plain clip or path beside each one.
+// Some clips are narrowed in place, and only when they are used; a fill that covers one waits. What they leave is the same as with the
+// plain contents beside each one.
 func TestNarrowedClips(t *testing.T) {
 	const curve = "647 910 m 393 316 3 808 108 180 c 750 379 l"
 	for _, c := range []struct{ name, content, same string }{
@@ -319,6 +360,8 @@ func TestNarrowedClips(t *testing.T) {
 		{"nothing left", curve + " W n 172 267 m 844 853 l W n q 1000 0 0 1000 0 0 cm /I1 Do Q", "n"},
 		{"group after another clip", curve + " W n q 2 0 0 2 100 100 cm /X7 Do Q 150 200 m 400 500 l 600 250 l W n 2 0 0 2 150 150 cm /X7 Do",
 			curve + " W n q 2 0 0 2 100 100 cm /X7 Do Q q 150 200 m 400 500 l 600 250 l W n 2 0 0 2 150 150 cm /X7 Do Q"},
+		{"stroke over the fill", "100 100 m 500 900 l 900 100 l W n 1 0 0 rg 80 w 100 100 800 800 re B",
+			"100 100 m 500 900 l 900 100 l W n 1 0 0 rg 80 w 100 100 800 800 re f 100 100 800 800 re S"},
 	} {
 		if n, worst := unlike(way{}.draw(t, c.same, 200), way{}.draw(t, c.content, 200)); worst > 1 {
 			t.Errorf("%s: %d values differ, up to %d levels", c.name, n, worst)
