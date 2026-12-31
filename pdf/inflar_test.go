@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"compress/zlib"
 	"crypto/sha256"
+	"io"
 	"math/rand"
 	"slices"
 	"sync"
@@ -53,6 +54,21 @@ func TestInflarParalelo(t *testing.T) {
 			t.Fatalf("nivel %d: total %d/%d", nivel, total, len(orig))
 		}
 		t.Logf("nivel %d: %d -> %d bien", nivel, z.Len(), total)
+	}
+}
+
+// Una distancia que cae antes del principio de los datos es un error también cuando la lleva un trozo que no es el primero.
+func TestInflarAntesDelPrincipio(t *testing.T) {
+	dic := datosPrueba(ventana)
+	z := bytes.NewBuffer(bytes.Repeat([]byte{0, 0, 0, 0xff, 0xff}, tamTrozoInflar/4)) // bloques vacíos: no dan nada
+	w, _ := flate.NewWriterDict(z, 6, dic)
+	w.Write(datosPrueba(200 << 10))
+	w.Close()
+	bien, errBien := io.ReadAll(flate.NewReader(bytes.NewReader(z.Bytes())))
+	sal := make([]byte, 1<<20)
+	n, err := InflarParalelo(z.Bytes(), func(off int64, b []byte) { copy(sal[off:], b) })
+	if errBien == nil || err == nil || !bytes.Equal(sal[:n], bien) {
+		t.Fatalf("%d octetos, %v; con compress/flate %d, %v", n, err, len(bien), errBien)
 	}
 }
 

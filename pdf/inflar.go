@@ -1449,6 +1449,9 @@ func (rp repartoInflar) inflar(datos []byte, destino func(off int64, n int) []by
 			libres <- ta.o
 			continue
 		}
+		if ta.err == nil && off < ventana && ta.o.antes(ventana-int(off)) {
+			ta.err = errDeflate
+		}
 		if ta.err != nil && rp.escalones {
 			// Da demasiado para tenerlo entero (es lo que ocupa una zona lisa de una imagen enorme) o no acaba donde empieza el
 			// siguiente, que no era un comienzo. Se descomprime aquí, según se entrega, hasta donde empiece otro.
@@ -1579,6 +1582,17 @@ type salidaTrozo struct {
 }
 
 func (o *salidaTrozo) largo() int { return len(o.pre) + len(o.post) - o.salto }
+
+// antes dice si alguna marca cae en los n primeros octetos de la ventana: con menos de 32 KiB de salida por delante son de
+// antes del principio de los datos, y eso solo se sabe al encadenar los trozos.
+func (o *salidaTrozo) antes(n int) bool {
+	for _, v := range o.pre {
+		if v >= 256 && int(v) < 256+n {
+			return true
+		}
+	}
+	return false
+}
 
 // descomprimirTrozo descomprime bloques desde el bit ini hasta llegar exactamente al bit fin (o al
 // bloque final si fin < 0). En cuanto los últimos 32 KiB no tienen marcas, sigue en bytes. Si da más de tope, errMucho.
