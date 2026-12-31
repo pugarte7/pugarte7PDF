@@ -50,6 +50,7 @@ type Doc struct {
 	reusados  bool           // la tabla tiene objetos en uso con generación (ver anticuada)
 	sinTabla  bool           // una de sus secciones no se pudo leer (ver completar)
 	sinOculta bool           // y es la de un /XRefStm
+	rehecha   bool           // ya se ha intentado hacer otra con lo que hay en el fichero
 	scanOnce  sync.Once
 	scan      *scan        // ver scanned
 	mirados   atomic.Int64 // octetos leídos por leerDirecto (ver topeMirados)
@@ -471,6 +472,7 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 
 // reconstruir hace la tabla con lo que hay en el fichero cuando la suya está rota.
 func (d *Doc) reconstruir() error {
+	d.rehecha = true
 	s := d.scanned()
 	d.xref = slices.Clone(s.objs)
 	d.Trailer = nil
@@ -585,6 +587,14 @@ func (d *Doc) olvidar() {
 	for i := range d.repetidos {
 		d.repetidos[i].Store(nil)
 	}
+}
+
+// vaciar olvida todo lo leído, para seguir con otra tabla.
+func (d *Doc) vaciar() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.olvidar()
+	d.stms, d.enStms = map[int]*objStm{}, 0
 }
 
 // Obj devuelve el objeto indirecto número n (nil si no existe).

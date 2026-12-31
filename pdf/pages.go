@@ -49,10 +49,7 @@ func (d *Doc) cuenta(nodo Dict, kids Array) (int, bool) {
 // fichero; si ni así, el árbol se hace con las páginas sueltas que haya. Devuelve su raíz, o nil.
 func (d *Doc) recuperarPaginas() Dict {
 	xref, trailer := d.xref, d.Trailer
-	d.mu.Lock()
-	d.olvidar()
-	d.stms = map[int]*objStm{}
-	d.mu.Unlock()
+	d.vaciar()
 	if d.reconstruir() != nil {
 		d.xref, d.Trailer = xref, trailer
 	}
@@ -173,14 +170,37 @@ func (d *Doc) Pagina(n int) (*Pagina, error) {
 	if d.Dic(d.Catalogo()["Pages"]) == nil {
 		return nil, errors.New("sin árbol de páginas")
 	}
-	p, _, saltos := d.buscarPagina(n-1, true)
-	if p == nil && saltos {
-		p, _, _ = d.buscarPagina(n-1, false)
+	if p = d.recorrerPagina(n); p == nil && !d.rehecha {
+		p = d.paginaPerdida(n)
 	}
 	if p == nil {
 		return nil, fmt.Errorf("página %d no encontrada", n)
 	}
 	return p, nil
+}
+
+func (d *Doc) recorrerPagina(n int) *Pagina {
+	p, _, saltos := d.buscarPagina(n-1, true)
+	if p == nil && saltos {
+		p, _, _ = d.buscarPagina(n-1, false)
+	}
+	return p
+}
+
+// paginaPerdida busca la página n con la tabla rehecha, por si la que hay no lleva a ella. Si ni así, la deja como estaba.
+func (d *Doc) paginaPerdida(n int) *Pagina {
+	d.enCurso.Wait() // que nadie esté leyendo la tabla
+	xref, trailer, nodos := d.xref, d.Trailer, d.nodos
+	d.nodos = nil
+	d.vaciar()
+	if d.reconstruir() == nil {
+		if p := d.recorrerPagina(n); p != nil {
+			return p
+		}
+	}
+	d.xref, d.Trailer, d.nodos = xref, trailer, nodos
+	d.vaciar()
+	return nil
 }
 
 // paso es un nodo del camino hasta una página: los hijos que le quedan y lo que estos heredan.
