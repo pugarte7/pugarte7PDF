@@ -351,9 +351,9 @@ func TestOpenPathWithLittleRoom(t *testing.T) {
 	}
 }
 
-// Some clips are narrowed in place, and only when they are used; a fill that covers one waits. What they leave is the same as with the
-// plain contents beside each one.
-func TestNarrowedClips(t *testing.T) {
+// Clips narrowed in place and only when they are used, fills that wait and groups drawn twice as large leave the same as the plain contents
+// beside each one.
+func TestAsPlainContents(t *testing.T) {
 	const curve = "647 910 m 393 316 3 808 108 180 c 750 379 l"
 	for _, c := range []struct{ name, content, same string }{
 		{"box that shrinks", "0 0 m 1000 0 l 0 1000 l h W n 100 100 200 200 re 800 800 100 100 re W n q 1000 0 0 1000 0 0 cm /I1 Do Q",
@@ -363,9 +363,10 @@ func TestNarrowedClips(t *testing.T) {
 			curve + " W n q 2 0 0 2 100 100 cm /X7 Do Q q 150 200 m 400 500 l 600 250 l W n 2 0 0 2 150 150 cm /X7 Do Q"},
 		{"stroke over the fill", "100 100 m 500 900 l 900 100 l W n 1 0 0 rg 80 w 100 100 800 800 re B",
 			"100 100 m 500 900 l 900 100 l W n 1 0 0 rg 80 w 100 100 800 800 re f 100 100 800 800 re S"},
+		{"pattern of the page in a deep group", "/P5 scn /X4 Do %%OBJECT 12\n0 0 300 300 re f", "/P5 scn 0 0 300 300 re f"},
 	} {
-		if n, worst := unlike(way{}.draw(t, c.same, 200), way{}.draw(t, c.content, 200)); worst > 1 {
-			t.Errorf("%s: %d values differ, up to %d levels", c.name, n, worst)
+		if x, y, found := patch(way{}.draw(t, c.same, 200), way{}.draw(t, c.content, 200), 200); found {
+			t.Errorf("%s: another colour at %d,%d", c.name, x, y)
 		}
 	}
 }
