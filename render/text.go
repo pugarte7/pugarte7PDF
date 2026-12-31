@@ -898,11 +898,13 @@ func (f *Tipo) glifoDe(code int) *glifo {
 	// Se aplana una copia, que Aplanar se queda con su resultado.
 	area := 0.0
 	plano := Trazado{Ops: g.tr.Ops, P: g.tr.P}
-	for _, p := range plano.Aplanar(Identidad, 0.01) {
-		n := len(p.P) / 2
-		for k := 0; k < n; k++ {
-			j := (k + 1) % n
-			area += p.P[2*k]*p.P[2*j+1] - p.P[2*j]*p.P[2*k+1]
+	ps := plano.Aplanar(Identidad, 0.01)
+	inv := orientarDisjuntos(ps) // los agujeros restan; las barras de un =, vayan como vayan, no
+	for i, p := range ps {
+		if a := areaDoble(p.P); inv != nil && inv[i] {
+			area -= a
+		} else {
+			area += a
 		}
 	}
 	g.caja = g.tr.Caja(Identidad)
