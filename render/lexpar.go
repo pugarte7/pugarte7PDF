@@ -765,6 +765,9 @@ var soloNums = func() (t [256]uint8) {
 // operadorNums hace lo mismo que operador con los números v, los últimos los suyos. Ninguno de estos necesita que esté
 // hecho lo pendiente (ver opSinPintura).
 func (it *Interprete) operadorNums(op uint8, v []float64) {
+	if it.colorFijo && op&^numTrazo <= numSC {
+		return
+	}
 	col := &it.gs.Relleno
 	if op&numTrazo != 0 {
 		col = &it.gs.Trazo
