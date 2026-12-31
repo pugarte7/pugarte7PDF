@@ -161,6 +161,8 @@ func TestImageMaskMemory(t *testing.T) {
 		{"turned", "0 1000 -1000 0 1000 0 cm", 1000, 1000, 1000, 1000, 8, 6},
 		{"finer and turned", "0 1000 -1000 0 1000 0 cm", 500, 500, 4000, 4000, 1, 12},
 		{"zoomed", "30000 0 0 30000 -20000 -14500 cm", 1000, 1000, 3000, 3000, 8, 25},
+		{"finer and zoomed", "30000 0 0 30000 -20000 -14500 cm", 100, 100, 2000, 2000, 1, 10},
+		{"finer and zoomed", "30000 0 0 30000 -20000 -14500 cm", 100, 100, 2000, 2000, 8, 20},
 	} {
 		d, p := docOf(t, "/XObject << /I 5 0 R >>", append([][2]string{{"", c.matrix + " /I Do"}}, maskedImage(c.w, c.h, c.mw, c.mh, c.bits)...)...)
 		var a, b runtime.MemStats

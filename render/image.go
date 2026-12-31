@@ -934,6 +934,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		tx = ejeDeMascara(cx, g.ax, g.bx, g.rx, ven.w, ven.x0, mw, g.mx, venMascara.x0, venMascara.x1, mate != nil)
 		ty = ejeDeMascara(cy, g.ay, g.by, g.ry, ven.h, ven.y0, mh, g.my, venMascara.y0, venMascara.y1, mate != nil)
 		gm := rejilla{nx: tx.n, ny: ty.n, ax: tx.a, bx: tx.b, ay: ty.a, by: ty.b, ven: venMascara, prestada: true}
+		gm.porFilas = mate == nil && tx.propias && ty.propias // see newMaskGrid
 		m := m
 		// Sin recursos: sus muestras son opacidades, y /DefaultGray no las cambia.
 		mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, pdf.Dict{}, repetida) })
