@@ -1518,9 +1518,11 @@ func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 				}
 			}
 		}()
-		if cov, ok := trazarDirecto(&tr, ctm, est, caja.Interseca(lim)); ok {
-			fut.cov, fut.tinta = cov, 1
-			return
+		if !tr.cabe(ctm) {
+			if cov, ok := trazarDirecto(&tr, ctm, est, caja.Interseca(lim)); ok {
+				fut.cov, fut.tinta = cov, 1
+				return
+			}
 		}
 		l := NuevasLineas()
 		fut.tinta = float32(Trazar(&tr, ctm, est, l, lim))
