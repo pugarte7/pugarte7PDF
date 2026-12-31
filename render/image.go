@@ -653,6 +653,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if esMascara {
 		bpc = 1
 	}
+	filtro, _ := d.UltimoFiltro(s)
 	var esp EspacioColor = esGray{}
 	var cso any
 	if !esMascara {
@@ -662,13 +663,14 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		if cso != nil {
 			esp = it.c.espacio(d, abreviaturaEspacio(cso), recursos)
+		} else if filtro != "JPXDecode" {
+			return nil // solo los JPX traen el suyo (tabla 89)
 		}
 		if esp == nil || sinColor(esp) {
 			return nil
 		}
 	}
 	dec := d.Nums(get("Decode", "D"))
-	filtro, _ := d.UltimoFiltro(s)
 	var r io.Reader
 	var err error
 	var jp *imagenJPX
@@ -718,7 +720,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			foto.nc = 1 // nadie dice qué es el segundo
 		}
 		// El espacio que dice el diccionario vale si cuadra con los componentes que trae.
-		if cso == nil || esp.N() != foto.nc {
+		if esp.N() != foto.nc {
 			switch foto.nc {
 			case 1:
 				esp = esGray{}
@@ -744,7 +746,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		}
 		bpc = 1
-		if !esMascara && (cso == nil || esp.N() != 1) {
+		if !esMascara && esp.N() != 1 {
 			esp = esGray{}
 		}
 	} else if filtro == "JPXDecode" {
@@ -925,7 +927,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		gm.prestada = true
 		m, suyo := m, sinMascaras(d, m.Dict)
-		if cs := d.Resolver(suyo["ColorSpace"]); cs != nil && it.c.espacio(d, cs, nil) == nil {
+		if f, _ := d.UltimoFiltro(m); f != "JPXDecode" && it.c.espacio(d, suyo["ColorSpace"], nil) == nil {
 			suyo = maps.Clone(suyo)
 			suyo["ColorSpace"] = pdf.Name("DeviceGray") // el que tiene que ser (tabla 145)
 		}
