@@ -118,7 +118,7 @@ func abrirTrueType(b []byte, pasos *atomic.Int64) (*truetype, *cmapsTT) {
 			t["head"][51] = 1
 		}
 	}
-	if f.ng == 0 || f.upem == 0 {
+	if f.ng == 0 || f.upem < 16 || f.upem > 16384 { // los límites de head: fuera de ellos, letras como la página o como un punto
 		return nil, nil
 	}
 	if f.cff == nil {

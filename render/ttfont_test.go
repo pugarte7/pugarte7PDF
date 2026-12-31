@@ -414,6 +414,17 @@ func TestSystemSymbolFont(t *testing.T) {
 	}
 }
 
+// OpenType allows 16 to 16384 units per em. A font that says otherwise is damaged: its letters could cover the page.
+func TestUnitsPerEm(t *testing.T) {
+	for units, want := range map[int]bool{0: false, 1: false, 15: false, 16: true, 16384: true, 16385: false, 40000: false} {
+		font := bars(2)
+		copy(font["head"][18:], be16(units))
+		if f, _ := abrirTrueType(montarTT(font, 0), nil); (f != nil) != want {
+			t.Errorf("%d units per em: used is %v", units, f != nil)
+		}
+	}
+}
+
 func TestCmapFormats(t *testing.T) {
 	groups := be16(0, 2, 0, 'A', 0, 'B', 0, 1, 0, 'C', 0, 'C', 0, 3) // two groups: first code, last code, first glyph
 	same := be16(0, 2, 0, 'A', 0, 'B', 0, 2, 0, 'C', 0, 'C', 0, 1)
