@@ -138,9 +138,9 @@ func TestVivas(t *testing.T) {
 					g.Rec = nil
 					s += fmt.Sprintf("\n%v %s %+v", fu, rec, g)
 				}
-				s += fmt.Sprintf("\n%v %v %v %v", it.tr.hay, it.tr.cx, it.tr.cy, it.tr.Vacio())
+				s += fmt.Sprintf("\n%v %v", it.tr.hay, it.tr.Vacio())
 				if it.tr.hay {
-					s += fmt.Sprintf(" %v %v %v", it.tr.sx, it.tr.sy, it.tr.ultima())
+					s += fmt.Sprintf(" %v %v %v %v %v", it.tr.cx, it.tr.cy, it.tr.sx, it.tr.sy, it.tr.ultima())
 				}
 				return s
 			}

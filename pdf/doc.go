@@ -50,6 +50,7 @@ type Doc struct {
 	reusados  bool           // la tabla tiene objetos en uso con generación (ver anticuada)
 	sinTabla  bool           // una de sus secciones no se pudo leer (ver completar)
 	sinOculta bool           // y es la de un /XRefStm
+	rehecha   bool           // ya se ha intentado hacer otra con lo que hay en el fichero
 	scanOnce  sync.Once
 	scan      *scan        // ver scanned
 	mirados   atomic.Int64 // octetos leídos por leerDirecto (ver topeMirados)
@@ -471,6 +472,7 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 
 // reconstruir hace la tabla con lo que hay en el fichero cuando la suya está rota.
 func (d *Doc) reconstruir() error {
+	d.rehecha = true
 	s := d.scanned()
 	d.xref = slices.Clone(s.objs)
 	d.Trailer = nil
@@ -585,6 +587,14 @@ func (d *Doc) olvidar() {
 	for i := range d.repetidos {
 		d.repetidos[i].Store(nil)
 	}
+}
+
+// vaciar olvida todo lo leído, para seguir con otra tabla.
+func (d *Doc) vaciar() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.olvidar()
+	d.stms, d.enStms = map[int]*objStm{}, 0
 }
 
 // Obj devuelve el objeto indirecto número n (nil si no existe).
@@ -802,9 +812,9 @@ func (d *Doc) valorStm(o any, vistos []int, prof int, quedan *int) any {
 
 // cargar lee el object stream n; vistos son los que se están cargando y lo necesitan.
 func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
-	// Un object stream no puede ir dentro de otro: siempre está tal cual en el fichero.
+	// Un object stream no puede ir dentro de otro: siempre está tal cual en el fichero, aunque la tabla lo dé por libre.
 	var s *Stream
-	if n > 0 && n < len(d.xref) && d.xref[n].tipo == 1 {
+	if n > 0 && n < len(d.xref) {
 		s, _ = d.leerDirecto(n, true).(*Stream)
 	}
 	if s == nil {

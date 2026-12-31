@@ -67,6 +67,36 @@ func TestMemoryFollowsTheData(t *testing.T) {
 	}
 }
 
+// Undoing the wavelets takes as much as the image, however narrow it is.
+func TestNarrowTransform(t *testing.T) {
+	for _, w := range []int{1, 5, 40} {
+		h := 1 << 20 / w
+		all := func(n, _ int, f func(a, b int)) { f(0, n) }
+		if mb := allocated(func() { inversa53(make([]int32, w*h), w, w, h, 0, 0, all) }); mb > 12 {
+			t.Errorf("%d x %d: %d MB for 4", w, h, mb)
+		}
+		if mb := allocated(func() { inversa97(make([]float32, w*h), w, w, h, 0, 1, all) }); mb > 12 {
+			t.Errorf("%d x %d: %d MB for 4", w, h, mb)
+		}
+	}
+}
+
+// A side of a hundred million is too long, if only for what is kept of each row: without some levels, it fits.
+func TestLongSide(t *testing.T) {
+	for _, b := range [][]byte{single(1, 1<<26, 1, []byte{0, 0, 0, 1, 0, 3, 4, 4, 0, 1}, nil), single(1<<26, 1, 1, []byte{0, 0, 0, 1, 0, 3, 4, 4, 0, 1}, nil)} {
+		im, err := Abrir(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if im.Cabe(0) || !im.Cabe(2) {
+			t.Errorf("%d x %d fits: %v, and without two levels, %v", im.W, im.H, im.Cabe(0), im.Cabe(2))
+		}
+		if _, err := im.Decodificar(1); err == nil {
+			t.Errorf("%d x %d: no error", im.W, im.H)
+		}
+	}
+}
+
 // tiled gives an image of side x side samples in tiles of one, all empty, with those markers in the header of each tile.
 func tiled(side, components int, markers ...byte) []byte {
 	be := binary.BigEndian

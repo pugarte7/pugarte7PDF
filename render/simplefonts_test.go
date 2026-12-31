@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -245,6 +246,33 @@ func TestEncodingDictionaryWithoutBase(t *testing.T) {
 		for i, want := range strings.Fields(c.want) {
 			if a, b := at(100*i+50, 910)[0] < 128, at(100*i+50, 980)[0] < 128; a != (want == "low") || b != (want == "high") {
 				t.Errorf("%s, glyph %d: low %v, high %v, want %s", c.name, i, a, b, want)
+			}
+		}
+	}
+}
+
+// In a font that is not embedded, a code that its encoding gives no name draws nothing. Without /Widths it advances as .notdef does.
+func TestCodesWithoutACharacter(t *testing.T) {
+	differences := pdf.Dict{"Differences": pdf.Array{65, pdf.Name("B")}}
+	for _, c := range []struct {
+		font     string
+		encoding any
+		advance  float64
+	}{
+		{"Helvetica", nil, 278}, {"Times-Roman", nil, 250}, {"Courier", nil, 600}, {"Symbol", nil, 250},
+		{"Helvetica", differences, 278}, {"Helvetica", pdf.Name("WinAnsiEncoding"), 278},
+	} {
+		codes := []int{0x07}
+		if c.encoding != pdf.Name("WinAnsiEncoding") {
+			codes = append(codes, 0x80, 0x92)
+		}
+		f := leerFuente(&pdf.Doc{}, pdf.Dict{"Subtype": pdf.Name("Type1"), "BaseFont": pdf.Name(c.font), "Encoding": c.encoding})
+		for _, code := range codes {
+			if g := f.glifoDe(code); g != nil && g.tr != nil && !g.tr.Vacio() {
+				t.Errorf("%s, %v: code %02x draws something", c.font, c.encoding, code)
+			}
+			if got := f.ancho(code); math.Abs(got-c.advance) > 1 {
+				t.Errorf("%s, %v: code %02x advances %.0f, want %.0f", c.font, c.encoding, code, got, c.advance)
 			}
 		}
 	}

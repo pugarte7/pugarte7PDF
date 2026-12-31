@@ -141,7 +141,7 @@ func TestMaskMemory(t *testing.T) {
 		}
 		it.gs.CTM = Matriz{.1, 0, 0, -.1, float64(i) / 100, 100}
 		it.estadoExterno("M")
-		if m := &it.trabajo.mascaras; m.octetos > maxBytesMascaras || len(m.hechas) > 30 {
+		if m := it.mascaras; m.octetos > maxBytesMascaras || len(m.hechas) > 30 {
 			t.Fatalf("%d masks kept, %d bytes", len(m.hechas), m.octetos)
 		}
 	}

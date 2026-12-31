@@ -357,23 +357,56 @@ func TestGlyphsByCode(t *testing.T) {
 	}
 }
 
-// A symbol font of the system stands in for the one of the same name that is not embedded: it only knows codes.
-func TestSystemSymbolFont(t *testing.T) {
+// ISO 32000-1, 9.6.6.4 and table 114: only two encodings count when they are named for a symbolic font, and what /Encoding does
+// not say is for the encoding of the font itself, which with a lone (3,0) subtable is that one and not the names of its glyphs.
+func TestBuiltInEncoding(t *testing.T) {
+	mac := subtable{1, 0, format0(map[int]int{'A': 1, 'B': 2, '\'': 3})}
+	unicode := subtable{3, 1, format4(map[int]int{'A': 1, 'B': 2, '\'': 4, 0x2019: 5})}
+	both := bars(10).with("cmap", cmapTable(mac, unicode))
+	symbols := bars(10).with("cmap", cmapTable(subtable{3, 0, format4(map[int]int{0xF041: 6, 0xF042: 7})})).with("post", post2(0, 36, 37)) // .notdef A B
+	for _, c := range []struct {
+		name  string
+		font  tablasTT
+		flags int
+		extra string
+		text  []string
+		want  string
+	}{
+		{"symbolic with StandardEncoding", both, 4, "/Encoding /StandardEncoding", []string{"A", "'"}, "1 3"},
+		{"symbolic with WinAnsiEncoding", both, 4, "/Encoding /WinAnsiEncoding", []string{"A", "'"}, "1 4"},
+		{"no flags, no BaseEncoding", both, 0, "/Encoding << /Differences [65 /B] >>", []string{"A", "B", "'"}, "2 2 3"},
+		{"nonsymbolic, no BaseEncoding", both, 32, "/Encoding << /Differences [65 /B] >>", []string{"A", "B", "'"}, "2 2 5"},
+		{"only (3,0)", symbols, 32, "/Encoding /WinAnsiEncoding", []string{"A", "B"}, "6 7"},
+		{"only (3,0), Differences", symbols, 32, "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /B] >>", []string{"A", "B"}, "2 7"},
+	} {
+		if got := barsDrawn(t, c.font, c.flags, c.extra, c.text...); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// systemFont makes that font the only one of the system during the test.
+func systemFont(t *testing.T, name string, font tablasTT) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.ttf")
-	font := bars(10).with("cmap", cmapTable(subtable{1, 0, format0(map[int]int{'A': 1, 0x9F: 2, 0xFC: 3})}, subtable{3, 0, format4(map[int]int{0xF041: 1, 0xF09F: 2, 0xF0FC: 3})}))
 	if err := os.WriteFile(path, montarTT(font, 0), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := &fuentesSis
 	s.mu.Lock()
 	old := s.ficheros
-	s.ficheros = func() map[string]string { return map[string]string{"testsymbols": path} }
+	s.ficheros = func() map[string]string { return map[string]string{name: path} }
 	s.mu.Unlock()
-	defer func() {
+	t.Cleanup(func() {
 		s.mu.Lock()
 		s.ficheros = old
 		s.mu.Unlock()
-	}()
+	})
+}
+
+// A symbol font of the system stands in for the one of the same name that is not embedded: it only knows codes.
+func TestSystemSymbolFont(t *testing.T) {
+	systemFont(t, "testsymbols", bars(10).with("cmap", cmapTable(subtable{1, 0, format0(map[int]int{'A': 1, 0x9F: 2, 0xFC: 3})}, subtable{3, 0, format4(map[int]int{0xF041: 1, 0xF09F: 2, 0xF0FC: 3})})))
 	for _, c := range []struct {
 		name  string
 		flags int
@@ -382,6 +415,76 @@ func TestSystemSymbolFont(t *testing.T) {
 		dict := fmt.Sprintf("<< /Type /Font /Subtype /TrueType /BaseFont /%s /FontDescriptor << /Type /FontDescriptor /FontName /%[1]s /Flags %d >> %s >>", c.name, c.flags, c.extra)
 		if got := barsWith(t, [][2]string{{dict, ""}}, "A", "\xFC"); got != "1 3" {
 			t.Errorf("%s, flags %d %s: %s, want 1 3", c.name, c.flags, c.extra, got)
+		}
+	}
+}
+
+// The CIDs of a font that is not embedded and has no known collection are the glyphs of the font of the system of that name.
+func TestSystemFontByGlyph(t *testing.T) {
+	systemFont(t, "testsans", bars(10).with("cmap", cmapTable(subtable{3, 1, format4(map[int]int{1: 7, 2: 8, 'A': 9})})))
+	for _, kind := range []string{"CIDFontType0", "CIDFontType2"} {
+		dict := "<< /Type /Font /Subtype /Type0 /BaseFont /TestSans /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /" + kind + " /BaseFont /TestSans /DW 500 " +
+			"/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor << /Type /FontDescriptor /FontName /TestSans /Flags 4 >> >>] >>"
+		if got := barsWith(t, [][2]string{{dict, ""}}, "\x00\x01", "\x00\x02"); got != "1 2" {
+			t.Errorf("%s: %s, want 1 2", kind, got)
+		}
+	}
+}
+
+// Without /Widths, a font of the system that does not measure what Helvetica or Times do is set with its own advances, and what
+// it lacks leaves a space.
+func TestSystemFontWidths(t *testing.T) {
+	systemFont(t, "testsans", bars(10).with("cmap", cmapTable(subtable{3, 1, format4(map[int]int{'A': 1, 'B': 2})})))
+	if got := barsWith(t, [][2]string{{"<< /Type /Font /Subtype /TrueType /BaseFont /TestSans /Encoding /WinAnsiEncoding >>", ""}}, "A", "AB", "ACB"); got != "1 1+7 1+12" {
+		t.Errorf("%s, want 1 1+7 1+12", got)
+	}
+}
+
+// The letter that a code of a symbolic font gives is the one that says its width: 0xE9 is an e acute, not the Oslash of StandardEncoding.
+func TestSymbolicSubstituteWidths(t *testing.T) {
+	d, _ := docOf(t, "", [2]string{"", " "}, [2]string{"<< /Type /Font /Subtype /TrueType /BaseFont /Nobody /FontDescriptor << /Type /FontDescriptor /Flags 4 >> >>", ""})
+	f := leerFuente(d, d.Dic(pdf.Ref{N: 5}))
+	if e, acute := f.ancho('e'), f.ancho(0xE9); e != 556 || acute != e {
+		t.Errorf("e measures %v and e acute %v, not 556", e, acute)
+	}
+}
+
+func TestStyleByName(t *testing.T) {
+	for name, want := range map[string]string{"DejaVuSansMono": "courier", "MonotypeCorsiva": "arial", "AAAAAA+MonotypeCorsiva": "arial", "CourierNewPSMT": "courier"} {
+		if got := estiloDe(name, 32).familia; got != want {
+			t.Errorf("%s: %s, want %s", name, got, want)
+		}
+	}
+}
+
+// A directory that gives loca fewer bytes than it has does not take the last glyphs away, unless another table is there.
+func TestShortLoca(t *testing.T) {
+	program := montarTT(bars(4).with("cmap", cmapTable(subtable{3, 1, format4(map[int]int{'A': 1, 'B': 2, 'C': 3})})).with("prep", []byte{0, 0, 0, 0}), 0)
+	entry := func(b []byte, name string) []byte { return b[bytes.Index(b, []byte(name)):][:16] }
+	for _, less := range []int{0, 1, 4, 8} {
+		b := slices.Clone(program)
+		size := entry(b, "loca")[12:]
+		binary.BigEndian.PutUint32(size, binary.BigEndian.Uint32(size)-uint32(less))
+		if got := barsWith(t, fontObjects(5, 32, "/Encoding /WinAnsiEncoding", b), "A", "B", "C"); got != "1 2 3" {
+			t.Errorf("%d bytes less: %s, want 1 2 3", less, got)
+		}
+	}
+	b := slices.Clone(program)
+	at := binary.BigEndian.Uint32(entry(b, "loca")[8:])
+	binary.BigEndian.PutUint32(entry(b, "loca")[12:], 12)
+	binary.BigEndian.PutUint32(entry(b, "prep")[8:], at+12)
+	if got := barsWith(t, fontObjects(5, 32, "/Encoding /WinAnsiEncoding", b), "A", "B", "C"); got != "1 - -" {
+		t.Errorf("another table in the middle: %s, want 1 - -", got)
+	}
+}
+
+// OpenType allows 16 to 16384 units per em. A font that says otherwise is damaged: its letters could cover the page.
+func TestUnitsPerEm(t *testing.T) {
+	for units, want := range map[int]bool{0: false, 1: false, 15: false, 16: true, 16384: true, 16385: false, 40000: false} {
+		font := bars(2)
+		copy(font["head"][18:], be16(units))
+		if f, _ := abrirTrueType(montarTT(font, 0), nil); (f != nil) != want {
+			t.Errorf("%d units per em: used is %v", units, f != nil)
 		}
 	}
 }

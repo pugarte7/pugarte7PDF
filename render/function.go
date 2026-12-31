@@ -140,7 +140,9 @@ func (l *lectorFuncion) leerCompuesta(o any) *funcionLeida {
 		return fs
 	}
 	if a, ok := o.(pdf.Array); ok {
-		if fs := dentro(a); fs != nil {
+		if fs := dentro(a); len(fs) == 1 {
+			v.f = fs[0] // con todas sus salidas
+		} else if len(fs) > 1 {
 			v.f = &funcArray{fs}
 		}
 		return v
@@ -160,8 +162,9 @@ func (l *lectorFuncion) leerCompuesta(o any) *funcionLeida {
 		n, _ := d.Num(dic["N"])
 		v.f = &funcExp{dom: dom, rng: rng, c0: c0, c1: c1, n: n}
 	case 3:
-		if fs := dentro(d.Arr(dic["Functions"])); len(fs) > 0 {
-			v.f = nuevaCosida(dom, rng, fs, numsHasta(d, dic["Bounds"], len(fs)-1), numsHasta(d, dic["Encode"], 2*len(fs)))
+		fs := dentro(d.Arr(dic["Functions"]))
+		if limites := numsHasta(d, dic["Bounds"], max(len(fs)-1, 0)); len(fs) > 0 && len(limites) == len(fs)-1 {
+			v.f = nuevaCosida(dom, rng, fs, limites, numsHasta(d, dic["Encode"], 2*len(fs)))
 		}
 	}
 	return v
@@ -371,7 +374,7 @@ type funcMuestreada struct {
 	tam                []int
 	bps                int
 	n                  int
-	datos              []byte // tal cual: pueden ser muchos menos de los que dice tam, o unos cuantos megas
+	datos              []byte // tal cual: pueden ser unos cuantos megas
 	maxv               float64
 }
 
@@ -415,16 +418,16 @@ func (c *Caches) leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) 
 	}
 	largo := (total*bps + 7) / 8
 	datos, err := c.inflar(d, st, min(largo, st.Tope()))
-	if err != nil {
+	if err != nil || len(datos) < largo {
 		return nil
 	}
 	return &funcMuestreada{dom: dom, rng: rng, enc: enc, dec: dec, tam: tam, bps: bps, n: n,
-		datos: datos[:min(len(datos), largo)], maxv: float64(uint64(1)<<bps - 1)}
+		datos: datos[:largo], maxv: float64(uint64(1)<<bps - 1)}
 }
 
-// muestra da la i, de 0 a 1. Lo que falta en los datos vale 0.
+// muestra da la i, de 0 a 1.
 func (f *funcMuestreada) muestra(i int) float64 {
-	if f.bps == 8 && i < len(f.datos) {
+	if f.bps == 8 {
 		return deOcteto[f.datos[i]]
 	}
 	return f.muestraBits(i)
@@ -434,10 +437,7 @@ func (f *funcMuestreada) muestraBits(i int) float64 {
 	pos, fin := i*f.bps, (i+1)*f.bps
 	var v uint64
 	for k := pos >> 3; k < (fin+7)>>3; k++ {
-		v <<= 8
-		if k < len(f.datos) {
-			v |= uint64(f.datos[k])
-		}
+		v = v<<8 | uint64(f.datos[k])
 	}
 	return float64(v>>(-fin&7)&(1<<f.bps-1)) / f.maxv
 }

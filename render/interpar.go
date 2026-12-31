@@ -95,10 +95,11 @@ func (g *grabacion) pesar(c *Cobertura) int {
 	return 4 * len(c.A)
 }
 
-// cmdGrab: una cola de pintura o una operación directa sobre el lienzo.
+// cmdGrab: una cola de pintura o una operación directa sobre el lienzo, en los píxeles r.
 type cmdGrab struct {
 	cola *colaFranjas
 	f    func(d *Lienzo)
+	r    IRect
 }
 
 // maxPilaTrozo: con más estados guardados que estos el contenido se interpreta en secuencia, porque cada trozo lleva una copia.
@@ -135,16 +136,19 @@ type trabajoTrozo struct {
 	entregado bool // ha salido algo por partes
 	grab      *grabacion
 	fallo     bool
-	// aprobado se cierra cuando la pasada de estado acaba de recorrer el trozo; antes no se ensambla. Si
-	// entonces está cortado, no se ensambla nunca (ver cortar).
-	aprobado chan struct{}
-	cortado  bool
-	peso     int // el de grab
+	// recorrido se cierra cuando la pasada de estado acaba de recorrer el trozo; antes no se ensambla nada suyo. Si
+	// entonces está cortado, no se ensambla nunca (ver cortar). Su final espera a aprobado: lo cambia dejarPend.
+	recorrido, aprobado chan struct{}
+	cortado             bool
+	peso                int // el de grab
 	// La pintura aplazada con la que acabó el trozo. Se pinta al ensamblarlo, salvo con dejarPend: entonces la
 	// sigue la pasada de estado (ver cortar).
 	pend       *pinturaPend
 	dejarPend  bool
 	pendActual bool // en el recorte con el que acabó
+	// Los recortes con los que acabó (ver enlazar).
+	rec  *Recorte
+	pila []Estado
 	// suelta: el trozo ya no le hace falta a quien llama (son tres: la pasada de estado, el trabajador y
 	// el ensamblador; el último devuelve el búfer de fichas).
 	suelta func()
@@ -160,10 +164,12 @@ type interPar struct {
 	trabajos  chan *trabajoTrozo
 	orden     chan *trabajoTrozo
 	fin       chan struct{}
+	acabado   *trabajoTrozo // el último ensamblado
 	wg        sync.WaitGroup
 	cerrado   bool
 	ultimo    *trabajoTrozo // el último repartido, aún sin aprobar
 	previo    *trabajoTrozo // el de antes, si tampoco lo está
+	visto     bool          // el último ya está recorrido
 
 	mu        sync.Mutex
 	sitio     sync.Cond
@@ -191,7 +197,9 @@ func (ip *interPar) esperarSitio(tb *trabajoTrozo) {
 func (ip *interPar) sumarGrabado(n int) {
 	ip.mu.Lock()
 	ip.grabado += n
-	picoGrabado = max(picoGrabado, ip.grabado)
+	for p := picoGrabado.Load(); int64(ip.grabado) > p && !picoGrabado.CompareAndSwap(p, int64(ip.grabado)); {
+		p = picoGrabado.Load()
+	}
 	ip.mu.Unlock()
 }
 
@@ -208,7 +216,7 @@ func (ip *interPar) ensamblado(n, siguiente int) {
 // (para las pruebas).
 var (
 	cuentaInterPar atomic.Int64
-	picoGrabado    int
+	picoGrabado    atomic.Int64
 )
 
 // nuevoInterPar prepara la interpretación por trozos de como mucho n trozos.
@@ -241,22 +249,14 @@ func (it *Interprete) nuevoInterPar(n int) *interPar {
 func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, suelta func()) {
 	it := ip.it
 	abierto := !it.tr.Vacio() || it.prefijo != nil
-	if !abierto {
-		ip.desde = k
-	} else if it.reinicios != ip.reinicios {
-		ip.desde = k - 1 // el trazado se acabó en el trozo anterior y empezó otro
-	}
-	ip.reinicios = it.reinicios
+	ip.marcarDesde(k, abierto)
 	if r := it.gs.Rec; r != nil && !r.compartido {
 		it.gs.recCortado = true
 	}
-	s := &instantanea{gs: it.gs, oculto: it.oculto, recPend: it.recPend, txt: it.txt, abierto: abierto,
+	s := &instantanea{gs: it.gs, oculto: it.oculto, recPend: it.recPend, txt: it.txt.copia(), abierto: abierto,
 		ult: it.tr.ultima(), hay: it.tr.hay, cx: it.tr.cx, cy: it.tr.cy, sx: it.tr.sx, sy: it.tr.sy, m: m}
 	s.pila, s.sinGuardar = append([]Estado(nil), it.pila...), it.sinGuardar
 	s.marcas = append([]bool(nil), it.marcas...)
-	if r := it.txt.recorte; r != nil {
-		s.txt.recorte = &Trazado{Ops: append([]uint8(nil), r.Ops...), P: append([]float64(nil), r.P...), hay: r.hay}
-	}
 	copy(s.ops[:m], ops[:m])
 	if abierto {
 		s.prefijo = ip.partes[ip.desde:k]
@@ -275,8 +275,8 @@ func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, 
 	} else {
 		ip.aprobar()
 	}
-	tb := &trabajoTrozo{k: k, t: t, b: b, ini: s, partes: make(chan grabacion, maxPartes), aprobado: make(chan struct{}), suelta: suelta}
-	ip.ultimo = tb
+	tb := &trabajoTrozo{k: k, t: t, b: b, ini: s, partes: make(chan grabacion, maxPartes), recorrido: make(chan struct{}), aprobado: make(chan struct{}), suelta: suelta}
+	ip.ultimo, ip.visto = tb, false
 	ip.orden <- tb
 	ip.trabajos <- tb
 	// La pasada de estado sigue desde la cola del trazado; con geometría si el trozo recorta.
@@ -293,6 +293,16 @@ func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, 
 	it.tr = nuevo
 }
 
+// marcarDesde apunta dónde empezó el trazado con el que se llega al trozo k, si hay alguno abierto.
+func (ip *interPar) marcarDesde(k int, abierto bool) {
+	if !abierto {
+		ip.desde = k
+	} else if ip.it.reinicios != ip.reinicios {
+		ip.desde = k - 1 // el trazado se acabó en el trozo anterior y empezó otro
+	}
+	ip.reinicios = ip.it.reinicios
+}
+
 func compartirRecorte(rc *Recorte) {
 	if rc == nil || rc.multihilo {
 		return // ya lo es: no se vuelve a escribir (otros hilos lo están leyendo)
@@ -306,15 +316,13 @@ func compartirRecorte(rc *Recorte) {
 // desdeInstantanea crea un intérprete con el estado s que pinta en dest.
 func (ip *interPar) desdeInstantanea(s *instantanea, dest *Lienzo) *Interprete {
 	it := ip.it
-	h := &Interprete{doc: it.doc, dest: dest, recursos: it.recursos, c: it.c, prof: it.prof, activos: it.activos, trabajo: it.trabajo, pagina: it.pagina, borde: it.borde,
-		baseFija: it.baseFija, inicio: it.inicio, cont: it.cont, flujo: it.flujo, llama: it.llama, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, colorFijo: it.colorFijo, puntos: it.puntos, vivos: it.vivos}
+	h := &Interprete{doc: it.doc, dest: dest, recursos: it.recursos, c: it.c, prof: it.prof, activos: it.activos, trabajo: it.trabajo, mascaras: it.mascaras, pagina: it.pagina, borde: it.borde,
+		baseFija: it.baseFija, inicio: it.inicio, cont: it.cont, flujo: it.flujo, llama: it.llama, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, colorFijo: it.colorFijo, puntos: it.puntos, vivos: it.vivos,
+		velado: it.velado, enCopia: it.enCopia}
 	h.gs = s.gs
 	h.pila, h.sinGuardar = append([]Estado(nil), s.pila...), s.sinGuardar
 	h.marcas = append([]bool(nil), s.marcas...)
-	h.oculto, h.recPend, h.txt = s.oculto, s.recPend, s.txt
-	if r := s.txt.recorte; r != nil {
-		h.txt.recorte = &Trazado{Ops: append([]uint8(nil), r.Ops...), P: append([]float64(nil), r.P...), hay: r.hay}
-	}
+	h.oculto, h.recPend, h.txt = s.oculto, s.recPend, s.txt.copia()
 	h.tr = Trazado{hay: s.hay, cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy}
 	if s.abierto {
 		h.tr.pre = s.ult + 1
@@ -367,6 +375,7 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 			devolverCola(q)
 		}
 		tb.grab, tb.peso = grab.grab, grab.grab.peso
+		grab.grab = &grabacion{} // los recortes del trozo duran más que lo grabado (ver enlazar)
 		ip.sumarGrabado(tb.peso)
 		tb.suelta() // el ensamblador ya no necesita las fichas
 	} else {
@@ -434,24 +443,31 @@ func (ip *interPar) ensamblar() {
 		ip.ensamblado(pintado, siguiente)
 	}
 	for tb := range ip.orden {
+		ip.enlazar(&tb.ini.gs, tb.ini.pila)
+		ip.acabado = tb
 		// Mientras espera al trozo, en cuanto el lienzo acaba de pintar algo se le da lo pendiente.
-		aprobado, partes := tb.aprobado, chan grabacion(nil)
-		for esperando := true; esperando; {
+		// Lo que ya ha entregado no espera a aprobado: puede no llegar hasta que este trozo acabe (ver materializar).
+		recorrido, partes, aprobado := tb.recorrido, chan grabacion(nil), chan struct{}(nil)
+		for recorrido != nil || partes != nil || aprobado != nil {
 			var vuelo chan struct{}
 			if panico == nil && d.pendiente() {
 				vuelo = d.vuelo
 			}
 			select {
-			case <-aprobado:
-				aprobado, partes = nil, tb.partes
+			case <-recorrido:
+				recorrido, partes = nil, tb.partes
 			case g, hay := <-partes:
-				if esperando = hay; hay {
-					dar(g.peso, tb.k, func() {
-						if !tb.cortado {
-							d.repetir(g.cmds)
-						}
-					})
+				if !hay {
+					partes, aprobado = nil, tb.aprobado
+					break
 				}
+				dar(g.peso, tb.k, func() {
+					if !tb.cortado {
+						d.repetir(g.cmds)
+					}
+				})
+			case <-aprobado:
+				aprobado = nil
 			case <-vuelo:
 				d.relanzar()
 			}
@@ -478,7 +494,7 @@ func (d *Lienzo) repetir(cmds []cmdGrab) {
 		if c.cola != nil {
 			d.adoptarCola(c.cola)
 		} else {
-			d.directo(c.f)
+			d.directo(c.r, c.f)
 		}
 	}
 }
@@ -502,8 +518,36 @@ func (ip *interPar) repetir(tb *trabajoTrozo) {
 	}
 }
 
+// enlazar dice a los recortes del estado gs y de los guardados en pila, que son los de la pasada de estado, cuáles son en el último trozo
+// ensamblado, que ha hecho los suyos: lo que había en los bordes antes de pintar con ellos (ver fondoBorde) está en aquellos.
+func (ip *interPar) enlazar(gs *Estado, pila []Estado) {
+	tb := ip.acabado
+	if tb == nil {
+		return
+	}
+	mismo := func(a, b *Recorte) {
+		if a != nil && b != nil && a != b && a.igual != b && b.previo == nil {
+			b.previo = a
+		}
+	}
+	mismo(tb.rec, gs.Rec)
+	// Los q seguidos sin cambios se guardan juntos, y no siempre en los dos sitios.
+	for i, j, x, y := 0, 0, 0, 0; i < len(tb.pila) && j < len(pila); {
+		a, b := &tb.pila[i], &pila[j]
+		mismo(a.Rec, b.Rec)
+		xa, yb := x+int(a.veces), y+int(b.veces)
+		if xa <= yb {
+			i, x = i+1, xa+1
+		}
+		if yb <= xa {
+			j, y = j+1, yb+1
+		}
+	}
+}
+
 func (tb *trabajoTrozo) guardarPend(h *Interprete) {
 	h.releaseGlyphs()
+	tb.rec, tb.pila = h.gs.Rec, h.pila
 	tb.pend, h.pend = h.pend, nil
 	tb.pendActual = tb.pend != nil && tb.pend.rc == h.gs.Rec
 	if tb.pend != nil {
@@ -519,11 +563,13 @@ func (ip *interPar) terminar(k int) {
 	}
 	ip.cerrar()
 	it := ip.it
+	ip.enlazar(&it.gs, it.pila)
 	it.soloEstado = false
 	if it.tr.ligero {
 		abierto := !it.tr.Vacio()
 		nuevo := Trazado{hay: it.tr.hay, cx: it.tr.cx, cy: it.tr.cy, sx: it.tr.sx, sy: it.tr.sy}
 		it.prefijo = nil
+		ip.marcarDesde(k, abierto)
 		if abierto {
 			// El trozo k-1 se recorrió sin geometría: su parte la publicó su trabajador.
 			nuevo.pre = it.tr.ultima() + 1
@@ -547,11 +593,15 @@ func (ip *interPar) aprobar() {
 	}
 }
 
-// recorrido: la pasada de estado ha acabado de recorrer el último trozo repartido sin que haga falta cortar.
+// recorrido: la pasada de estado ha acabado con el último trozo repartido.
 func (ip *interPar) recorrido() {
 	if tb := ip.previo; tb != nil {
 		close(tb.aprobado)
 		ip.previo = nil
+	}
+	if tb := ip.ultimo; tb != nil && !ip.visto {
+		close(tb.recorrido)
+		ip.visto = true
 	}
 }
 
@@ -580,13 +630,11 @@ func (ip *interPar) cortar() ([64]operando, int) {
 	if previo != nil && previo.pend != nil {
 		it.pend = previo.pend
 		if previo.pendActual {
+			it.sinMarco() // como al aplazarla
 			it.pend.rc = it.gs.Rec
 		}
 	}
-	it.oculto, it.recPend, it.txt = s.oculto, s.recPend, s.txt
-	if r := s.txt.recorte; r != nil {
-		it.txt.recorte = &Trazado{Ops: append([]uint8(nil), r.Ops...), P: append([]float64(nil), r.P...), hay: r.hay}
-	}
+	it.oculto, it.recPend, it.txt = s.oculto, s.recPend, s.txt.copia()
 	it.tr = Trazado{hay: s.hay, cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy}
 	it.prefijo = nil
 	if s.abierto {

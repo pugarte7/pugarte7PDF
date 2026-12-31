@@ -1,6 +1,7 @@
 package pdf
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -129,25 +130,27 @@ type lectorCCITT struct {
 	eol     bool
 	alinear bool
 	negro1  bool
+	resto   byte // lo que llevan las filas que faltan
 
 	ref, cur []int // elementos que cambian de color, en orden (el primero pasa a negro)
 	fila     []byte
 	pend     []byte
+	vacia    []byte // una de las que faltan
 	hechas   int
 	conEOL   bool // la fila anterior empezaba por un EOL
 	dudosa   bool // y estaba dañada, o depende de una que lo estaba
-	agotado  bool // los datos se acabaron o son malos: el resto de filas sale en blanco
+	agotado  bool // los datos se acabaron o son malos
 	fin      bool
 }
 
 // NuevoLectorCCITT decodifica los datos CCITT de r con los parámetros p (/DecodeParms). ancho y alto son
-// los de la imagen: cada fila sale con ceil(ancho/8) bytes, y salen alto filas (en blanco las que falten).
-func NuevoLectorCCITT(r io.Reader, p Dict, d *Doc, ancho, alto int) (io.Reader, error) {
+// los de la imagen: cada fila sale con ceil(ancho/8) bytes, y salen alto filas (las que falten, con resto en cada byte).
+func NuevoLectorCCITT(r io.Reader, p Dict, d *Doc, ancho, alto int, resto byte) (io.Reader, error) {
 	datos, err := io.ReadAll(r)
 	if err != nil && len(datos) == 0 {
 		return nil, err
 	}
-	z := &lectorCCITT{datos: datos, nbits: 8 * len(datos), cols: 1728}
+	z := &lectorCCITT{datos: datos, nbits: 8 * len(datos), cols: 1728, resto: resto}
 	entero := func(n Name, def int) int {
 		if v, ok := Int(d.Resolver(p[n])); ok {
 			return v
@@ -422,7 +425,14 @@ func (z *lectorCCITT) siguienteFila() bool {
 			z.agotado = true
 		}
 	}
-	z.empaquetar()
+	if z.agotado && len(z.cur) == 0 {
+		if z.vacia == nil {
+			z.vacia = bytes.Repeat([]byte{z.resto}, z.salida)
+		}
+		z.pend = z.vacia
+	} else {
+		z.empaquetar()
+	}
 	z.ref, z.cur = z.cur, z.ref
 	if z.agotado {
 		z.ref = z.ref[:0]

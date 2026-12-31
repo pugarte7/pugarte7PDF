@@ -16,6 +16,7 @@ import (
 // Topes: por encima no se intenta (un fichero de cien bytes puede declarar 2^32 x 2^32).
 const (
 	maxMuestras = 1 << 27
+	maxLado     = 1 << 24 // de un plano: quien lo pinta lleva la cuenta de cada fila y de cada columna
 	maxVistas   = 1 << 24 // distritos recorridos en una tesela, sumando todas sus progresiones
 )
 
@@ -562,10 +563,11 @@ func (im *Imagen) Paso() (dx, dy int) {
 	return
 }
 
-// Cabe dice si la imagen, saltándose reducir niveles, no pasa del tope de muestras.
+// Cabe dice si la imagen, saltándose reducir niveles, no pasa de los topes.
 func (im *Imagen) Cabe(reducir int) bool {
 	k := 1 << uint(reducir)
-	return techo(im.W, k) <= maxMuestras/len(im.comps)/techo(im.H, k)
+	w, h := techo(im.W, k), techo(im.H, k)
+	return max(w, h) <= maxLado && w <= maxMuestras/len(im.comps)/h
 }
 
 // repartir ejecuta f(i) para i en [0, n) entre todos los núcleos. Si alguno falla, devuelve el error.
@@ -636,7 +638,7 @@ func (im *Imagen) Decodificar(reducir int) (planos []Plano, err error) {
 		if p.W <= 0 || p.H <= 0 {
 			return nil, errMal
 		}
-		if p.W > maxMuestras/p.H {
+		if max(p.W, p.H) > maxLado || p.W > maxMuestras/p.H {
 			return nil, errors.New("jpx: imagen demasiado grande")
 		}
 		if total += p.W * p.H; total > maxMuestras {

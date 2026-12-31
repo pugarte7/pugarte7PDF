@@ -18,6 +18,7 @@ package render
 // GOPDF_SINJIT=1 desactiva la compilación.
 
 import (
+	"encoding/binary"
 	"math"
 	"os"
 	"runtime"
@@ -54,8 +55,9 @@ var jitSinReasociar = os.Getenv("GOPDF_SINREASOCIAR") != ""
 var jitSinPerezoso = os.Getenv("GOPDF_SINPEREZOSO") != ""
 
 type tramoJIT struct {
+	instr      []uint32 // hasta cargarlo
 	codigo     uintptr
-	mem        []byte
+	mem        *memoriaJIT
 	U          int
 	nEnt, nSal int
 	reps       int
@@ -75,6 +77,9 @@ type contextoJIT struct {
 	reps     uint64
 	scratch  unsafe.Pointer
 }
+
+// memoriaJIT es memoria ejecutable, de uno o más tramos.
+type memoriaJIT struct{ b []byte }
 
 // prepararJIT compila los tramos que se puedan.
 func prepararJIT(f *funcionPS) {
@@ -118,6 +123,17 @@ func prepararJIT(f *funcionPS) {
 		}
 		// Al salir, el estado ya está corregido: los rangos exactos.
 		rg = fuera
+	}
+	var js []*tramoJIT
+	for _, t := range f.tramos {
+		if t.jit != nil {
+			js = append(js, t.jit)
+		}
+	}
+	if cargarJIT(js) != nil {
+		for i := range f.tramos {
+			f.tramos[i].jit = nil
+		}
 	}
 }
 
@@ -684,12 +700,9 @@ func compilarTramoJIT(t *tramoPS, rg []rango, pp *planPerezoso) *tramoJIT {
 	if os.Getenv("GOPDF_VERPS") != "" {
 		println("jit: izadas", nIzarElegido, "de", len(orden))
 	}
-	j := &tramoJIT{U: g.U, nEnt: D, nSal: Dsal, reps: t.reps, params: params, scratch: g.tamScratch()}
+	j := &tramoJIT{instr: g.a.c, U: g.U, nEnt: D, nSal: Dsal, reps: t.reps, params: params, scratch: g.tamScratch()}
 	if pp != nil {
 		j.corregir, j.kPer = pp.corregir, pp.k
-	}
-	if err := j.cargar(g.a.c); err != nil {
-		return nil
 	}
 	carr := 2 * g.U
 	if f32 {
@@ -713,29 +726,40 @@ func compilarTramoJIT(t *tramoPS, rg []rango, pp *planPerezoso) *tramoJIT {
 	return j
 }
 
-// cargar copia el código a memoria ejecutable.
-func (j *tramoJIT) cargar(c []uint32) error {
+// cargarJIT copia el código de esos tramos a memoria ejecutable, todo seguido: cada uno por separado ocuparía páginas enteras.
+func cargarJIT(js []*tramoJIT) error {
+	n := 0
+	for _, j := range js {
+		n += 4 * len(j.instr)
+	}
+	if n == 0 {
+		return nil
+	}
 	pag := syscall.Getpagesize()
-	tam := (len(c)*4 + pag - 1) / pag * pag
-	mem, err := syscall.Mmap(-1, 0, tam, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	b, err := syscall.Mmap(-1, 0, (n+pag-1)/pag*pag, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
 	if err != nil {
 		return err
 	}
-	for i, x := range c {
-		mem[4*i] = byte(x)
-		mem[4*i+1] = byte(x >> 8)
-		mem[4*i+2] = byte(x >> 16)
-		mem[4*i+3] = byte(x >> 24)
+	at := 0
+	for _, j := range js {
+		for _, x := range j.instr {
+			binary.LittleEndian.PutUint32(b[at:], x)
+			at += 4
+		}
 	}
-	if err := syscall.Mprotect(mem, syscall.PROT_READ|syscall.PROT_EXEC); err != nil {
-		syscall.Munmap(mem)
+	if err := syscall.Mprotect(b, syscall.PROT_READ|syscall.PROT_EXEC); err != nil {
+		syscall.Munmap(b)
 		return err
 	}
-	ini := uintptr(unsafe.Pointer(&mem[0]))
-	vaciarCache(ini, ini+uintptr(len(c)*4))
-	j.mem = mem
-	j.codigo = ini
-	runtime.SetFinalizer(j, func(j *tramoJIT) { syscall.Munmap(j.mem) })
+	m := &memoriaJIT{b}
+	runtime.SetFinalizer(m, func(m *memoriaJIT) { syscall.Munmap(m.b) })
+	ini := uintptr(unsafe.Pointer(&b[0]))
+	vaciarCache(ini, ini+uintptr(n))
+	for _, j := range js {
+		j.codigo, j.mem = ini, m
+		ini += uintptr(4 * len(j.instr))
+		j.instr = nil
+	}
 	return nil
 }
 

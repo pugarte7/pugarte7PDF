@@ -235,12 +235,17 @@ func largoDesconocido(tipo int, d []byte) int {
 // region es la cabecera común de las regiones (7.4.1).
 type region struct {
 	w, h, x, y int
+	entera     int // el alto que dice, aunque h sea menos
 	op         operador
 }
 
-func (q *deco) leerRegion(l *lector) (r region) {
+func (q *deco) leerRegion(s *segmento, l *lector) (r region) {
 	r.w, r.h, r.x, r.y = l.u32(), l.u32(), l.s32(), l.s32()
+	r.entera = r.h
 	r.op = operador(min(l.u8()&7, int(opPone)))
+	if q.pag != nil && s.tipo&3 != 0 { // las filas que caen debajo de la página no se ven, y un alto falso pide miles
+		r.h = min(r.h, max(0, q.altoPagina()-r.y))
+	}
 	return r
 }
 
@@ -273,12 +278,17 @@ func (q *deco) pintar(m *mapa, r region) {
 	q.pag.paint(q, m, r)
 }
 
-func (q *deco) crecer(h int) {
-	tope := maxLado
-	if q.alto > 0 {
-		tope = min(tope, q.alto)
+func (q *deco) crecer(h int) { q.pag.h = max(q.pag.h, min(h, q.altoPagina())) }
+
+// altoPagina es el de la página, o hasta dónde puede crecer si no lo dice.
+func (q *deco) altoPagina() int {
+	switch {
+	case !q.crece:
+		return q.pag.h
+	case q.alto > 0:
+		return max(q.pag.h, min(maxLado, q.alto))
 	}
-	q.pag.h = max(q.pag.h, min(h, tope))
+	return maxLado
 }
 
 func (q *deco) segmento(s *segmento) {
@@ -331,7 +341,7 @@ func (q *deco) pagina(l *lector) {
 }
 
 func (q *deco) generica(s *segmento, l *lector) {
-	r := q.leerRegion(l)
+	r := q.leerRegion(s, l)
 	f := l.u8()
 	pl := f >> 1 & 3
 	if f&1 == 0 && pl == 0 && f&16 != 0 {
@@ -354,7 +364,7 @@ func (q *deco) generica(s *segmento, l *lector) {
 }
 
 func (q *deco) refinada(s *segmento, l *lector) {
-	r := q.leerRegion(l)
+	r := q.leerRegion(s, l)
 	f := l.u8()
 	var as []at
 	if f&1 == 0 {
@@ -486,7 +496,7 @@ func (q *deco) simbolos(s *segmento, l *lector) {
 }
 
 func (q *deco) texto(s *segmento, l *lector) {
-	r := q.leerRegion(l)
+	r := q.leerRegion(s, l)
 	f := l.u16()
 	p := texto{huff: f&1 != 0, refina: f&2 != 0, w: r.w, h: r.h, logTiras: uint(f >> 2 & 3), esquina: f >> 4 & 3,
 		transpuesta: f&64 != 0, op: operador(f >> 7 & 3), defecto: f&512 != 0, masS: int(int8(f>>10&31<<3)) >> 3, plR: f >> 15 & 1}
@@ -587,7 +597,7 @@ func (q *deco) patrones(s *segmento, l *lector) {
 }
 
 func (q *deco) semitono(s *segmento, l *lector) {
-	r := q.leerRegion(l)
+	r := q.leerRegion(s, l)
 	f := l.u8()
 	gw, gh, gx, gy := l.u32(), l.u32(), l.s32(), l.s32()
 	rx, ry := l.u16(), l.u16()
@@ -617,7 +627,7 @@ func (q *deco) semitono(s *segmento, l *lector) {
 			saltar = nuevoMapa(gw, gh)
 			for m := range gh {
 				for n := range gw {
-					if x, y := donde(m, n); x+pw <= 0 || x >= r.w || y+ph <= 0 || y >= r.h {
+					if x, y := donde(m, n); x+pw <= 0 || x >= r.w || y+ph <= 0 || y >= r.entera {
 						saltar.fila(m)[n>>6] |= 1 << (63 - uint(n)&63)
 					}
 				}

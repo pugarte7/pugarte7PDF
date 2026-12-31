@@ -84,6 +84,25 @@ func TestTextKnockoutKeepsGlyphsWhole(t *testing.T) {
 	}
 }
 
+// Glyphs that say they are smaller than they are do not lose what is out of their box.
+func TestTextKnockoutWithShortBoxes(t *testing.T) {
+	d, p := docOf(t, "/Font << /F1 5 0 R >> /ExtGState << /H << /ca .5 >> >>",
+		[2]string{"", "/H gs BT /F1 400 Tf 100 500 Td [(A) 1000 (A) 500 (A)] TJ ET BT /F1 400 Tf 100 50 Td [(B) 1000 (B) 500 (B)] TJ ET"},
+		[2]string{"<< /Type /Font /Subtype /Type3 /FontMatrix [.001 0 0 .001 0 0] /FontBBox [0 0 1 1] /FirstChar 65 /LastChar 66 /Widths [1000 1000] " +
+			"/Encoding << /Differences [65 /A /B] >> /Resources << >> /CharProcs << /A 6 0 R /B 7 0 R >> >>"},
+		[2]string{"", "1000 0 d0 1 0 0 rg 0 0 1000 1000 re f 0 1 0 rg 0 0 100 100 re f"},
+		[2]string{"", "1000 0 0 0 9 9 d1 0 0 1000 500 re f 0 500 1000 500 re f 0 0 m 0 0 l S"})
+	at := boxPage(t, d, p)
+	for _, x := range []int{200, 400, 600} {
+		if got := at(x, 700); got != [3]int{255, 128, 128} {
+			t.Errorf("d0 at %d: %v", x, got)
+		}
+		if got := at(x, 250); got != [3]int{128, 128, 128} {
+			t.Errorf("d1 at %d: %v", x, got)
+		}
+	}
+}
+
 // Glyphs outside the page, or flat, are nobody's business.
 func TestTextKnockoutOutsideThePage(t *testing.T) {
 	d, p := knockoutDoc(t, "/H gs BT /F1 400 Tf 1 0 0 1 -9000 -7000 Tm (AAA) Tj 1 0 0 0 100 100 Tm (AA) Tj ET BT 1 0 0 1 3000 -7000 Tm (AAA) Tj ET")

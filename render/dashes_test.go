@@ -122,6 +122,21 @@ func TestThinnestLineStretched(t *testing.T) {
 	}
 }
 
+// A dashed line of width 0 that goes out of sight in a gap leaves no dash anywhere else.
+func TestThinDashesOutOfSight(t *testing.T) {
+	l := pintar30([]byte("0 w 1 J [20 20] 0 d .5 0 0 .5 0 0 cm 20 60 m 250 60 l 250 100 l S"), nil)
+	if a := alfa30(l, 15, 30) + alfa30(l, 15, 29); a < 0.9 {
+		t.Errorf("%.2f in the first dash", a)
+	}
+	for y := range 100 {
+		for x := range 100 {
+			if a := alfa30(l, x, y); a > 0 && (y < 28 || y > 31) {
+				t.Fatalf("%.2f at %d,%d, far from the line", a, x, y)
+			}
+		}
+	}
+}
+
 // The outline of a letter with dashes much finer than a pixel has their ink, like that of a path.
 func TestFinelyDashedLetter(t *testing.T) {
 	font := pdf.Dict{"Font": pdf.Dict{"F": pdf.Dict{"Type": pdf.Name("Font"), "Subtype": pdf.Name("Type1"), "BaseFont": pdf.Name("Helvetica")}}}
@@ -134,5 +149,40 @@ func TestFinelyDashedLetter(t *testing.T) {
 	}
 	if most < 0.49 || most > 0.51 {
 		t.Errorf("%.3f, want .5", most)
+	}
+}
+
+// Where a dash begins or ends at a corner there is no join and its cap looks along its own line, though the lengths do not add up exactly: the
+// line is like one for each side.
+func TestDashesAtCorners(t *testing.T) {
+	directions := [][2]float64{{1, 0}, {.6, .8}, {-.8, .6}, {-.6, -.8}, {0, 1}, {.8, -.6}, {.6, -.8}, {0, -1}, {-1, 0}, {-.6, .8}}
+	for _, caps := range []string{"0 J", "1 J", "2 J"} {
+		for _, phase := range []string{"0", "2.1"} { // the dashes begin at the corners, or end there
+			var line, sides strings.Builder
+			x, y := 50.1, 50.1
+			fmt.Fprintf(&line, "%.2f %.2f m ", x, y)
+			for i := range 40 {
+				v, length := directions[(i*7+i/10)%10], 4.2*float64(1+i%4)
+				a, b := x+v[0]*length, y+v[1]*length
+				if a < 10 || a > 90 || b < 10 || b > 90 {
+					a, b = x-v[0]*length, y-v[1]*length
+				}
+				fmt.Fprintf(&line, "%.4f %.4f l ", a, b)
+				fmt.Fprintf(&sides, "%.4f %.4f m %.4f %.4f l ", x, y, a, b)
+				x, y = a, b
+			}
+			state := "10 0 0 10 0 0 cm 1.5 w 9 M " + caps + " [2.1] " + phase + " d "
+			one, many := drawnAt(t, 500, "", state+line.String()+"S"), drawnAt(t, 500, "", state+sides.String()+"S")
+			bad := 0
+			for i := range 500 * 500 {
+				x, y := float64(2*(i%500)+1), float64(2*(i/500)+1)
+				if v := one(x, y)[0] - many(x, y)[0]; v > 40 || v < -40 {
+					bad++
+				}
+			}
+			if bad > 0 {
+				t.Errorf("%s, phase %s: %d pixels are not those of the sides on their own", caps, phase, bad)
+			}
+		}
 	}
 }

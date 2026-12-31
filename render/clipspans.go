@@ -682,7 +682,7 @@ func (rc *Recorte) cobertura() *Cobertura {
 		rc.Cov = rc.hecho.cobertura()
 	}
 	if rc.Cov != nil && rc.Cov.fb == nil {
-		rc.Cov.fb = &fondoBorde{padre: rc.padre}
+		rc.Cov.fb = &fondoBorde{de: rc, padre: rc.padre}
 	}
 	if rc.multihilo {
 		rc.Cov.retener() // ahora, que aún no la tiene ningún otro hilo
@@ -693,7 +693,7 @@ func (rc *Recorte) cobertura() *Cobertura {
 
 // esRect: el recorte es exactamente el rectángulo R.
 func (rc *Recorte) esRect() bool {
-	return rc == nil || (rc.tr == nil && rc.Cov == nil && rc.marco == nil)
+	return rc == nil || rc.tr == nil && rc.marco == nil && rc.Cov == nil // Cov, la última: en los otros la pone cualquier hilo
 }
 
 // recortarTramos interseca el recorte con el trazado actual usando intervalos. Devuelve falso si el
@@ -831,10 +831,10 @@ func (it *Interprete) vaciarPend() {
 	if g := it.dest.grab; g != nil {
 		it.dest.sellar()
 		peso := 4*len(p.acc) + 8*len(t.iv) + 4*len(t.ini) + g.pesar(p.antes) + g.pesar(rec)
-		g.apuntar(cmdGrab{f: func(d *Lienzo) { p.componer(d, t, rec) }}, peso)
+		g.apuntar(cmdGrab{f: func(d *Lienzo) { p.componer(d, t, rec) }, r: p.r}, peso)
 		return
 	}
-	it.dest.directo(func(d *Lienzo) { p.componer(d, t, rec) })
+	it.dest.directo(p.r, func(d *Lienzo) { p.componer(d, t, rec) })
 }
 
 // componer pinta en d lo acumulado y lo que queda del recorte, t. rec es su cobertura, si se va a pintar más con él.

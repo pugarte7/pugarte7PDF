@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"math"
 	"os"
 	"runtime"
@@ -128,6 +129,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			return tinta
 		}
 	} else {
+		if hayVista && bytes.IndexByte(t.Ops, opCurva) >= 0 {
+			pluma.ver = visto(lim[0], true)
+		}
 		if nh := runtime.NumCPU(); !sinTramos && len(t.Ops) >= 1<<17 && nh > 1 {
 			trazarPorTramos(t, hw, e, antes, m, l, fino, escPluma, tol, nh, pluma)
 			return tinta
@@ -367,9 +371,39 @@ func trazarPorTramos(t *Trazado, hw float64, e Estilo, antes, ctm Matriz, l *Lin
 // cualquier número de núcleos.
 const tramosDirectos = 16
 
+// Un trazo enorme se guarda entero, para mirar dónde se pisa, si no tiene más operadores que estos ni cruzan más filas de píxeles.
+const (
+	maxOpsTrazo   = 1 << 20
+	maxFilasTrazo = 1 << 23
+)
+
+// cabe dice si los contornos de un trazo y lo que hace falta para mirar dónde se pisan caben en una memoria razonable.
+func (t *Trazado) cabe(m Matriz) bool {
+	filas, i, y, ini := 0.0, 0, 0.0, 0.0
+	for _, op := range t.Ops {
+		n := 1
+		switch op {
+		case opCurva:
+			n = 3
+		case opCerrar:
+			filas, y, n = filas+math.Abs(ini-y), ini, 0
+		}
+		for ; n > 0; n-- {
+			v := t.P[i]*m[1] + t.P[i+1]*m[3]
+			if op == opMover {
+				ini = v
+			} else {
+				filas += math.Abs(v - y)
+			}
+			y, i = v, i+2
+		}
+	}
+	return len(t.Ops) <= maxOpsTrazo && filas <= maxFilasTrazo
+}
+
 // trazarDirecto hace el contorno y la cobertura de un trazado enorme (dentro de r) sin guardar sus segmentos, que
-// pueden ser cientos de MB: cada tramo acumula las áreas según hace los contornos, y al final se suman los tramos.
-// Falso si el trazo no es de los que lo aprovechan, y entonces no ha hecho nada.
+// pueden ser cientos de MB: cada tramo acumula las áreas según hace los contornos, y al final se suman los tramos, sin mirar dónde se
+// pisan. Falso si el trazo no es de los que lo aprovechan, y entonces no ha hecho nada.
 func trazarDirecto(t *Trazado, ctm Matriz, e Estilo, r IRect) (*Cobertura, bool) {
 	esc, escMin := ctm.EscalaMax(), math.Sqrt(math.Abs(ctm.Det()))
 	w, h := r.W(), r.H()

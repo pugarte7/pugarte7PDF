@@ -53,20 +53,11 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 		if x1 <= x0 || y1 <= y0 {
 			return nil
 		}
-		fmt.Fprintf(&b, "%g w %s\n", ancho, guiones)
+		fmt.Fprintf(&b, "%.5f w %s\n", ancho, guiones)
 		if tipo == "Square" {
-			fmt.Fprintf(&b, "%g %g %g %g re ", x0, y0, x1-x0, y1-y0)
+			fmt.Fprintf(&b, "%.5f %.5f %.5f %.5f re ", x0, y0, x1-x0, y1-y0)
 		} else {
-			cx, cy, rx, ry := (x0+x1)/2, (y0+y1)/2, (x1-x0)/2, (y1-y0)/2
-			const k = 0.5522847498
-			fmt.Fprintf(&b, "%g %g m ", cx+rx, cy)
-			for _, q := range [4][6]float64{{1, k, k, 1, 0, 1}, {-k, 1, -1, k, -1, 0}, {-1, -k, -k, -1, 0, -1}, {k, -1, 1, -k, 1, 0}} {
-				for i := 0; i < 6; i += 2 {
-					fmt.Fprintf(&b, "%g %g ", cx+rx*q[i], cy+ry*q[i+1])
-				}
-				b.WriteString("c ")
-			}
-			b.WriteString("h ")
+			ovalo(&b, x0, y0, x1, y1, (x1-x0)/2, (y1-y0)/2)
 		}
 		b.WriteString(map[[2]bool]string{{true, true}: "B", {true, false}: "f", {false, true}: "S"}[[2]bool{hayR, hayT}])
 	case "Link": // el recuadro, solo si el PDF lo pide: casi ninguno quiere el negro que da la norma por defecto
@@ -77,17 +68,23 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 			return nil
 		}
 		color("C", trazo)
-		if bs := d.Dic(a["BS"]); bs != nil && d.Nombre(bs["S"]) == "U" {
-			fmt.Fprintf(&b, "%g w %g %g m %g %g l S", ancho, r[0], r[1]+ancho/2, r[2], r[1]+ancho/2)
+		// Por dentro del rectángulo (12.5.4).
+		ancho = min(ancho, r[2]-r[0], r[3]-r[1])
+		m := ancho / 2
+		fmt.Fprintf(&b, "%.5f w %s\n", ancho, guiones)
+		if bs := d.Dic(a["BS"]); d.Nombre(bs["S"]) == "U" {
+			fmt.Fprintf(&b, "%.5f %.5f m %.5f %.5f l S", r[0], r[1]+m, r[2], r[1]+m)
 			break
+		} else if e := d.Nums(a["Border"]); bs == nil && len(e) > 1 && min(e[0], e[1]) > m { // esquinas redondas
+			ovalo(&b, r[0]+m, r[1]+m, r[2]-m, r[3]-m, min(e[0], (r[2]-r[0])/2)-m, min(e[1], (r[3]-r[1])/2)-m)
+		} else {
+			fmt.Fprintf(&b, "%.5f %.5f %.5f %.5f re ", r[0]+m, r[1]+m, r[2]-r[0]-ancho, r[3]-r[1]-ancho)
 		}
-		// El trazo, centrado en el borde de /Rect, como hacen los lectores.
-		fmt.Fprintf(&b, "%g w %s\n%g %g %g %g re S", ancho, guiones, r[0], r[1], r[2]-r[0], r[3]-r[1])
-		r[0], r[1], r[2], r[3] = r[0]-ancho/2, r[1]-ancho/2, r[2]+ancho/2, r[3]+ancho/2
+		b.WriteString("S")
 	case "Highlight", "Underline", "StrikeOut", "Squiggly":
 		q := d.Nums(a["QuadPoints"])
-		if len(q) < 8 {
-			q = []float64{r[0], r[3], r[2], r[3], r[0], r[1], r[2], r[1]}
+		if len(q) < 8 { // sin decir qué trozos marca no marca nada, aunque tenga /Rect
+			return nil
 		}
 		if tipo == "Highlight" {
 			if !color("C", relleno) {
@@ -100,7 +97,7 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 		for ; len(q) >= 8; q = q[8:] {
 			// En la práctica: arriba izquierda, arriba derecha, abajo izquierda, abajo derecha.
 			if tipo == "Highlight" {
-				fmt.Fprintf(&b, "%g %g m %g %g l %g %g l %g %g l h f\n", q[0], q[1], q[2], q[3], q[6], q[7], q[4], q[5])
+				fmt.Fprintf(&b, "%.5f %.5f m %.5f %.5f l %.5f %.5f l %.5f %.5f l h f\n", q[0], q[1], q[2], q[3], q[6], q[7], q[4], q[5])
 				continue
 			}
 			alto := (q[1] + q[3] - q[5] - q[7]) / 2
@@ -111,12 +108,12 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 			x0, y0 := q[4]+(q[0]-q[4])*sube, q[5]+(q[1]-q[5])*sube
 			x1, y1 := q[6]+(q[2]-q[6])*sube, q[7]+(q[3]-q[7])*sube
 			if tipo != "Squiggly" {
-				fmt.Fprintf(&b, "%g w %g %g m %g %g l S\n", max(alto*0.06, 0.5), x0, y0, x1, y1)
+				fmt.Fprintf(&b, "%.5f w %.5f %.5f m %.5f %.5f l S\n", max(alto*0.06, 0.5), x0, y0, x1, y1)
 				continue
 			}
 			paso := max(alto*0.1, 1)
 			n := int(min(max((x1-x0)/paso, 1), 10000))
-			fmt.Fprintf(&b, "%g w %g %g m", max(alto*0.04, 0.4), x0, y0)
+			fmt.Fprintf(&b, "%.5f w %.5f %.5f m", max(alto*0.04, 0.4), x0, y0)
 			// Puede haber cientos de miles de líneas: sin más decimales de los que se notan.
 			var num [64]byte
 			for i := 1; i <= n; i++ {
@@ -133,7 +130,7 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 		if !hayR && !hayT {
 			return nil
 		}
-		fmt.Fprintf(&b, "%g w %s\n", ancho, guiones)
+		fmt.Fprintf(&b, "%.5f w %s\n", ancho, guiones)
 		var listas [][]float64
 		switch tipo {
 		case "Ink":
@@ -157,7 +154,7 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 			}
 			hay = true
 			for i := 0; i+1 < len(l); i += 2 {
-				fmt.Fprintf(&b, "%g %g %c ", l[i], l[i+1], "ml"[min(i, 1)])
+				fmt.Fprintf(&b, "%.5f %.5f %c ", l[i], l[i+1], "ml"[min(i, 1)])
 				r[0], r[1], r[2], r[3] = min(r[0], l[i]-ancho), min(r[1], l[i+1]-ancho), max(r[2], l[i]+ancho), max(r[3], l[i+1]+ancho)
 			}
 		}
@@ -193,9 +190,20 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 			}
 		}
 	}
+	const holgura = 10 // pegada a lo que se dibuja, el recorte le suavizaría el borde otra vez
 	return &pdf.Stream{Raw: b.Bytes(), Dict: pdf.Dict{"Subtype": pdf.Name("Form"),
-		"BBox":      pdf.Array{r[0], r[1], r[2], r[3]},
+		"BBox":      pdf.Array{r[0] - holgura, r[1] - holgura, r[2] + holgura, r[3] + holgura},
 		"Resources": pdf.Dict{"ExtGState": pdf.Dict{"G": gs}}}}
+}
+
+// ovalo escribe un rectángulo con las esquinas redondeadas a esos radios: si son la mitad de sus lados, una elipse.
+func ovalo(b *bytes.Buffer, x0, y0, x1, y1, rx, ry float64) {
+	const k = 1 - 0.5522847498
+	for i, e := range [4][6]float64{{x1, y1 - ry, x1, y1, x1 - rx, y1}, {x0 + rx, y1, x0, y1, x0, y1 - ry}, {x0, y0 + ry, x0, y0, x0 + rx, y0}, {x1 - rx, y0, x1, y0, x1, y0 + ry}} {
+		fmt.Fprintf(b, "%.5f %.5f %c %.5f %.5f %.5f %.5f %.5f %.5f c ", e[0], e[1], "mlll"[i],
+			e[2]+(e[0]-e[2])*k, e[3]+(e[1]-e[3])*k, e[2]+(e[4]-e[2])*k, e[3]+(e[5]-e[3])*k, e[4], e[5])
+	}
+	b.WriteString("h ")
 }
 
 // maxNumsTinta: coordenadas que se dibujan de una anotación de tinta, como mucho.
@@ -225,7 +233,7 @@ func bordeAnotacion(d *pdf.Doc, a pdf.Dict) (float64, string) {
 	if len(dash) > 0 {
 		o.WriteString("[")
 		for _, v := range dash {
-			fmt.Fprintf(&o, "%g ", max(v, 0))
+			fmt.Fprintf(&o, "%.5f ", max(v, 0))
 		}
 		o.WriteString("] 0 d")
 	}

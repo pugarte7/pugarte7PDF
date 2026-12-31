@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/binary"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -74,8 +75,8 @@ func leerPrograma(d *pdf.Doc, s *pdf.Stream) ([]byte, error) {
 			fin = max(fin, o+l)
 		}
 	})
-	if fin = min(fin, s.Tope()); fin == 0 { // no es una sfnt
-		fin = s.Tope()
+	if fin = min(fin, s.Tope()); fin == 0 { // no es una sfnt, y las demás no se comprimen tanto
+		fin = len(b)
 	}
 	if fin > len(b) {
 		if !grande {
@@ -113,12 +114,13 @@ func abrirTrueType(b []byte, pasos *atomic.Int64) (*truetype, *cmapsTT) {
 		f.ng, f.upem = f.cff.NumGlyphs(), int(f.cff.UnitsPerEm())
 	} else if t["loca"] != nil && len(head) >= 52 && len(maxp) >= 6 {
 		f.ng, f.upem = int(be.Uint16(maxp[4:])), int(be.Uint16(head[18:]))
+		t.completarLoca(b, f.ng)
 		if be.Uint16(head[50:]) == 0 && t.locaLarga(f.ng) {
 			t["head"] = slices.Clone(head)
 			t["head"][51] = 1
 		}
 	}
-	if f.ng == 0 || f.upem == 0 {
+	if f.ng == 0 || f.upem < 16 || f.upem > 16384 { // los límites de head: fuera de ellos, letras como la página o como un punto
 		return nil, nil
 	}
 	if f.cff == nil {
@@ -128,6 +130,30 @@ func abrirTrueType(b []byte, pasos *atomic.Int64) (*truetype, *cmapsTT) {
 	}
 	f.nombres = sync.OnceValue(func() map[string]int { return nombresPost(t["post"], f.ng) })
 	return f, f.cmaps
+}
+
+// completarLoca: el directorio puede dar a loca menos de lo que mide. Sigue hasta donde pide maxp, si antes no empieza otra tabla.
+func (t tablasTT) completarLoca(b []byte, ng int) {
+	largo, ini, fin := 2*(ng+1), -1, len(b)
+	if binary.BigEndian.Uint16(t["head"][50:]) != 0 {
+		largo *= 2
+	}
+	if len(t["loca"]) >= largo {
+		return
+	}
+	directorioTT(b, func(nombre string, o, _ int) {
+		if nombre == "loca" && ini < 0 && o < len(b) {
+			ini = o
+		}
+	})
+	directorioTT(b, func(_ string, o, _ int) {
+		if o > ini {
+			fin = min(fin, o)
+		}
+	})
+	if ini+largo <= fin {
+		t["loca"] = b[ini : ini+largo]
+	}
 }
 
 // locaLarga dice si loca, que según head tiene posiciones de 16 bits, las tiene de 32: solo así están en orden y dentro de
@@ -174,6 +200,16 @@ func (t tablasTT) medidas(g int) (av, margen int, hay bool) {
 func (f *truetype) avance(g int) float64 {
 	av, _, _ := f.t.medidas(g)
 	return float64(av)
+}
+
+// mide dice si la fuente tiene los anchos t, los de una de las 14 estándar.
+func (f *truetype) mide(t *[256]uint16) bool {
+	for _, c := range "Mn" {
+		if math.Abs(f.avance(f.cmaps.runa(c))/float64(f.upem)*1000-float64(t[c])) > 2 {
+			return false
+		}
+	}
+	return true
 }
 
 // contorno da el glifo g a esas escalas por unidad de la fuente; vacío si está roto.

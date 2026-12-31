@@ -111,7 +111,7 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	x1, y1 := int(math.Ceil(bx1)), int(math.Ceil(by1))
 	x1, y1 = max(x1, x0+1), max(y1, y0+1)
 	lim, s := it.limite(), it.solid(col)
-	if !it.gs.Rec.libre(IRect{x0, y0, x1, y1}) {
+	if !it.gs.Rec.libre(IRect{x0, y0, x1, y1}.Interseca(lim)) {
 		return it.diminutoEnBorde(IRect{x0, y0, x1, y1}, p, s, alfa)
 	}
 	if x0 < lim.X0 || y0 < lim.Y0 || x1 > lim.X1 || y1 > lim.Y1 {
@@ -155,7 +155,7 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	if it.dest.encolarCeldas(IRect{x0, y0, x1, y1}, celdas, s, alfa, nil) {
 		return true
 	}
-	it.dest.directo(func(d *Lienzo) {
+	it.dest.directo(IRect{x0, y0, x1, y1}, func(d *Lienzo) {
 		for cy := y0; cy < y1; cy++ {
 			fila := d.P[4*((cy-d.R.Y0)*d.R.W()+(x0-d.R.X0)):]
 			for cx := 0; cx < w; cx++ {

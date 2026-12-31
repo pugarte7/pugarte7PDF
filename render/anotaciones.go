@@ -48,8 +48,8 @@ func (it *Interprete) anotacion(a pdf.Dict, giro int) {
 	}
 	s := apariencia(d, a)
 	if s == nil {
-		// Con /AP que no dice nada para su estado, no hay nada que dibujar.
-		if a["AP"] == nil {
+		// Con una apariencia para cada estado y ninguna para el suyo, no hay nada que dibujar.
+		if _, estados := d.Resolver(d.Dic(a["AP"])["N"]).(pdf.Dict); !estados {
 			if s = aparienciaPropia(d, a); s != nil {
 				it.formulario(s)
 			}

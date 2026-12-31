@@ -1,7 +1,9 @@
 package render
 
 import (
+	"cmp"
 	"hash/maphash"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -320,6 +322,19 @@ func (it *Interprete) celda(p *Patron, col *Color, pt int, dest *Lienzo, ctm Mat
 	return h
 }
 
+// inTile brings the patterns that a cell of p has as its first colours, whose place is on the page, to the tile where T takes p. Every copy
+// shows them as the one at the origin.
+func (h *Interprete) inTile(p *Patron, T Matriz) {
+	inv, ok := p.M.Mul(p.Base).Inversa()
+	for _, c := range [2]*Color{&h.gs.Relleno, &h.gs.Trazo} {
+		if ok && c.Patron != nil {
+			q := *c.Patron
+			q.Base = q.Base.Mul(inv).Mul(T)
+			c.Patron = &q
+		}
+	}
+}
+
 // finoCelda: lo que mide una línea de ancho 0 en una celda dibujada con ctm. En una tesela, tantos texeles como un píxel.
 func (it *Interprete) finoCelda(p *Patron, ctm Matriz) float64 {
 	D := p.M.Mul(p.Base)
@@ -383,6 +398,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 		for i := i0; i < i1; i++ {
 			for j := j0; j < j1; j++ {
 				h := it.celda(p, col, pt, l, Matriz{1, 0, 0, 1, i * xs, j * ys}.Mul(T), nil)
+				h.inTile(p, T)
 				h.enCopia, h.soloAlfa, h.velado = true, false, false // vale para otros usos
 				h.recortarCaja(caja)
 				if !h.limite().Vacio() {
@@ -415,7 +431,9 @@ func (it *Interprete) cajaPintada(p *Patron, col *Color, pt int, caja Rect) Rect
 		}
 		k := lado / max(ancho, alto)
 		l := it.cellCanvas(IRect{0, 0, int(math.Ceil(ancho * k)), int(math.Ceil(alto * k))})
-		h := it.celda(p, col, pt, l, Matriz{k, 0, 0, k, -caja.X0 * k, -caja.Y0 * k}, nil)
+		T := Matriz{k, 0, 0, k, -caja.X0 * k, -caja.Y0 * k}
+		h := it.celda(p, col, pt, l, T, nil)
+		h.inTile(p, T)
 		h.enCopia, h.soloAlfa, h.velado = true, false, false
 		h.recortarCaja([]float64{caja.X0, caja.Y0, caja.X1, caja.Y1})
 		h.Ejecutar(contenido)
@@ -447,7 +465,7 @@ func (it *Interprete) variantes(p *Patron, w, h int, dibujar func(l *Lienzo)) *t
 	hacer := func(preparar func(l *Lienzo)) *tesela {
 		l := it.cellCanvas(IRect{0, 0, w, h})
 		if preparar != nil {
-			l.directo(preparar)
+			l.directo(l.R, preparar)
 		}
 		dibujar(l)
 		l.finish()
@@ -997,7 +1015,9 @@ func (f *fuenteTesela) filtrar() *tesela {
 		if ku, kv := float32(bu/float64(2*n*n)), float32(bv/float64(2*n*n)); ku >= 1e-4 || kv >= 1e-4 {
 			sin := pesos
 			pesos = make(map[[2]int]float32, 2*len(sin))
-			for p, q := range sin {
+			// En orden: el redondeo de las sumas no puede depender del de un mapa.
+			for _, p := range slices.SortedFunc(maps.Keys(sin), func(a, b [2]int) int { return cmp.Or(a[0]-b[0], a[1]-b[1]) }) {
+				q := sin[p]
 				pesos[p] += q * (1 + 2*ku + 2*kv)
 				pesos[[2]int{p[0], p[1] - 1}] -= q * ku
 				pesos[[2]int{p[0], p[1] + 1}] -= q * ku
@@ -1132,6 +1152,9 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 		return
 	}
 	defer it.salir()
+	if it.dest.fitted { // en uno que graba harían falta más lienzos
+		it.dest.wake()
+	}
 	d := it.doc
 	D := p.M.Mul(p.Base)
 	inv, ok := D.Inversa()
@@ -1193,6 +1216,8 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 		return
 	}
 	if !it.soloForma && it.c.usos(d, p.Recursos)&usoFusion != 0 {
+		ahora := *col // puede que se dibujen más tarde, con otro color ya puesto
+		col = &ahora
 		it.overBackdrop(cov, zona, alfa, forma, func(it *Interprete) { celdas(it, it.dest, nil) })
 		return
 	}

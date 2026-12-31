@@ -59,9 +59,18 @@ func (it *Interprete) vaAlDoble(lim IRect, recursos pdf.Dict) bool {
 
 // grupoDoble dibuja un grupo de esos al doble de tamaño y lo compone reducido.
 func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, contenido *contenidoDec, caja []float64) {
-	m := ctm.Mul(Matriz{2, 0, 0, 2, 0, 0})
+	doble := Matriz{2, 0, 0, 2, 0, 0}
+	m := ctm.Mul(doble)
 	g := NuevoLienzo(IRect{2 * lim.X0, 2 * lim.Y0, 2 * lim.X1, 2 * lim.Y1})
-	h := it.subinterprete(g, it.estadoGrupo(m, nil), recursos)
+	gs := it.estadoGrupo(m, nil)
+	for _, c := range [...]*Color{&gs.Relleno, &gs.Trazo} {
+		if c.Patron != nil { // el de fuera sigue fijo en la página
+			p := *c.Patron
+			p.Base = p.Base.Mul(doble)
+			c.Patron = &p
+		}
+	}
+	h := it.subinterprete(g, gs, recursos)
 	h.borde = [2]float64{}
 	h.baseFija = &m
 	h.alDoble = true

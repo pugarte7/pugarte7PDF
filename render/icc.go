@@ -3,6 +3,7 @@ package render
 import (
 	"encoding/binary"
 	"math"
+	"slices"
 	"sync"
 
 	"pugarte7pdf/pdf"
@@ -264,7 +265,7 @@ func leerICC(b []byte, n int) *esICC {
 	// La colorimétrica relativa, que es la de un PDF que no dice otra cosa; si no, la perceptual.
 	for _, nombre := range []string{"A2B1", "A2B0"} {
 		if t := etiqueta(nombre); t != nil {
-			if e.leerTabla(t, etiqueta("B2A0"), pcs == "Lab ") {
+			if e.leerTabla(t, etiqueta("B2A0"), pcs == "Lab ", nombre == "A2B1") {
 				return e
 			}
 			*e = esICC{n: n, lab: e.lab}
@@ -402,8 +403,9 @@ var curvaRecta = sync.OnceValue(func() *curvaICC {
 // maxNodosICC: nodos de una tabla de colores como mucho.
 const maxNodosICC = 1 << 21
 
-// leerTabla lee una etiqueta A2B (mft1, mft2 o mAB) y deja la tabla ya en sRGB. inversa es la B2A, si hay.
-func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
+// leerTabla lee una etiqueta A2B (mft1, mft2 o mAB) y deja la tabla ya en sRGB. inversa es la B2A, si hay. relativa: la tabla es
+// la de la colorimétrica relativa.
+func (e *esICC) leerTabla(t, inversa []byte, lab, relativa bool) bool {
 	be := binary.BigEndian
 	if len(t) < 32 || int(t[8]) != e.n || t[9] != 3 {
 		return false
@@ -599,12 +601,23 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 		return float64(y)
 	}
 	if e.n == 3 {
-		negro = luz([4]float32{}) // con luces, el negro es no poner ninguna
+		negro = 0
+		if relativa { // con la perceptual los demás lectores dejan el negro que da
+			negro = luz([4]float32{}) // con luces, es no poner ninguna
+		}
 	} else if q := negroICC(inversa, e.n, luz); q >= 0 {
 		negro = q
 	}
 	negro = recortar(negro, 0, 0.2)
 	e.tabla = make([]float32, 3*nodos)
+	if !lab || slices.Min(e.lados[:e.n]) < 5 {
+		// Con tan pocos nodos, o si son de luz lineal, no da igual interpolar aquí o en sRGB.
+		for i := range e.tabla {
+			e.tabla[i] = float32(valor(i))
+		}
+		e.exacta = func(v [3]float64) (r, g, b float32) { return color(aXYZ(v)) }
+		return true
+	}
 	for k := range nodos {
 		e.tabla[3*k], e.tabla[3*k+1], e.tabla[3*k+2] = color([3]float64(xyz[3*k:]))
 	}

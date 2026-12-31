@@ -256,8 +256,13 @@ type estiloFuente struct {
 	negrita, cursiva bool
 }
 
+// enMinusculas prepara el nombre de una fuente para buscar en él su estilo. Monotype es la casa que la hace, no una de paso fijo.
+func enMinusculas(base string) string {
+	return strings.ReplaceAll(strings.ToLower(base), "monotype", "")
+}
+
 func estiloDe(base string, flags int) estiloFuente {
-	b := strings.ToLower(base)
+	b := enMinusculas(base)
 	hay := func(ns ...string) bool {
 		for _, n := range ns {
 			if strings.Contains(b, n) {

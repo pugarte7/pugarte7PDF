@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,23 +39,31 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 		return nil
 	}
 	t, _ := pdf.Int(d.Resolver(dic["ShadingType"]))
-	s := &Sombreado{Tipo: t, Dict: dic, St: st}
-	s.Esp = it.c.espacio(d, dic["ColorSpace"], it.recursos)
-	if s.Esp == nil || s.Esp.N() == 0 {
-		s.Esp = esRGB{}
-	}
-	if sinColor(s.Esp) {
+	if t < 1 || t > 7 {
 		return nil
 	}
-	if fo := dic["Function"]; fo != nil {
-		s.F = it.c.funcion(d, fo)
-		// Una función de tantas entradas como haga falta para el tipo; si no, el sombreado no vale.
-		entradas := 1
-		if t == 1 {
-			entradas = 2
-		}
-		if m, ok := s.F.(*funcMuestreada); ok && len(m.tam) != entradas {
+	s := &Sombreado{Tipo: t, Dict: dic, St: st}
+	s.Esp = it.c.espacio(d, dic["ColorSpace"], it.recursos)
+	if s.Esp == nil || sinColor(s.Esp) {
+		return nil
+	}
+	// Sin la función que le hace falta, o con una que no se entiende, el sombreado no vale: ni siquiera se pinta su fondo.
+	if fo := d.Resolver(dic["Function"]); fo != nil || t <= 3 {
+		switch s.F = it.c.funcion(d, fo); f := s.F.(type) {
+		case nil:
 			return nil
+		case *funcArray: // una por componente
+			if len(f.fs) != s.Esp.N() {
+				return nil
+			}
+		case *funcMuestreada: // de tantas entradas como haga falta para el tipo
+			entradas := 1
+			if t == 1 {
+				entradas = 2
+			}
+			if len(f.tam) != entradas {
+				return nil
+			}
 		}
 	}
 	s.Caja = numsHasta(d, dic["BBox"], 4)
@@ -168,9 +177,6 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 	d := it.doc
 	switch sh.Tipo {
 	case 1:
-		if sh.F == nil {
-			return nil
-		}
 		dom := numsHasta(d, sh.Dict["Domain"], 4)
 		if len(dom) < 4 {
 			dom = []float64{0, 1, 0, 1}
@@ -194,9 +200,6 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 		}
 		return s
 	case 2, 3:
-		if sh.F == nil {
-			return nil
-		}
 		coords := numsHasta(d, sh.Dict["Coords"], 6)
 		dom := numsHasta(d, sh.Dict["Domain"], 2)
 		if len(dom) < 2 {
@@ -486,7 +489,9 @@ func nuevoLectorMalla(d *pdf.Doc, sh *Sombreado, datos []byte, ctm Matriz) (*lec
 		l.paleta, esp = p, p.base
 		l.ncomp = esp.N()
 	}
-	if len(l.dec) < 4+2*l.nums || l.bpf < 0 || l.bpf > 32 || l.bpc <= 0 || l.bpc > 32 || l.bpcomp <= 0 || l.bpcomp > 32 {
+	// Los bits que puede haber son los de las tablas 82 a 84. La de tipo 5 no lleva banderas.
+	if len(l.dec) < 4+2*l.nums || !slices.Contains([]int{1, 2, 4, 8, 12, 16, 24, 32}, l.bpc) || !slices.Contains([]int{1, 2, 4, 8, 12, 16}, l.bpcomp) ||
+		sh.Tipo != 5 && !slices.Contains([]int{2, 4, 8}, l.bpf) {
 		return nil, nil
 	}
 	l.maxC, l.maxK = math.Pow(2, float64(l.bpc))-1, math.Pow(2, float64(l.bpcomp))-1
@@ -547,7 +552,7 @@ func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienz
 	if sh.St == nil {
 		return nil
 	}
-	k := mallaClave{sh.St, ctm, lim}
+	k := mallaClave{sh.St, sh.Esp, ctm, lim}
 	it.c.mu.Lock()
 	l, ok := it.c.mallas[k]
 	if ok && l != nil {
@@ -570,6 +575,7 @@ func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienz
 
 type mallaClave struct {
 	s   *pdf.Stream
+	esp EspacioColor // depende también de los recursos de quien la dibuja
 	ctm Matriz
 	lim IRect
 }
@@ -1027,26 +1033,39 @@ func (l *lectorMalla) parches(tipo int, lim IRect, pintor func(*Lienzo) *rasTri)
 }
 
 // parchesConRelleno dice si cada parche va completado hasta el octeto. La norma remite a los vértices del tipo 4, que lo van,
-// pero casi nadie lo hace ni lo espera: solo si así los datos acaban justo donde acaba un parche.
+// pero casi nadie lo hace ni lo espera: solo si así los datos acaban justo donde acaba un parche, y seguidos no.
 func (l *lectorMalla) parchesConRelleno(todo, resto int) bool {
 	if (l.bpf+todo)%8 == 0 && (l.bpf+resto)%8 == 0 {
 		return false
 	}
+	con, limpioCon := l.sobra(todo, resto, 7)
+	if con != 0 {
+		return false
+	}
+	// Con pocos parches pueden cuadrar las dos cuentas.
+	sin, limpioSin := l.sobra(todo, resto, 0)
+	return sin >= 8 || limpioCon && !limpioSin
+}
+
+// sobra da los bits que quedan detrás del último parche entero si cada uno se completa hasta un múltiplo de relleno+1, y si
+// son ceros los del relleno y los que no cuentan de las banderas.
+func (l *lectorMalla) sobra(todo, resto, relleno int) (bits int, limpio bool) {
+	limpio = true
 	fin := len(l.b) * 8
 	for pos, primero := 0, true; ; primero = false {
-		if pos == fin {
-			return true
-		}
 		if pos+l.bpf > fin {
-			return false
+			return fin - pos, limpio
 		}
-		bits := todo
-		if l.en(pos, l.bpf)&3 != 0 && !primero {
-			bits = resto
+		f, acaba := l.en(pos, l.bpf), pos+l.bpf+todo
+		if f&3 != 0 && !primero {
+			acaba = pos + l.bpf + resto
 		}
-		if pos = (pos + l.bpf + bits + 7) &^ 7; pos > fin {
-			return false
+		sig := (acaba + relleno) &^ relleno
+		if sig > fin {
+			return fin - pos, limpio
 		}
+		limpio = limpio && f < 4 && l.en(acaba, sig-acaba) == 0
+		pos = sig
 	}
 }
 

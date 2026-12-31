@@ -17,14 +17,14 @@ suyo, y este repositorio conserva su historia entera. Lo que se ha tomado de otr
 
 **Fallos corregidos**
 
-Más de doscientos, encontrados comparando con otros lectores y con la norma en PDFs generados para eso. Traen 271 pruebas
-nuevas. Los más frecuentes:
+Más de trescientos, encontrados comparando con otros lectores y con la norma en PDFs generados para eso. Traen más de 350
+pruebas nuevas. Los más frecuentes:
 
 - **Fuentes**: TrueType, CFF, Type 1 y CID con tablas raras o dañadas, CMap de Adobe, letra vertical y anchos que faltan.
 - **Color**: ICC, DeviceN, Lab, espacios por defecto y funciones de transferencia.
 - **Imágenes**: JPEG, JPEG 2000, CCITT, JBIG2 y sus máscaras.
 - **Transparencia**: grupos, máscaras suaves y modos de fusión, también con el contenido partido en trozos.
-- **Trazos y recortes**: guiones, esquinas, bordes de recortes encadenados y letras que recortan.
+- **Trazos y recortes**: guiones, esquinas, bordes de recortes encadenados, rellenos que además recortan y letras que recortan.
 - **Ficheros dañados**: índices rotos, objetos repetidos, cifrados mal escritos y flujos sin final.
 
 ## Compilar y usar
@@ -57,6 +57,9 @@ condiciones y, si no se cumplen, sigue el normal. Estas decisiones conviene cono
 - **Piezas mucho más finas que un píxel.** Si un relleno está hecho de piezas así y se pisan entre sí, la cobertura de cada
   píxel es una estimación: se mide por zonas cuánto se pisan. Las piezas grandes que van mezcladas se dibujan aparte, exactas.
 - **Guiones mucho más finos que un píxel.** La línea se pinta continua, con la tinta de la parte visible del patrón.
+- **Patrones dentro de patrones.** Un patrón relleno con otros no se dibuja celda a celda: el color se busca en 16 × 16 puntos de cada
+  píxel, bajando de patrón en patrón, y una celda con menos de cuatro puntos por lado da su color medio. Solo vale para celdas
+  hechas de formas opacas; las demás se dibujan enteras.
 - **Bucles que se repiten.** Al evaluar una función PostScript, un píxel deja de iterar antes de tiempo solo si su estado se
   repite bit a bit.
 - **Texto Type 3 invisible.** Con `3 Tr` no se pinta, como dice la norma (§9.3.6), aunque la prueba `type3_modo` de la arena

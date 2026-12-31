@@ -132,6 +132,29 @@ func TestHiddenType3Text(t *testing.T) {
 	}
 }
 
+// A coloured glyph gives only its shape to a d1 glyph, and to an uncoloured cell, that shows it: their colours are ignored (8.6.8).
+func TestColouredGlyphInAShape(t *testing.T) {
+	const text = "BT /F2 1000 Tf (A) Tj ET"
+	font := "/Resources << /Font << /F2 7 0 R >> /XObject << /Form 9 0 R >> >>"
+	for _, c := range []struct{ glyph, content string }{
+		{"1000 0 0 0 1000 1000 d1 " + text, "0 0 1 rg BT /F1 1000 Tf (A) Tj ET"},
+		{"1000 0 0 0 1000 1000 d1 /Form Do", "0 0 1 rg BT /F1 1000 Tf (A) Tj ET"},
+		{"1000 0 d0", "/Uncoloured cs 0 0 1 /Cell scn 0 0 1000 1000 re f"},
+	} {
+		at := type3Page(t, "/ColorSpace << /Uncoloured [/Pattern /DeviceRGB] >> /Pattern << /Cell 10 0 R >>", font, c.glyph, c.content,
+			[2]string{"<< /Type /Font /Subtype /Type3 /FontMatrix [.001 0 0 .001 0 0] /FontBBox [0 0 1000 1000] /FirstChar 65 /LastChar 65 " +
+				"/Widths [1000] /Encoding << /Differences [65 /A] >> /CharProcs << /A 8 0 R >> /Resources << >> >>"},
+			[2]string{"", "1000 0 d0 0 1 0 rg 0 1 0 RG 500 w 250 250 500 500 re B"},
+			[2]string{"/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] " + font, text},
+			[2]string{"/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 1000 1000] /XStep 1000 /YStep 1000 " + font, text})
+		for _, x := range []int{100, 500} {
+			if got := at(x, 500); got != [3]int{0, 0, 255} {
+				t.Errorf("%s, at %d: %v, want blue", c.glyph, x, got)
+			}
+		}
+	}
+}
+
 // Outside the description of a glyph d1 means nothing (table 113): the colours after it count.
 func TestStrayD1(t *testing.T) {
 	form := "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] /Resources << >>"

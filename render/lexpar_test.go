@@ -193,6 +193,30 @@ func TestFichasOperandos(t *testing.T) {
 	}
 }
 
+// Los colores no cuentan en una celda sin color ni en un glifo que empieza con d1, tampoco si su contenido es enorme.
+func TestColorFijoPorFichas(t *testing.T) {
+	viejo := umbralLexPar
+	defer func() { umbralLexPar = viejo }()
+	const c = "1 0 0 rg 0 0 1 RG 20 w 0 0 1 k 0 0 100 50 re f 1 0 0 sc 10 100 m 10 50 l S 0 0 1 scn 20 50 80 50 re f"
+	for _, umbral := range []int{1 << 30, 50} {
+		umbralLexPar = umbral
+		d, p := docOf(t, "/Pattern << /P 5 0 R >> /ColorSpace << /C [/Pattern /DeviceRGB] >> /Font << /F 6 0 R >>",
+			[2]string{"", "/C cs 0 .6 0 /P scn 0 0 500 1000 re f 0 .6 0 rg BT /F 100 Tf 500 0 Td (aaaaa) Tj 0 100 Td (aaaaa) Tj ET"},
+			[2]string{"/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources << >>", c},
+			[2]string{"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [.01 0 0 .01 0 0] /CharProcs << /a 7 0 R >> " +
+				"/Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] /Resources << >> >>"},
+			[2]string{"", "100 0 0 0 100 100 d1 " + c})
+		b := DibujarPagina(d, p, 100, 100, NuevasCaches())
+		for _, q := range [][2]int{{4, 97}, {4, 92}, {25, 92}, {54, 97}, {54, 92}, {55, 87}} {
+			i := 3 * (100*q[1] + q[0])
+			if got := [3]int{int(b[i]), int(b[i+1]), int(b[i+2])}; !pareceA(got, [3]int{0, 153, 0}) {
+				t.Errorf("umbral %d, píxel %v: %v", umbral, q, got)
+			}
+		}
+		d.Cerrar()
+	}
+}
+
 // leerNumeroRapido con cifras8 da exactamente lo mismo (valor y final) que leyendo cifra a cifra.
 func TestLeerNumeroRapido(t *testing.T) {
 	// La versión de referencia: la de antes de cifras8.

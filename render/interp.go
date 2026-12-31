@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/bits"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,7 @@ type Recorte struct {
 	copia  *Recorte
 	igual  *Recorte // el marco del que es copia, mientras no se estreche: tienen la misma cobertura
 	padre  *Recorte // el recorte dentro del que se hizo este, si no era un rectángulo de píxeles enteros (ver bordes.go)
+	previo *Recorte // este mismo, como lo hizo y lo usó otro trozo del contenido (ver enlazar)
 }
 
 // Color de relleno o de trazo.
@@ -157,9 +159,11 @@ type Interprete struct {
 	prof    int
 	activos *activo        // ver entrar
 	trabajo *trabajoPagina // ver gastar
-	enGlifo bool           // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
-	c       *Caches
-	txt     textoActivo
+	// mascaras: las ya hechas. Las sueltan todas a la vez (ver soltarMarcos), así que solo son de los que acaban juntos.
+	mascaras *memoMascaras
+	enGlifo  bool // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
+	c        *Caches
+	txt      textoActivo
 	// Para grupos de transparencia: el lienzo donde está todo el dispositivo.
 	pagina IRect
 	// borde: dónde acaba la página en dest, en píxeles (ver escalas), o cero si dest no es el lienzo de la página.
@@ -199,14 +203,13 @@ type Interprete struct {
 	}
 	// Última combinación de recorte y máscara suave (grupos cacheados).
 	memoMasc struct {
-		rc  *Recorte
-		m   *Cobertura
-		res *Cobertura
+		rec, m, res *Cobertura
 	}
 	// Interpretación por trozos (ver interpar.go). soloEstado: la pasada que solo lleva el estado, sin
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con
 	// it.tr cuando hace falta su geometría.
 	soloEstado     bool
+	recorder       *cellRecorder  // si no es nil, se queda con lo que se pinta (ver patternpoints.go)
 	soloCopias     bool           // con soloEstado: solo se hacen las copias que van a hacer falta (ver copiasPrevias)
 	previas        *copiasPrevias // lo que se ha visto al hacerlas
 	finOp          int            // dónde acaba el operador en curso, en su contenido
@@ -237,7 +240,7 @@ const maxPila = 1 << 18
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(trabajoPagina), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(trabajoPagina), mascaras: new(memoMascaras), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	return it
@@ -319,7 +322,7 @@ func (it *Interprete) soltarMarcos() {
 		}
 		it.covs.l = nil
 	}
-	it.trabajo.mascaras.soltar()
+	it.mascaras.soltar()
 }
 
 func estadoInicial(ctm Matriz, rec *Recorte) Estado {
@@ -486,6 +489,10 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 			continue
 		}
 		if len(op) == 2 && op[0] == 'B' && op[1] == 'I' {
+			if it.recorder != nil {
+				it.recorder.failed = true
+				return
+			}
 			if a := it.apunte; a != nil {
 				a.imagenEnLinea(it)
 			}
@@ -591,9 +598,13 @@ finEnt:
 			}
 		}
 	}
-	// Basura pegada al número (p. ej. "1.2.3"): se ignora.
-	for j < len(b) && pdf.EsRegular(b[j]) {
-		j++
+	if j < len(b) && pdf.EsRegular(b[j]) {
+		e, k := pdf.Exponente(b, j)
+		v *= e
+		// Basura pegada al número (p. ej. "1.2.3"): se ignora.
+		for j = k; j < len(b) && pdf.EsRegular(b[j]); {
+			j++
+		}
 	}
 	if neg {
 		v = -v
@@ -661,6 +672,14 @@ func (it *Interprete) dispositivo(n int) EspacioColor {
 	return e
 }
 
+// espacioDe da el espacio que dice el operando de cs o CS. nil si no vale.
+func (it *Interprete) espacioDe(o *operando) EspacioColor {
+	if o.t == tNombre {
+		return it.c.espacio(it.doc, pdf.Name(o.s), it.recursos)
+	}
+	return it.c.espacio(it.doc, o.o, it.recursos)
+}
+
 // operadorColor ejecuta un operador de color.
 func (it *Interprete) operadorColor(op string, ops []operando) {
 	gs := &it.gs
@@ -705,19 +724,12 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			if u := &it.ultCs; ops[len(ops)-1].t == tNombre && u.esp != nil && bytes.Equal(u.nombre, ops[len(ops)-1].s) {
 				col = Color{Esp: u.esp, C: u.ini}
 			} else {
-				var o any
-				if ops[len(ops)-1].t == tNombre {
-					n := pdf.Name(ops[len(ops)-1].s)
-					if !it.c.hayEspacio(it.doc, n, it.recursos) {
-						return // sigue el color de antes, como en los demás lectores
-					}
-					o = n
-				} else {
-					o = ops[len(ops)-1].o
+				esp := it.espacioDe(&ops[len(ops)-1])
+				if esp == nil {
+					return // sigue el color de antes, como en los demás lectores
 				}
-				esp := it.c.espacio(it.doc, o, it.recursos)
 				col = Color{Esp: esp, C: esp.Inicial()}
-				if o == pdf.Name("DeviceCMYK") { // empieza en negro también con el que los recursos ponen en su lugar
+				if string(ops[len(ops)-1].s) == "DeviceCMYK" { // empieza en negro también con el que los recursos ponen en su lugar
 					col.C = esCMYK{}.Inicial()
 				}
 				if ops[len(ops)-1].t == tNombre {
@@ -781,6 +793,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	if len(it.held) > 0 && !keepsHolding(op) {
 		it.releaseGlyphs()
 	}
+	if it.recorder != nil && !it.recorder.admits(op) {
+		return
+	}
 	gs := &it.gs
 	// Atajo para operadores con k números (hasta 6): a es el primero. Van en un búfer del intérprete, que
 	// vale hasta el siguiente operador: quien los guarde, los copia (guardarNums).
@@ -836,11 +851,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			it.tr.Rect(v[0], v[1], v[2], v[3])
 		}
 	case "f", "F":
-		it.rellenar(false)
-		it.finTrazado()
+		it.fillPath(false)
 	case "f*":
-		it.rellenar(true)
-		it.finTrazado()
+		it.fillPath(true)
 	case "S":
 		it.trazar()
 		it.finTrazado()
@@ -881,9 +894,10 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		if marcado {
 			gs.Rec.compartido = true
 		}
+		marcado = marcado || gs.recCortado
+		gs.recCortado = false // desde aquí también lo comparte con la pila
 		it.pila = append(it.pila, *gs)
-		it.pila[len(it.pila)-1].recPropio = marcado || gs.recCortado
-		gs.recCortado = false
+		it.pila[len(it.pila)-1].recPropio = marcado
 		// (Los guiones se comparten: nadie cambia una lista ya puesta, d y gs ponen otra.)
 	case "Q": // una de más no hace nada
 		if it.sinGuardar > 0 {
@@ -984,7 +998,8 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		if !it.esGlifo {
 			break
 		}
-		if it.colorFijo = string(op) == "d1"; it.colorFijo {
+		if string(op) == "d1" { // con d0 pone colores, si no está él mismo dentro de algo que solo da la forma
+			it.colorFijo = true
 			gs.Trazo, gs.AlfaT = gs.Relleno, gs.AlfaR // sus trazos también son del color del texto
 		}
 	// ------------------------------------------------ contenido marcado
@@ -996,7 +1011,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 func (it *Interprete) finTrazado() {
 	if it.recPend != 0 {
 		it.materializar()
-		it.recortar(it.recPend == 2)
+		if !it.tr.Vacio() { // sin trazado, W está fuera de su sitio (8.5.4) y no recorta
+			it.recortar(it.recPend == 2)
+		}
 		it.recPend = 0
 	}
 	it.tr.Reset()
@@ -1007,8 +1024,11 @@ func (it *Interprete) finTrazado() {
 // limite es la zona de dispositivo donde se puede pintar ahora mismo.
 func (it *Interprete) limite() IRect {
 	r := it.dest.R
-	if it.gs.Rec != nil {
-		r = r.Interseca(it.gs.Rec.R)
+	if rc := it.gs.Rec; rc != nil {
+		if len(rc.ops) > 0 && !it.soloEstado {
+			rc.tramos() // la ajustada: si se estrechase después, lo pintado con la de antes se saldría (ver Recorte.lleno)
+		}
+		r = r.Interseca(rc.R)
 	}
 	return r
 }
@@ -1027,7 +1047,20 @@ func (it *Interprete) lineasRelleno() *Lineas {
 // 11.7.4.4: como en un grupo de exclusión): bajo el trazo se ve el fondo y no el relleno, así que este se pinta sin lo
 // que el trazo va a cubrir.
 func (it *Interprete) rellenarYTrazar(parImpar bool) {
-	if !it.soloEstado && it.trazoTransparente() {
+	if gs := &it.gs; !it.soloEstado && !it.dest.ko && it.trazoTransparente() { // en un grupo de exclusión ya lo quita el lienzo
+		if gs.alfaForma && (gs.AlfaT < 1 || gs.Mascara != nil) {
+			// El trazo solo quita la parte que tapa: hace falta el grupo.
+			it.materializar()
+			if r := it.cajaTrazo().Pixeles().Interseca(it.limite()); !it.tr.Vacio() && !r.Vacio() {
+				tr := Trazado{Ops: slices.Clone(it.tr.Ops), P: slices.Clone(it.tr.P), hay: it.tr.hay}
+				gs.Mascara.entera().retener()
+				it.knockedOut(r, func(h *Interprete) {
+					h.tr = tr
+					h.rellenarYTrazar(parImpar)
+				})
+			}
+			return
+		}
 		it.hueco = it.coberturaTrazo()
 	}
 	it.rellenar(parImpar)
@@ -1035,6 +1068,7 @@ func (it *Interprete) rellenarYTrazar(parImpar bool) {
 		it.hueco.Soltar()
 		it.hueco = nil
 	}
+	it.vaciarPend() // el trazo va encima
 	it.trazar()
 }
 
@@ -1078,6 +1112,10 @@ func quitar(a, b *Cobertura) {
 
 func (it *Interprete) rellenar(parImpar bool) {
 	if it.soloEstado {
+		return
+	}
+	if it.recorder != nil {
+		it.recorder.fill(it, parImpar)
 		return
 	}
 	it.materializar()
@@ -1156,7 +1194,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if tiempos {
 		t2 = time.Now()
 	}
-	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && !seSolapa && it.hueco == nil {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l).Interseca(lim), false); ok && !seSolapa && it.hueco == nil {
 		if it.liso.vale = conLiso; conLiso {
 			it.antesDeLiso(ps, lim, rec)
 			it.liso.vale = false
@@ -1344,8 +1382,19 @@ func solapeFino(ps []Polilinea) float64 {
 	return union / suma
 }
 
+// cajaTrazo contiene el trazo del trazado actual.
+func (it *Interprete) cajaTrazo() Rect {
+	e, escala, r := &it.gs.Estilo, it.gs.CTM.EscalaMax(), it.tr.Caja(it.gs.CTM)
+	ext := e.Ancho*escala/2 + e.Ancho*escala*e.Inglete + 2
+	return Rect{r.X0 - ext, r.Y0 - ext, r.X1 + ext, r.Y1 + ext}
+}
+
 func (it *Interprete) trazar() {
 	if it.soloEstado {
+		return
+	}
+	if it.recorder != nil {
+		it.recorder.stroke(it)
 		return
 	}
 	it.materializar()
@@ -1356,9 +1405,7 @@ func (it *Interprete) trazar() {
 	if lim.Vacio() {
 		return
 	}
-	ext := it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()/2 + it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()*it.gs.Estilo.Inglete + 2
-	caja := it.tr.Caja(it.gs.CTM)
-	caja = Rect{caja.X0 - ext, caja.Y0 - ext, caja.X1 + ext, caja.Y1 + ext}
+	caja := it.cajaTrazo()
 	if caja.Pixeles().Interseca(lim).Vacio() {
 		return
 	}
@@ -1374,7 +1421,7 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t1 = time.Now()
 	}
-	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l).Interseca(lim), tinta < 1); ok {
 		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
 		}
@@ -1496,7 +1543,7 @@ func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 	if sinTrazoAparte || len(it.tr.P) < 2*minTrazoAparte || it.recPend != 0 || it.gs.AlfaT <= 0 {
 		return false
 	}
-	col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, caja, false)
+	col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, caja.Interseca(lim), false)
 	if !ok {
 		return false
 	}
@@ -1518,9 +1565,11 @@ func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 				}
 			}
 		}()
-		if cov, ok := trazarDirecto(&tr, ctm, est, caja.Interseca(lim)); ok {
-			fut.cov, fut.tinta = cov, 1
-			return
+		if !tr.cabe(ctm) {
+			if cov, ok := trazarDirecto(&tr, ctm, est, caja.Interseca(lim)); ok {
+				fut.cov, fut.tinta = cov, 1
+				return
+			}
 		}
 		l := NuevasLineas()
 		fut.tinta = float32(Trazar(&tr, ctm, est, l, lim))
@@ -1532,7 +1581,8 @@ func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 // conRecorte multiplica una cobertura por el recorte actual (la cobertura ya está dentro de su caja).
 func (it *Interprete) conRecorte(cov *Cobertura) *Cobertura {
 	rc := it.gs.Rec
-	if cov == nil || rc.libre(cov.R) {
+	// (Al aplicar lo apuntado, ver Recorte.ops, su caja puede encoger: lo que quede fuera de ella no está libre.)
+	if cov == nil || rc.libre(cov.R) && (rc.esRect() || cov.R.Interseca(rc.R) == cov.R) {
 		return cov
 	}
 	r := rc.cobertura()
@@ -1583,16 +1633,18 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	}
 	var f Fuente
 	if col.Patron != nil {
-		if it.mejorDirecto(col.Patron, cov.R) {
-			it.pintarPatronDirecto(cov, col.Patron, col, alfa, forma)
-			return
-		}
-		f = it.fuentePatron(col.Patron, col, cov.R)
-		if f == nil || it.inPlace(f, col.Patron, cov.R) {
-			if col.Patron.Tipo == 1 {
+		if f = it.patternPoints(col.Patron, col); f == nil {
+			if it.mejorDirecto(col.Patron, cov.R) {
 				it.pintarPatronDirecto(cov, col.Patron, col, alfa, forma)
+				return
 			}
-			return
+			f = it.fuentePatron(col.Patron, col, cov.R)
+			if f == nil || it.inPlace(f, col.Patron, cov.R) {
+				if col.Patron.Tipo == 1 {
+					it.pintarPatronDirecto(cov, col.Patron, col, alfa, forma)
+				}
+				return
+			}
 		}
 		f = it.transferredPattern(f, col)
 	} else if sinColor(col.Esp) {
@@ -1615,15 +1667,23 @@ func (it *Interprete) recortar(parImpar bool) {
 	it.liso.vale = false
 	if rc := it.gs.Rec; it.gs.recCortado && (rc.tr != nil || rc.marco != nil) {
 		it.recorteCortado = true
+		// En secuencia se estrecharía en el sitio, pero aún lo tiene algo grabado (o es de otro trozo): se estrecha otro igual.
+		it.gs.Rec = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, padre: rc}
+		if p := it.pend; p != nil && p.rc == rc {
+			p.rc = it.gs.Rec
+		}
 	}
 	it.gs.recCortado = false
-	lim := it.limite()
+	lim := it.dest.R
+	if rc := it.gs.Rec; rc != nil {
+		lim = lim.Interseca(rc.R)
+	}
 	if lim.Vacio() {
 		it.gs.Rec = &Recorte{R: IRect{}}
 		return
 	}
-	// Un polígono convexo que contiene todo el recorte rectangular actual no lo cambia.
-	if it.gs.Rec.esRect() && it.convexoContiene(lim) {
+	// Un polígono convexo que contiene todo el recorte actual no lo cambia.
+	if it.convexoContiene(lim) {
 		return
 	}
 	// Rectángulo alineado con los píxeles: no hace falta máscara.
@@ -1647,17 +1707,17 @@ func (it *Interprete) recortar(parImpar bool) {
 	} else if it.recortarTramos(parImpar) {
 		return
 	}
-	cov := Rasterizar(it.lineasRelleno(), lim, parImpar)
+	it.recortarCon(Rasterizar(it.lineasRelleno(), lim, parImpar))
+}
+
+// recortarCon interseca el recorte con cov, que está dentro de su caja y pasa a ser suya. nil es nada.
+func (it *Interprete) recortarCon(cov *Cobertura) {
+	if cov != nil && !it.gs.Rec.esRect() {
+		cov = multiplicar(cov, it.gs.Rec.cobertura())
+	}
 	if cov == nil {
 		it.gs.Rec = &Recorte{R: IRect{}}
 		return
-	}
-	if !it.gs.Rec.esRect() {
-		cov = multiplicar(cov, it.gs.Rec.cobertura())
-		if cov == nil {
-			it.gs.Rec = &Recorte{R: IRect{}}
-			return
-		}
 	}
 	it.gs.Rec = &Recorte{R: cov.R, Cov: cov, padre: padreDe(it.gs.Rec)}
 }
@@ -1751,7 +1811,11 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 			if d.Nombre(v) == "None" {
 				gs.Mascara = nil
 			} else if sm := d.Dic(v); sm != nil {
-				gs.Mascara = it.mascaraSuave(sm)
+				if it.recorder != nil {
+					gs.Mascara = &Cobertura{} // sea cual sea, lo que se pinte con ella no es opaco (ver cellRecorder.add): no hace falta dibujarla
+				} else {
+					gs.Mascara = it.mascaraSuave(sm)
+				}
 			}
 		case "TK":
 			if tk, ok := d.Resolver(v).(bool); ok {
@@ -1851,6 +1915,19 @@ func (it *Interprete) pinturaEncolable(col *Color, caja IRect) (Solida, bool) {
 // convexoContiene dice si el trazado actual es un único polígono convexo que contiene el rectángulo r entero
 // (y entonces lo cubre del todo, con cualquier regla de relleno).
 func (it *Interprete) convexoContiene(r IRect) bool {
+	// Lo que el último píxel sobresale de la página no cuenta: no hay nada que ver ahí.
+	x0, y0, x1, y1 := float64(r.X0), float64(r.Y0), float64(r.X1), float64(r.Y1)
+	if b := it.borde; b[0] > 0 {
+		if x1-b[0] < 1 {
+			x1 = min(x1, b[0])
+		}
+		if y1-b[1] < 1 {
+			y1 = min(y1, b[1])
+		}
+	}
+	if c := it.tr.Caja(it.gs.CTM); c.X0 > x0+1e-3 || c.Y0 > y0+1e-3 || c.X1 < x1-1e-3 || c.Y1 < y1-1e-3 {
+		return false
+	}
 	var p []float64
 	for _, q := range it.tr.Aplanar(it.gs.CTM, tolAplanado) {
 		if len(q.P) < 6 {
@@ -1888,16 +1965,6 @@ func (it *Interprete) convexoContiene(r IRect) bool {
 	// Cada esquina de r del lado de dentro de todas las aristas (y el polígono da una sola vuelta). Una
 	// esquina sobre una arista, o fuera por menos de una millonésima de píxel (el redondeo de un BBox que
 	// cae justo en el borde de la página), también vale: la cobertura de esos píxeles no cambia.
-	x0, y0, x1, y1 := float64(r.X0), float64(r.Y0), float64(r.X1), float64(r.Y1)
-	// Lo que el último píxel sobresale de la página no cuenta: no hay nada que ver ahí.
-	if b := it.borde; b[0] > 0 {
-		if x1-b[0] < 1 {
-			x1 = min(x1, b[0])
-		}
-		if y1-b[1] < 1 {
-			y1 = min(y1, b[1])
-		}
-	}
 	esq := [4][2]float64{{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}}
 	for k := 0; k < n; k++ {
 		j := (k + 1) % n

@@ -650,8 +650,8 @@ func (c *residueChain) load(emit func(*ensamblador) (whole, single int)) bool {
 	if !a.cerrar() {
 		return false
 	}
-	c.code = &tramoJIT{}
-	if c.code.cargar(a.c) != nil {
+	c.code = &tramoJIT{instr: a.c}
+	if cargarJIT([]*tramoJIT{c.code}) != nil {
 		return false
 	}
 	c.whole, c.single = c.code.codigo+uintptr(4*whole), c.code.codigo+uintptr(4*single)
@@ -670,6 +670,9 @@ func (c *residueChain) run(l *lotePS, n int) bool {
 	x, y := l.S[0][:n], l.S[1][:n]
 	reduce := func(f [3]int64, x, y float64) int64 { return (f[0]*int64(x) + f[1]*int64(y) + f[2]) % c.mod }
 	center := func(v int64) int16 {
+		if v < 0 { // only the state it starts from can be negative
+			v += c.mod
+		}
 		if 2*v > c.mod && !c.pow2 {
 			v -= c.mod
 		}
