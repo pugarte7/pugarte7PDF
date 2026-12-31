@@ -357,6 +357,34 @@ func TestGlyphsByCode(t *testing.T) {
 	}
 }
 
+// ISO 32000-1, 9.6.6.4 and table 114: only two encodings count when they are named for a symbolic font, and what /Encoding does
+// not say is for the encoding of the font itself, which with a lone (3,0) subtable is that one and not the names of its glyphs.
+func TestBuiltInEncoding(t *testing.T) {
+	mac := subtable{1, 0, format0(map[int]int{'A': 1, 'B': 2, '\'': 3})}
+	unicode := subtable{3, 1, format4(map[int]int{'A': 1, 'B': 2, '\'': 4, 0x2019: 5})}
+	both := bars(10).with("cmap", cmapTable(mac, unicode))
+	symbols := bars(10).with("cmap", cmapTable(subtable{3, 0, format4(map[int]int{0xF041: 6, 0xF042: 7})})).with("post", post2(0, 36, 37)) // .notdef A B
+	for _, c := range []struct {
+		name  string
+		font  tablasTT
+		flags int
+		extra string
+		text  []string
+		want  string
+	}{
+		{"symbolic with StandardEncoding", both, 4, "/Encoding /StandardEncoding", []string{"A", "'"}, "1 3"},
+		{"symbolic with WinAnsiEncoding", both, 4, "/Encoding /WinAnsiEncoding", []string{"A", "'"}, "1 4"},
+		{"no flags, no BaseEncoding", both, 0, "/Encoding << /Differences [65 /B] >>", []string{"A", "B", "'"}, "2 2 3"},
+		{"nonsymbolic, no BaseEncoding", both, 32, "/Encoding << /Differences [65 /B] >>", []string{"A", "B", "'"}, "2 2 5"},
+		{"only (3,0)", symbols, 32, "/Encoding /WinAnsiEncoding", []string{"A", "B"}, "6 7"},
+		{"only (3,0), Differences", symbols, 32, "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /B] >>", []string{"A", "B"}, "2 7"},
+	} {
+		if got := barsDrawn(t, c.font, c.flags, c.extra, c.text...); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
 // A symbol font of the system stands in for the one of the same name that is not embedded: it only knows codes.
 func TestSystemSymbolFont(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.ttf")

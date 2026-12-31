@@ -583,25 +583,39 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 
 // directa dice cómo se busca el glifo de cada código en una TrueType incrustada que no pasa por el nombre del carácter, o nil.
 // ISO 32000-1, 9.6.6.4: si es simbólica, o no tiene /Encoding, el código va tal cual a la subtabla (3, 0) o a la (1, 0). Menos
-// si le han puesto el nombre de una codificación y trae con qué usarla, una tabla Unicode sin (3, 0): se usa.
+// si le han puesto el nombre de WinAnsi o de MacRoman y trae con qué usarlo, una tabla Unicode sin (3, 0): se usa.
+// Lo que calla un /Encoding sin base es la codificación de la fuente (tabla 114), y una (3, 0) sola no se busca por nombres.
 func (f *Tipo) directa(d *pdf.Doc, fd pdf.Dict) func(code int) int {
 	if f.cmaps == nil || f.propia || d.Nombre(fd["Subtype"]) != "TrueType" {
 		return nil
 	}
 	fl, _ := pdf.Int(d.Resolver(d.Dic(fd["FontDescriptor"])["Flags"]))
-	dicha, conNombre := false, false
+	base, dicha, cambiados := "", false, [256]bool{}
 	switch e := d.Resolver(fd["Encoding"]).(type) {
 	case pdf.Dict:
-		dicha, conNombre = true, len(d.Arr(e["Differences"])) == 0 && codificacionConocida(string(d.Nombre(e["BaseEncoding"])))
+		base, dicha = string(d.Nombre(e["BaseEncoding"])), true
+		_, cambiados = codificacionDe(d, pdf.Dict{"Encoding": pdf.Dict{"Differences": e["Differences"]}})
 	case pdf.Name:
-		dicha = codificacionConocida(string(e))
-		conNombre = dicha
+		base, dicha = string(e), codificacionConocida(string(e))
+	}
+	conNombre := (base == "WinAnsiEncoding" || base == "MacRomanEncoding") && cambiados == [256]bool{}
+	salvoCambiados := func(busca func(int) int) func(int) int {
+		return func(code int) int {
+			if cambiados[code] {
+				return 0
+			}
+			return busca(code)
+		}
 	}
 	switch {
 	case !dicha && fl&32 == 0:
 		return f.cmaps.simbolo
 	case !dicha, fl&36 == 4 && !(conNombre && f.cmaps.simbolos == nil && f.cmaps.unicode != nil):
 		return f.cmaps.codigo
+	case fl&36 == 0 && !codificacionConocida(base):
+		return salvoCambiados(f.cmaps.simbolo)
+	case f.cmaps.unicode == nil && f.cmaps.mac == nil:
+		return salvoCambiados(f.cmaps.codigo)
 	}
 	return nil
 }
