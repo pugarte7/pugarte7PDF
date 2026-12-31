@@ -650,8 +650,8 @@ func (c *residueChain) load(emit func(*ensamblador) (whole, single int)) bool {
 	if !a.cerrar() {
 		return false
 	}
-	c.code = &tramoJIT{}
-	if c.code.cargar(a.c) != nil {
+	c.code = &tramoJIT{instr: a.c}
+	if cargarJIT([]*tramoJIT{c.code}) != nil {
 		return false
 	}
 	c.whole, c.single = c.code.codigo+uintptr(4*whole), c.code.codigo+uintptr(4*single)

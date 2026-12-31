@@ -471,3 +471,24 @@ func TestJITPerezoso(t *testing.T) {
 	}
 	t.Logf("%d casos con restos perezosos", conPerezosos)
 }
+
+// The code of many short stretches shares its memory: apart, each one would take whole pages.
+func TestNativeCodeMemory(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	steps := []string{"dup mul", "sin", "cos", "abs sqrt", "0.5 mul", "3 add", "dup add", "neg", "floor", "2 div"}
+	var b strings.Builder
+	for range 1000 {
+		b.WriteString(steps[r.Intn(len(steps))] + " ")
+	}
+	f := CompilarPS([]byte("{"+b.String()+"}"), []float64{0, 1}, []float64{0, 1}).(*funcionPS)
+	blocks, size := map[*byte]bool{}, 0
+	for _, s := range f.tramos {
+		if s.jit != nil && !blocks[&s.jit.mem.b[0]] {
+			blocks[&s.jit.mem.b[0]] = true
+			size += len(s.jit.mem.b)
+		}
+	}
+	if n := nJIT(f); n < 100 || size > 2048*n {
+		t.Errorf("%d bytes for %d stretches", size, n)
+	}
+}
