@@ -1,17 +1,21 @@
 package render
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // Shapes that end where the clip does.
 //
 // What a clip leaves of a shape is found by multiplying their coverages, as if in each pixel one had nothing to do with the other. It is
 // not so when they share an edge, as what a form paints up to its /BBox does, or a box drawn in a clip of its size: where the edge leaves
 // k of a pixel, only k² would be painted, and of a form smaller than a pixel next to nothing. So, if the clip is a convex polygon, what
-// lies inside is left as it is; and an upright rectangle that sticks out of an upright one is cut first, and then it does lie inside.
+// lies inside is left as it is; and what sticks out of an upright rectangle is cut first, edge by edge, and then it does lie inside.
 
 const (
 	tolInside  = 1e-3 // pixels that something may stick out and still be inside
 	maxCorners = 8    // of a polygon worth keeping
+	maxCut     = 4096 // edges that are cut to a clip at most
 	thinClip   = 2    // pixels: a narrower clip has its coverage found by area, and not from intervals (see clipThin)
 )
 
@@ -42,10 +46,40 @@ func outlineOf(p []float64) *clipOutline {
 	}
 	if _, ok := rectanguloDe(p); ok {
 		o.upright = true
-	} else if !o.has(o.p) {
+	} else if !o.has(o.p) || !onceAround(o.p) {
 		return nil
+	} else if b := o.box; math.Abs(a) > (b.X1-b.X0)*(b.Y1-b.Y0)-tolInside*tolInside { // it has points along its sides
+		return uprightOutline(b)
 	}
 	return o
+}
+
+// onceAround says whether the polygon p, which turns always the same way, goes around only once.
+func onceAround(p []float64) bool {
+	n := len(p)
+	for axis := range 2 {
+		changes, last, first := 0, 0., 0.
+		for k := axis; k < n; k += 2 {
+			d := p[(k+2)%n] - p[k]
+			if d == 0 {
+				continue
+			}
+			if first == 0 {
+				first = d
+			}
+			if d*last < 0 {
+				changes++
+			}
+			last = d
+		}
+		if first*last < 0 {
+			changes++
+		}
+		if changes > 2 {
+			return false
+		}
+	}
+	return true
 }
 
 // uprightOutline is outlineOf for a rectangle.
@@ -97,6 +131,66 @@ func (o *clipOutline) fit(ps []Polilinea, r Rect) bool {
 	}
 	p := poligonoLiso(ps)
 	return p != nil && (o.cut(p) || o.has(p))
+}
+
+// cutTo leaves of what l holds the part inside r. Along each row what an edge has at one side of r is moved to that side, where it still
+// says which points are inside. False, and then it has done nothing, if the edges are too many or are not at hand.
+func (l *Lineas) cutTo(r Rect) bool {
+	if len(l.Trozos) > 0 || l.guiones != nil || l.directa != nil || len(l.S) > 4*maxCut || !(r.X0 < r.X1 && r.Y0 < r.Y1) {
+		return false
+	}
+	s, flat := slices.Clone(l.S), slices.Clone(l.planas)
+	l.S, l.planas = l.S[:0], l.planas[:0]
+	l.MinX, l.MinY, l.MaxX, l.MaxY = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+	in := func(x float64) float64 { return min(max(x, r.X0), r.X1) }
+	for ; len(s) >= 4; s = s[4:] {
+		x0, y0, x1, y1 := s[0], s[1], s[2], s[3]
+		ya, yb := min(max(y0, r.Y0), r.Y1), min(max(y1, r.Y0), r.Y1)
+		if ya == yb {
+			continue
+		}
+		dx, dy := x1-x0, y1-y0
+		if ya != y0 {
+			x0 += dx * ((ya - y0) / dy)
+		}
+		if yb != y1 {
+			x1 -= dx * ((y1 - yb) / dy)
+		}
+		// Where it goes through the sides, in order.
+		var at [2]float64
+		n := 0
+		for _, x := range [2]float64{r.X0, r.X1} {
+			if (x0 < x) != (x1 < x) && x0 != x && x1 != x {
+				at[n] = ya + (x-x0)/dx*dy
+				n++
+			}
+		}
+		if n == 2 && dx < 0 {
+			at[0], at[1] = at[1], at[0]
+		}
+		x, y := x0, ya
+		for _, v := range at[:n] {
+			if v = min(max(v, min(y, yb)), max(y, yb)); v != y {
+				next := x0 + (v-ya)/dy*dx
+				l.Add(in(x), y, in(next), v)
+				x, y = next, v
+			}
+		}
+		if y != yb {
+			l.Add(in(x), y, in(x1), yb)
+		}
+	}
+	for ; len(flat) >= 4; flat = flat[4:] {
+		if flat[1] >= r.Y0 && flat[1] <= r.Y1 {
+			l.planas = append(l.planas, in(flat[0]), flat[1], in(flat[2]), flat[3])
+		}
+	}
+	return true
+}
+
+// cutLines cuts l to o, if that can be done, and says whether it lies inside.
+func (o *clipOutline) cutLines(l *Lineas) bool {
+	return o.hasBox(l.Caja()) || o.upright && l.cutTo(o.box)
 }
 
 // outline gives that of the clip if it has one and cuts some of the pixels r, which are within its box.

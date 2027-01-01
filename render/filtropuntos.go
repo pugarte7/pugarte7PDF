@@ -128,7 +128,7 @@ func (g *filaFiltro) fila(y int) (mk []float32, a, b int) {
 		}
 		l, r := max(f[0], x0), min(f[len(f)-1], x1)
 		a, b = min(a, int(math.Floor(l))-g.zona.X0), max(b, int(math.Ceil(r))-g.zona.X0)
-		if len(f) == 2 {
+		if len(f) == 2 && g.tr.weight(sy) == 1.0/SUB {
 			da, db = max(da, int(math.Ceil(l))-g.zona.X0), min(db, int(math.Floor(r))-g.zona.X0)
 		} else {
 			db = 0
@@ -147,10 +147,10 @@ func (g *filaFiltro) fila(y int) (mk []float32, a, b int) {
 	clear(g.buf[db:b])
 	xa, xb := float64(da+g.zona.X0), float64(db+g.zona.X0)
 	for sy := y * SUB; sy < (y+1)*SUB; sy++ {
-		f := g.tr.fila(sy)
+		f, w := g.tr.fila(sy), g.tr.weight(sy)
 		for i := 0; i+1 < len(f); i += 2 {
-			sumarSubfila(g.buf, g.zona.X0, max(f[i], x0), min(f[i+1], x1, xa))
-			sumarSubfila(g.buf, g.zona.X0, max(f[i], x0, xb), min(f[i+1], x1))
+			sumarSubfila(g.buf, g.zona.X0, max(f[i], x0), min(f[i+1], x1, xa), w)
+			sumarSubfila(g.buf, g.zona.X0, max(f[i], x0, xb), min(f[i+1], x1), w)
 		}
 	}
 	for x := a; x < da; x++ {

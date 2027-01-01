@@ -24,7 +24,7 @@ func (c *Lienzo) putJoints(js []joint) {
 		return
 	}
 	c.finish()
-	c.ultimo = nil
+	c.ultimo, c.pieces = nil, nil
 	for _, j := range js {
 		copy(c.P[j.pix:], j.v[:])
 	}

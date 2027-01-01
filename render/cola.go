@@ -863,6 +863,7 @@ func (c *Lienzo) directo(r IRect, f func(d *Lienzo)) {
 		return
 	}
 	c.vaciarCola()
+	c.forgetPieces(r, nil)
 	f(c)
 }
 
@@ -896,6 +897,9 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 	coste := 0
 	menudas := false
 	for _, q := range qs {
+		if len(c.pieces) > 0 {
+			c.queuedOverPieces(q)
+		}
 		coste += q.coste
 		menudas = menudas || q.menudas
 		if len(q.futs) > 0 {

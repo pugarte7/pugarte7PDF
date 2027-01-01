@@ -24,11 +24,17 @@ type windEdge struct {
 // at is where the edge is at the height y, or at its end.
 func (e *windEdge) at(y float64) float64 { return e.x + (min(y, e.end)-e.y)*e.slope }
 
-// sweepEdge is an edge that is being swept, with where it is at the top and at the bottom of a band.
+// sweepEdge is an edge that is being swept, with where it is at the top and at the bottom of a band. From the height from, where it is at start, the
+// paint begins at it, if side is 1, or ends, if -1.
 type sweepEdge struct {
 	windEdge
 	top, bottom float64
+	start, from float64
+	side        int32
 }
+
+// paintedEdge is a stretch of an edge of a row, from x0 to x1, where the paint begins, or ends if the height is less than 0.
+type paintedEdge struct{ x0, x1, height float64 }
 
 // rowEdge is the part of an edge in a row of pixels, that goes from 0 to 1.
 type rowEdge struct {
@@ -67,21 +73,26 @@ type windings struct {
 	left               []step
 	whole              int32   // the turns of those that go all along
 	first, list        []int32 // the edges that begin in row k are list[first[k]:first[k+1]]
-	// The edges that go through the height of the sweep, from left to right unless loose, and those that ended in the row.
-	active, gone []sweepEdge
-	begun        int     // how many of those that begin in the row are there
-	nextEnd      float64 // of the active ones
-	loose        bool
-	turning      int32 // which way the outline goes around in the row, 0 if not known yet
-	known        bool  // the band above goes around once at most, and with the same edges in the same order so will the next one
-	way          int32 // and it does so this way
-	// A row: the heights where its edges begin or end, its edges if it is not swept, and what they add up to.
-	cuts             []float32
+	// The edges that go through the height of the sweep, from left to right unless loose.
+	active  []sweepEdge
+	spare   []sweepEdge
+	begun   int     // how many of those that begin in the row are there
+	nextEnd float64 // of the active ones
+	loose   bool
+	turning int32 // which way the outline goes around in the row, 0 if not known yet
+	over    bool  // it goes around some point of the row more than once, or some one way and some the other
+	known   bool  // with the same edges in the same order as in the band above, the outline goes around as there: way
+	way     int32 // which way it goes around a band: 0 if none, manyTurns if it is not once and one way
+	// A row: the heights where its edges begin or end, where the paint does, its edges if it is not swept, and what they add up to.
+	cuts             []float64
+	painted          []paintedEdge
 	row, sorted      []rowEdge
 	keys, sortedKeys []uint64
 	acc              []float32
 	load             int // edges to go through in the row before it is swept without looking at wrongArea
 }
+
+const manyTurns = 2
 
 var poolWindings = sync.Pool{New: func() any { return new(windings) }}
 
@@ -216,23 +227,22 @@ func (t *windings) finish(rng []int32, cov []float32, evenOdd bool) {
 			continue
 		}
 		a, b := int(rng[2*y]), min(w, int(rng[2*y+1])+1)
-		t.turning, t.begun, t.gone = 0, 0, t.gone[:0]
+		t.turning, t.begun = 0, 0
+		if a >= b {
+			t.jump(begin, float64(y+1))
+			continue
+		}
 		if !t.cut(begin, y) {
 			t.gather(begin, y)
 			t.jump(begin, float64(y+1))
-			if t.sample() || a >= b {
+			if t.sample() {
 				continue
 			}
 			t.lines(evenOdd)
-		} else if t.sweep(begin, y, nil) {
-			continue
-		} else if a >= b {
-			t.jump(begin, float64(y+1))
+		} else if t.sweep(begin, y, evenOdd); !t.over {
 			continue
 		} else {
-			t.back(y)
-			t.load = rowWork
-			t.sweep(begin, y, &evenOdd)
+			t.paint()
 		}
 		s, row := float32(0), cov[y*w:][:w]
 		for x := a; x < b; x++ {
@@ -252,11 +262,13 @@ func (t *windings) finish(rng []int32, cov []float32, evenOdd bool) {
 // cut finds the heights of the row y where edges begin or end, and puts in order those that begin. It says whether they are few enough to sweep.
 func (t *windings) cut(begin []int32, y int) bool {
 	top, last := float64(y), float64(y+1)-sameY
+	// Keep the same precision as change. A start rounded down to the
+	// previous cut + sameY would be merged but not processed there.
 	c := append(t.cuts[:0], 0)
 	if t.nextEnd < last {
 		for i := range t.active {
 			if e := &t.active[i]; e.end < last {
-				c = append(c, float32(e.end-top))
+				c = append(c, e.end-top)
 			}
 		}
 	}
@@ -264,10 +276,10 @@ func (t *windings) cut(begin []int32, y int) bool {
 	for _, i := range begin {
 		e := &t.edges[i]
 		if e.y > top+sameY && e.y < last {
-			c = append(c, float32(e.y-top))
+			c = append(c, e.y-top)
 		}
 		if e.end < last {
-			c = append(c, float32(e.end-top))
+			c = append(c, e.end-top)
 		}
 		load += min(e.end-top, 1) - max(e.y-top, 0)
 	}
@@ -302,7 +314,7 @@ func (t *windings) cut(begin []int32, y int) bool {
 		t.cuts = c[:0]
 		for k, m := range marks {
 			for ; m != 0; m &= m - 1 {
-				t.cuts = append(t.cuts, float32(64*k+bits.TrailingZeros64(m))*sameY)
+				t.cuts = append(t.cuts, float64(64*k+bits.TrailingZeros64(m))*sameY)
 			}
 		}
 	}
@@ -323,58 +335,100 @@ func (t *windings) cut(begin []int32, y int) bool {
 	return true
 }
 
-// sweep goes down the row y, where the edges begin do, from cut to cut. If evenOdd is nil it says whether the outline goes around at most once and
-// one way, and stops where it does not. Otherwise it adds up what is painted.
-func (t *windings) sweep(begin []int32, y int, evenOdd *bool) bool {
+// sweep goes down the row y, where the edges begin do, from cut to cut. It leaves in t.painted where the paint begins and ends, and in t.over
+// whether that is not the same as adding up all the edges.
+func (t *windings) sweep(begin []int32, y int, evenOdd bool) {
 	top := float64(y)
+	t.painted, t.over, t.load = t.painted[:0], false, rowWork
+	for i := range t.active {
+		e := &t.active[i]
+		e.start, e.from = e.bottom, top
+	}
 	for k, c := range t.cuts {
-		at, next := top+float64(c), top+1
+		at, next := top+c, top+1
 		if k+1 < len(t.cuts) {
-			next = top + float64(t.cuts[k+1])
+			next = top + t.cuts[k+1]
 		}
 		t.change(begin, at+sameY, at)
-		if t.loose {
-			t.order()
-		}
-		if evenOdd != nil {
-			t.band(top, at, next, *evenOdd)
-		} else if !t.down(next) || !t.once(len(t.cuts) == 1) {
-			return false
-		}
+		t.band(at, next, evenOdd, len(t.cuts) == 1)
 	}
 	t.change(begin, top+1, top+1)
-	return true
+	if !t.over {
+		return
+	}
+	for i := range t.active {
+		t.leave(&t.active[i], t.active[i].bottom, top+1)
+	}
 }
+
+// leave adds to t.painted what there is of an edge until the height y, where it is at x.
+func (t *windings) leave(e *sweepEdge, x, y float64) {
+	if e.side != 0 && y > e.from {
+		t.painted = append(t.painted, paintedEdge{e.start, x, float64(e.side) * (y - e.from)})
+	}
+}
+
+// paint adds up in t.acc the edges of t.painted.
+func (t *windings) paint() {
+	for _, p := range t.painted {
+		a, b := min(p.x0, p.x1), max(p.x0, p.x1)
+		if a >= 0 && b < t.right {
+			if k := int(a); b <= float64(k+1) {
+				right := p.height * (0.5*(a+b) - float64(k))
+				t.acc[k] += float32(p.height - right)
+				t.acc[k+1] += float32(right)
+				continue
+			}
+		}
+		s := [4]float64{p.x0, 0, p.x1, p.height}
+		if p.height < 0 {
+			s[1], s[3] = -p.height, 0
+		}
+		acumular(s[:], t.acc, nil, 0, 0, int(t.right), 1, 0, 1)
+	}
+}
+
+// maxFollow is how many edges may begin at a height to look among them for the ones that follow those that end there.
+const maxFollow = 16
 
 // change takes out the edges that end up to the height y, and puts in those of the row that begin up to there. The sweep is at the height at.
 func (t *windings) change(begin []int32, y, at float64) {
-	if t.nextEnd <= y {
-		n := 0
-		t.nextEnd, t.known = math.Inf(1), false
-		for i := range t.active {
-			e := &t.active[i]
-			if e.end <= y {
-				t.gone = append(t.gone, *e)
-				continue
-			}
-			t.nextEnd = min(t.nextEnd, e.end)
-			if n < i {
-				t.active[n] = *e
-			}
-			n++
-		}
-		t.active = t.active[:n]
-	}
 	last := t.begun
 	for last < len(begin) && t.edges[begin[last]].y <= y {
 		last++
 	}
-	if (last-t.begun)*len(t.active) > 1<<12 {
+	begin, t.begun = begin[t.begun:last], last
+	placed := uint32(0) // those of begin that have taken the place of the one they follow
+	if t.nextEnd <= y {
+		n := 0
+		t.nextEnd = math.Inf(1)
+		for i := range t.active {
+			e := &t.active[i]
+			if e.end <= y {
+				t.leave(e, e.bottom, at)
+				k := t.follower(e, begin, placed, y)
+				if k < 0 {
+					t.known = false
+					continue
+				}
+				placed |= 1 << k
+				f := &t.edges[begin[k]]
+				x := f.at(max(at, f.y))
+				t.active[n] = sweepEdge{windEdge: *f, bottom: x, start: x, from: at, side: e.side}
+			} else if n < i {
+				t.active[n] = *e
+			}
+			t.nextEnd = min(t.nextEnd, t.active[n].end)
+			n++
+		}
+		t.active = t.active[:n]
+	}
+	if len(begin)*(len(t.active)+len(begin)) > 1<<12 {
 		t.loose = true // quicker to sort them all
 	}
-	for ; t.begun < last; t.begun++ {
-		e := &t.edges[begin[t.begun]]
-		if e.end <= y {
+	for k, i := range begin {
+		e := &t.edges[i]
+		if e.end <= y || k < maxFollow && placed>>k&1 != 0 {
 			continue
 		}
 		t.known, t.nextEnd = false, min(t.nextEnd, e.end)
@@ -395,12 +449,29 @@ func (t *windings) change(begin []int32, y, at float64) {
 	}
 }
 
+// follower says which of some edges goes on where e ends, the same way and past the height y, or -1 if none does.
+func (t *windings) follower(e *sweepEdge, begin []int32, placed uint32, y float64) int {
+	if len(begin) > maxFollow {
+		return -1
+	}
+	for k, i := range begin {
+		f := &t.edges[i]
+		// At a coalesced cut the sweep may not have reached the endpoint.
+		// Reuse the position only if the two edges meet at the sweep too.
+		if f.y == e.end && f.turn == e.turn && f.end > y && placed>>k&1 == 0 && math.Abs(f.x-e.bottom) < sameX {
+			return k
+		}
+	}
+	return -1
+}
+
 func (q *sweepEdge) before(p *sweepEdge) bool {
 	return q.bottom < p.bottom || q.bottom == p.bottom && q.slope < p.slope
 }
 
 // jump takes the sweep to the height y, whatever there is on the way.
 func (t *windings) jump(begin []int32, y float64) {
+	t.painted = t.painted[:0]
 	t.change(begin, y, y)
 	for i := range t.active {
 		t.active[i].bottom = t.active[i].at(y)
@@ -408,25 +479,9 @@ func (t *windings) jump(begin []int32, y float64) {
 	t.loose, t.known = true, false
 }
 
-// back takes the sweep to where it was at the beginning of the row y.
-func (t *windings) back(y int) {
-	n := 0
-	t.nextEnd = math.Inf(1)
-	t.active = append(t.active, t.gone...)
-	for _, e := range t.active {
-		if e.row < int32(y) {
-			e.bottom = e.at(float64(y))
-			t.nextEnd = min(t.nextEnd, e.end)
-			t.active[n] = e
-			n++
-		}
-	}
-	t.active, t.gone, t.begun, t.loose, t.known = t.active[:n], t.gone[:0], 0, true, false
-}
-
 // order puts the active edges from left to right.
 func (t *windings) order() {
-	t.loose = false
+	t.loose, t.known = false, false
 	r := t.active
 	if len(r) <= 64 {
 		for i := range r {
@@ -445,108 +500,43 @@ func (t *windings) order() {
 		t.keys[i] = t.key(float32(r[i].bottom), i)
 	}
 	t.sortKeys()
-	n := len(t.gone)
-	t.gone = append(t.gone, r...)
+	t.spare = append(t.spare[:0], r...)
 	for i, k := range t.keys {
-		r[i] = t.gone[n+int(uint32(k))]
+		r[i] = t.spare[uint32(k)]
 	}
-	t.gone = t.gone[:n]
 }
 
-// down goes down to the height y with the same edges, and says whether none of them cross.
-func (t *windings) down(y float64) bool {
-	apart, x, moved, r := true, math.Inf(-1), 0, t.active
-	for i := range r {
-		e := &r[i]
-		e.top, e.bottom = e.bottom, e.at(y)
-		if e.bottom >= x || t.loose {
-			x = e.bottom
-			continue
-		}
-		q, j := *e, i
-		for ; j > 0 && r[j-1].bottom > q.bottom; j-- {
-			if p := &r[j-1]; q.top > p.top+sameX {
-				if p.bottom <= q.bottom+sameX {
-					break // they only touch
-				}
-				apart = false
-			}
-			r[j] = r[j-1]
-		}
-		if r[j] = q; j < i {
-			t.known = false
-		}
-		if moved += i - j; moved > 16*len(r) {
-			t.loose, apart = true, false
-		}
-		x = r[i].bottom
-	}
-	return apart
-}
-
-// once says whether the outline goes around at most once in the band, and the same way as in those above of the row. Alone in the row, it may
-// also go around the other way, but not in the same pixel.
-func (t *windings) once(alone bool) bool {
-	if t.known && (t.turning == 0 || t.way == 0 || t.turning == t.way) {
-		t.turning |= t.way
-		return true
-	}
-	turns, known, end, last := int32(0), true, math.Inf(-1), (*sweepEdge)(nil)
-	turn := func() bool {
-		switch {
-		case t.turning == 0 && (turns == 1 || turns == -1):
-		case alone && turns == -t.turning && int(max(end, 0)) < int(max(min(last.top, last.bottom), 0)):
-			known = false
-		default:
-			return false
-		}
-		t.turning = turns
-		return true
-	}
-	for i := range t.active {
-		e := &t.active[i]
-		if turns != 0 && turns != t.turning {
-			if max(e.top-last.top, e.bottom-last.bottom)*float64(max(turns, -turns)) <= sameX {
-				known = false
-			} else if !turn() {
-				return false
-			}
-		}
-		if turns += e.turn; turns == 0 {
-			end = max(e.top, e.bottom)
-		}
-		last = e
-	}
-	if turns != 0 && turns != t.turning && !turn() {
-		return false
-	}
-	t.known, t.way = known, t.turning
-	return true
-}
-
-// band goes down from the height at to y with the same edges, adding up those where the paint begins or ends. It stops where two of them cross. top
-// is where the row begins.
-func (t *windings) band(top, at, y float64, evenOdd bool) {
-	r := t.active
+// band goes down from the height at to y with the same edges, and stops where two of them cross. alone: it is the whole row.
+func (t *windings) band(at, y float64, evenOdd, alone bool) {
 	for at < y {
-		to, parting := y, 0.0
+		if t.loose {
+			t.order()
+		}
+		r, to, parting, x := t.active, y, 0.0, math.Inf(-1)
 		for i := range r {
 			e := &r[i]
 			e.top, e.bottom = e.bottom, e.at(y)
-			if i == 0 || r[i-1].bottom <= e.bottom {
+			if e.bottom >= x {
+				x = e.bottom
 				continue
 			}
 			q, j := *e, i
 			for ; j > 0 && r[j-1].bottom > q.bottom && q.top <= r[j-1].top+sameX; j-- {
 				r[j] = r[j-1]
 			}
-			r[j] = q
+			if j < i {
+				r[j], t.known = q, false
+			}
 			if j > 0 && r[j-1].bottom > q.bottom+sameX {
 				u, v := q.top-r[j-1].top, r[j-1].bottom-q.bottom
 				to, parting = min(to, at+(y-at)*u/(u+v)), max(parting, (u+v)/(y-at))
 			}
+			x = r[i].bottom
 		}
 		if t.load -= len(r); to < y {
+			// A crossing splits the row just like a vertex. Opposite turns
+			// separated in one band may overlap in the same pixel in another.
+			t.over = true
 			step := minStep
 			if t.load > 0 {
 				step = min(step, math.Sqrt(2*wrongArea/parting))
@@ -558,31 +548,63 @@ func (t *windings) band(top, at, y float64, evenOdd bool) {
 				r[i].bottom = r[i].at(to)
 			}
 		}
-		turns := int32(0)
-		for i := range r {
-			e := &r[i]
-			before, after := turns != 0, turns+e.turn != 0
-			if evenOdd {
-				before, after = turns&1 != 0, (turns+e.turn)&1 != 0
-			}
-			if turns += e.turn; before == after {
-				continue
-			}
-			s := [4]float64{e.top, at - top, e.bottom, to - top}
-			if before {
-				s = [4]float64{s[2], s[3], s[0], s[1]}
-			}
-			if min(e.top, e.bottom) >= 0 && max(e.top, e.bottom) <= t.right {
-				linea(t.acc, nil, int(t.right), 0, 1, s[0], s[1], s[2], s[3])
-			} else {
-				acumular(s[:], t.acc, nil, 0, 0, int(t.right), 1, 0, 1)
-			}
+		if !t.known {
+			t.look(at, evenOdd, alone)
 		}
-		if at = to; t.loose {
-			t.order()
+		if t.way == manyTurns || t.way*t.turning < 0 {
+			t.over = true
+		} else {
+			t.turning |= t.way
+		}
+		at = to
+	}
+}
+
+// look goes from left to right through a band that begins at the height at, to see which way the outline goes around it, and at which edges the
+// paint begins and ends. Alone in the row, it may go around one way and then the other, but not in the same pixel.
+func (t *windings) look(at float64, evenOdd, alone bool) {
+	turns, way, known, end := int32(0), int32(0), true, math.Inf(-1)
+	turn := func(from *sweepEdge) {
+		switch {
+		case way == 0 && (turns == 1 || turns == -1):
+			way = turns
+		case alone && turns == -way && int(max(end, 0)) < int(max(min(from.top, from.bottom), 0)):
+			way, known = turns, false
+		default:
+			way = manyTurns
 		}
 	}
-	t.known = false
+	for i := range t.active {
+		e := &t.active[i]
+		if turns != 0 && turns != way && way != manyTurns {
+			if last := &t.active[i-1]; max(e.top-last.top, e.bottom-last.bottom)*float64(max(turns, -turns)) <= sameX {
+				known = false
+			} else {
+				turn(last)
+			}
+		}
+		before, after := turns, turns+e.turn
+		if turns = after; turns == 0 {
+			end = max(e.top, e.bottom)
+		}
+		if evenOdd {
+			before, after = before&1, after&1
+		}
+		side := int32(0)
+		if before == 0 && after != 0 {
+			side = 1
+		} else if before != 0 && after == 0 {
+			side = -1
+		}
+		if side != e.side {
+			t.leave(e, e.top, at)
+			e.start, e.from, e.side = e.top, at, side
+		}
+	}
+	if turns != 0 && turns != way && way != manyTurns {
+		turn(&t.active[len(t.active)-1])
+	}
+	t.known, t.way = known, way
 }
 
 // gather puts in t.row the edges of the row y, where the edges begin do.

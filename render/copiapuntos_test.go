@@ -150,8 +150,8 @@ func TestCopiesInPieces(t *testing.T) {
 // A large group is copied if it is going to be read more than once; and however little the caches may hold, the page's large
 // copies stay until it is done: they would be made again for every piece of it.
 func TestWhichCopies(t *testing.T) {
-	defer func(a, b int) { enUnaPieza, maxBytesPagina = a, b }(enUnaPieza, maxBytesPagina)
-	enUnaPieza, maxBytesPagina = 1200*1200, 1<<20
+	defer func(a, b, k int) { enUnaPieza, maxBytesPagina, ladoPuntosFijo = a, b, k }(enUnaPieza, maxBytesPagina, ladoPuntosFijo)
+	enUnaPieza, maxBytesPagina, ladoPuntosFijo = 1200*1200, 1<<20, 24
 	for _, c := range []struct {
 		content string
 		large   int
@@ -235,6 +235,12 @@ func TestReadBetweenPoints(t *testing.T) {
 	g.mezcla = 0
 	if g.elegirMezcla(); g.mezcla != 0 {
 		t.Error("grain is read between its points")
+	}
+	for i := range g.p {
+		g.p[i] = [2]uint32{0, 1<<32 - 1}[i%g.w/10%2]
+	}
+	if g.elegirMezcla(); g.mezcla != 0 {
+		t.Error("stripes ten points wide are read between their points")
 	}
 }
 

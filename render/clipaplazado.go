@@ -104,6 +104,7 @@ func tramosOp(op *opRecorte, lo, hi int, t *tramos) *tramos {
 	m := len(P) / 2
 	sy0 := max(int(math.Ceil(op.miny*SUB-0.5)), lim.Y0*SUB, lo)
 	sy1 := min(int(math.Ceil(op.maxy*SUB-0.5)), lim.Y1*SUB, hi)
+	t.edges = nil
 	t.sy0, t.sy1 = sy0, max(sy0, sy1)
 	n := t.sy1 - t.sy0
 	if cap(t.ini) >= n+1 {
@@ -294,7 +295,7 @@ func aplicarOps(base *tramos, ops []opRecorte) *tramos {
 			sya, syb := max(ya*SUB, base.sy0), min(yb*SUB, base.sy1)
 			// Copia de las filas de base de la franja.
 			cur := &a
-			cur.sy0, cur.sy1 = sya, max(sya, syb)
+			cur.sy0, cur.sy1, cur.edges = sya, max(sya, syb), base.edges
 			cur.ini = append(cur.ini[:0], 0)
 			cur.iv = cur.iv[:0]
 			for sy := cur.sy0; sy < cur.sy1; sy++ {
@@ -319,7 +320,7 @@ func aplicarOps(base *tramos, ops []opRecorte) *tramos {
 				var quitado func(sy int, x0, x1 float64)
 				if pp := op.pp; pp != nil {
 					col := op.color
-					quitado = func(sy int, x0, x1 float64) { sumarTramo(pp.acc, pp.r, sy, x0, x1, col) }
+					quitado = func(sy int, x0, x1 float64) { sumarTramo(pp.acc, pp.r, sy, x0, x1, base.weight(sy), col) }
 				}
 				otro = intersecar(cur, nuevo, otro, quitado)
 				cur, otro = otro, cur
@@ -347,7 +348,7 @@ func aplicarOps(base *tramos, ops []opRecorte) *tramos {
 		<-hecho
 	}
 	// Juntar las franjas.
-	out := &tramos{sy0: base.sy0, sy1: base.sy1}
+	out := &tramos{sy0: base.sy0, sy1: base.sy1, edges: base.edges}
 	n := 0
 	for _, t := range res {
 		n += len(t.iv)

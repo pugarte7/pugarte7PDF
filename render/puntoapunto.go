@@ -18,15 +18,15 @@ import (
 // puntos por píxel, las copias se leen en el punto que toca, y solo se promedia al final.
 
 const (
-	ladoPuntosMax = 24
-	ladoPuntosMin = 4         // con menos, no compensa
-	maxPuntos     = 600 << 20 // los de una página, como mucho
-	azulejoPuntos = 256       // de lado, los de cada trozo de página
-	copiasPuntos  = 256       // copias de grupos fundidos que tiene que haber
-	formasPuntos  = 64        // de estos formularios distintos como mucho
-	nivelesPuntos = 4         // y niveles de unos dentro de otros
-	puntosMascara = 4         // de lado, los que comparten valor de una máscara
-	minCopiaPunto = 1024      // y se guarda al menos con estos
+	ladoPuntosMax = 32
+	ladoPuntosMin = 4       // con menos, no compensa
+	maxPuntos     = 1 << 30 // los de una página, como mucho
+	azulejoPuntos = 256     // de lado, los de cada trozo de página
+	copiasPuntos  = 256     // copias de grupos fundidos que tiene que haber
+	formasPuntos  = 64      // de estos formularios distintos como mucho
+	nivelesPuntos = 4       // y niveles de unos dentro de otros
+	puntosMascara = 4       // de lado, los que comparten valor de una máscara
+	minCopiaPunto = 1024    // y se guarda al menos con estos
 )
 
 var ladoPuntosFijo, _ = strconv.Atoi(os.Getenv("GOPDF_PUNTOS")) // para comparar: 1, nunca
@@ -385,7 +385,7 @@ func (c *Lienzo) componerPuntos(src *Lienzo, m Matriz, alfa float32, modo Fusion
 // componerFilas compone sobre la zona de c los puntos de f, que tiene sh filas.
 func (c *Lienzo) componerFilas(f filaPuntos, sh int, m Matriz, modo Fusion, filtro filtroPuntos, zona IRect) {
 	c.vaciarCola()
-	c.ultimo = nil
+	c.ultimo, c.pieces = nil, nil
 	if zona = filtro.en(zona); zona.Vacio() {
 		return
 	}

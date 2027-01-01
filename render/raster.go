@@ -94,6 +94,9 @@ type Lineas struct {
 	// Memoria de trabajo de circulo (aparte: no hace falta ponerla a cero en cada llamada).
 	tmp    *[2*maxLados + 8]float64
 	limpio []float64 // memoria de trabajo de trazarPoli
+	sides  []strokeSide
+	runs   []innerRun
+	inner  []float64
 	// directa: si no es nil, los segmentos se suman ahí en vez de añadirse (ver trazarDirecto).
 	directa *areasDirectas
 	// ver: si no es nil, lo que se ve, en el espacio del trazado y con lo que pueda sobresalir la pluma. Un trazo no deja aquí

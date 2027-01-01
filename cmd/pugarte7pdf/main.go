@@ -19,7 +19,7 @@ import (
 	"pugarte7pdf/render"
 )
 
-const version = "1.0.2"
+const version = "1.0.3"
 
 var (
 	salida    = bufio.NewWriter(os.Stdout)

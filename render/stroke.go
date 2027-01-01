@@ -552,20 +552,30 @@ func poligono(l *Lineas, m Matriz, p []float64) {
 	}
 }
 
-// maxLados: lados de un círculo, como mucho. Llega para que uno de 1100 píxeles de radio se separe del de verdad una
-// décima de píxel.
+// maxLados: lados de un círculo, como mucho. Llega para que uno de 700 píxeles de radio se separe del de verdad menos de
+// una décima de píxel.
 const maxLados = 240
 
-// ladosCirculo: en cuántos lados se parte un círculo de radio rd píxeles.
+// ladosCirculo: en cuántos lados se parte un círculo de radio rd píxeles. Como el polígono tiene su misma área (ver
+// fueraDelArco), se separa de él rd·(2π/n)²/12 como mucho: 0,025 píxeles.
 func ladosCirculo(rd float64) int {
-	if rd <= 2 {
-		return 8
+	return int(max(8, min(maxLados, math.Ceil(11.5*math.Sqrt(rd)))))
+}
+
+// fueraDelArco da por cuánto se multiplica el radio en los vértices de en medio de un arco partido en n cuerdas de ángulo ang, para
+// que el área sea la del arco: con todos en él, el trazo saldría más flaco. Los de los extremos se quedan en su sitio.
+func fueraDelArco(n, ang float64) float64 {
+	k := ang / math.Sin(ang)
+	if n < 3 {
+		return k
 	}
-	return max(8, int(min(maxLados, math.Ceil(math.Pi/math.Acos(max(-1, 1-0.1/rd))))))
+	return (math.Sqrt(1+n*(n-2)*k) - 1) / (n - 2)
 }
 
 func circulo(l *Lineas, m Matriz, cx, cy, r, esc float64) {
 	n := ladosCirculo(r * esc)
+	ang := 2 * math.Pi / float64(n)
+	r *= math.Sqrt(ang / math.Sin(ang)) // su misma área
 	if l.tmp == nil {
 		l.tmp = new([2*maxLados + 8]float64)
 	}
@@ -589,8 +599,10 @@ func porcion(l *Lineas, m Matriz, cx, cy, ax, ay, bx, by, signo, r, esc float64)
 	}
 	p := append(l.tmp[:0], cx, cy, cx+ax, cy+ay)
 	if n > 1 {
-		sen, cos := math.Sincos(signo * giro / float64(n))
-		for x, y := ax, ay; n > 1; n-- {
+		ang := giro / float64(n)
+		f := fueraDelArco(float64(n), ang)
+		sen, cos := math.Sincos(signo * ang)
+		for x, y := ax*f, ay*f; n > 1; n-- {
 			x, y = x*cos-y*sen, x*sen+y*cos
 			p = append(p, cx+x, cy+y)
 		}
@@ -691,7 +703,10 @@ func (c *bordesTrazo) extremo(x, y, dx, dy float64, remate int, fino bool) {
 	}
 	if remate == 1 && !fino {
 		n := (ladosCirculo(c.hw*c.esc) + 1) / 2
-		sen, cos := math.Sincos(-c.lado * math.Pi / float64(n))
+		ang := math.Pi / float64(n)
+		f := fueraDelArco(float64(n), ang)
+		nx, ny = nx*f, ny*f
+		sen, cos := math.Sincos(-c.lado * ang)
 		for ; n > 1; n-- {
 			nx, ny = nx*cos-ny*sen, nx*sen+ny*cos
 			qx, qy := c.m.Aplicar(x+nx, y+ny)
@@ -705,9 +720,10 @@ func (c *bordesTrazo) extremo(x, y, dx, dy float64, remate int, fino bool) {
 // maxPico: lo que puede asomar, en píxeles, el corte de los dos bordes de fuera cuando la unión no es en inglete.
 const maxPico = 0.05
 
-// esquina une en (x, y) un tramo de dirección d0 y largo l0 con el siguiente. En medio de una curva no hay esquina: la
-// pluma gira sobre el punto y barre los dos lados.
-func (c *bordesTrazo) esquina(x, y, d0x, d0y, l0, d1x, d1y, l1 float64, e *Estilo, curva bool) {
+// esquina une en (x, y) un tramo con el siguiente. En medio de una curva no hay esquina: la pluma gira sobre el punto y barre los dos
+// lados. En una racha de giros seguidos, dentro lleva el borde interior ya recortado (ver innerborder.go).
+func (c *bordesTrazo) esquina(x, y float64, t0, t1 *strokeSide, e *Estilo, curva, racha bool, dentro []float64) {
+	d0x, d0y, l0, d1x, d1y, l1 := t0.dx, t0.dy, t0.ln, t1.dx, t1.dy, t1.ln
 	cruz, punto := d0x*d1y-d0y*d1x, d0x*d1x+d0y*d1y
 	if math.Abs(cruz) < 1e-12 && punto > 0 {
 		if !c.abierto {
@@ -726,7 +742,7 @@ func (c *bordesTrazo) esquina(x, y, d0x, d0y, l0, d1x, d1y, l1 float64, e *Estil
 		f := c.hw * c.lado / k
 		mx, my = -(d0y+d1y)*f, (d0x+d1x)*f
 	}
-	if corta && pico {
+	if corta && pico && !racha {
 		c.hasta(x+mx, y+my, x-mx, y-my)
 		return
 	}
@@ -739,14 +755,25 @@ func (c *bordesTrazo) esquina(x, y, d0x, d0y, l0, d1x, d1y, l1 float64, e *Estil
 	if dentroA && pico || !dentroA && corta {
 		bx, by = x-mx, y-my
 	}
-	c.hasta(ax, ay, bx, by)
+	if !racha {
+		c.hasta(ax, ay, bx, by)
+	} else {
+		for ; len(dentro) > 0; dentro = dentro[2:] {
+			c.lleva(dentroA, dentro[0], dentro[1])
+		}
+		if dentroA {
+			c.vuelve(bx, by)
+		} else {
+			c.va(ax, ay)
+		}
+	}
 	giro := -c.lado
 	if dentroA {
 		// El lado de fuera es el b, donde las normales van al revés.
 		giro = c.lado
 		n0x, n0y, n1x, n1y = -n0x, -n0y, -n1x, -n1y
 	}
-	if !corta {
+	if !corta && !racha {
 		// Los dos tramos enteros, que se pisan: el borde pasa por la esquina.
 		c.l.pisa = true
 		c.lleva(dentroA, x, y)
@@ -759,8 +786,9 @@ func (c *bordesTrazo) esquina(x, y, d0x, d0y, l0, d1x, d1y, l1 float64, e *Estil
 		if curva || e.Join == 1 {
 			ang := math.Atan2(math.Abs(cruz), punto)
 			if n := math.Ceil(ang / (2 * math.Pi) * float64(ladosCirculo(c.hw*c.esc))); n > 1 {
+				f := fueraDelArco(n, ang/n)
 				sen, cos := math.Sincos(giro * ang / n)
-				for px, py := n0x, n0y; n > 1; n-- {
+				for px, py := n0x*f, n0y*f; n > 1; n-- {
 					px, py = px*cos-py*sen, px*sen+py*cos
 					c.lleva(!dentroA, x+px, y+py)
 				}
@@ -865,12 +893,27 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 		j := (k + 1) % n
 		return l.ver == nil || !l.fuera(pts[2*k], pts[2*k+1], pts[2*j], pts[2*j+1])
 	}
-	d0x, d0y, l0 := tramoTrazo(pts, 0)
+	// Los guiones y los trazos finos pueden ir por tramos sueltos. En ellos, y en los contornos
+	// que se cortan por visibilidad, conservamos las mismas uniones con y sin ventana.
+	var lados []strokeSide
+	var rachas []innerRun
+	if cerrada && !fino && len(e.Guiones) == 0 && l.ver == nil && segs >= 3 && segs <= maxSides {
+		lados = c.sides(pts, segs)
+		rachas = c.innerRuns(pts, lados)
+	}
+	lado := func(k int) strokeSide {
+		if lados != nil {
+			return lados[k]
+		}
+		dx, dy, ln := tramoTrazo(pts, k)
+		return strokeSide{dx, dy, ln}
+	}
+	actual := lado(0)
 	ve0 := ve(0)
 	junta := cerrada && ve0 && ve(segs-1)
 	if junta {
-		dx, dy, ln := tramoTrazo(pts, segs-1)
-		c.esquina(pts[0], pts[1], dx, dy, ln, d0x, d0y, l0, &e, enCurva(pts[0]))
+		ultimo := lado(segs - 1)
+		c.esquina(pts[0], pts[1], &ultimo, &actual, &e, enCurva(pts[0]), false, nil)
 	}
 	ini := c.ini
 	for k := range segs {
@@ -883,27 +926,35 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 			if k == 0 && !cerrada {
 				remate = e.Cap
 			}
-			c.extremo(pts[2*k], pts[2*k+1], -d0x, -d0y, remate, fino)
+			c.extremo(pts[2*k], pts[2*k+1], -actual.dx, -actual.dy, remate, fino)
 		}
 		if k == segs-1 {
 			switch {
 			case junta:
 				c.cierra(ini)
 			case ve0 && cerrada:
-				c.extremo(x1, y1, d0x, d0y, 0, fino)
+				c.extremo(x1, y1, actual.dx, actual.dy, 0, fino)
 			case ve0:
-				c.extremo(x1, y1, d0x, d0y, e.Cap, fino)
+				c.extremo(x1, y1, actual.dx, actual.dy, e.Cap, fino)
 			}
 			break
 		}
-		d1x, d1y, l1 := tramoTrazo(pts, k+1)
+		siguiente := lado(k + 1)
 		ve1 := ve(k + 1)
 		if ve0 && ve1 {
-			c.esquina(x1, y1, d0x, d0y, l0, d1x, d1y, l1, &e, enCurva(x1))
+			for len(rachas) > 0 && rachas[0].hi < k {
+				rachas = rachas[1:]
+			}
+			var dentro []float64
+			racha := len(rachas) > 0 && rachas[0].lo <= k
+			if racha && rachas[0].lo == k {
+				dentro = l.inner[rachas[0].from:rachas[0].to]
+			}
+			c.esquina(x1, y1, &actual, &siguiente, &e, enCurva(x1), racha, dentro)
 		} else if ve0 {
-			c.extremo(x1, y1, d0x, d0y, 0, fino)
+			c.extremo(x1, y1, actual.dx, actual.dy, 0, fino)
 			c.abierto = false
 		}
-		d0x, d0y, l0, ve0 = d1x, d1y, l1, ve1
+		actual, ve0 = siguiente, ve1
 	}
 }

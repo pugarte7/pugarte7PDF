@@ -312,6 +312,11 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 		lim = cov.R
 	}
 	f := &fuenteImagen{img: img, inv: inv, x0: pix.X0, y0: pix.Y0}
+	if cov != nil && img.opaca && !img.mascara && cubre(borde, lim) {
+		if o := it.gs.Rec.outline(lim); o != nil && o.upright {
+			f.crop = o
+		}
+	}
 	f.kx, f.ky = nitidez(ctm, img.w, img.h, img.exacta || img.suave)
 	if img.mascara {
 		if it.gs.Relleno.Patron == nil && sinColor(it.gs.Relleno.Esp) {
@@ -375,9 +380,10 @@ func nitidez(ctm Matriz, w, h int, suave bool) (kx, ky float64) {
 }
 
 type fuenteImagen struct {
-	img *imagenDec
-	inv Matriz
-	col [3]float32
+	crop *clipOutline // recorte de una pieza opaca (ver imagepieces.go)
+	img  *imagenDec
+	inv  Matriz
+	col  [3]float32
 	// Esquina de los píxeles de una imagen exacta.
 	x0, y0 int
 	// Píxeles por muestra en cada eje si se ven nítidas; 1, si se interpola.

@@ -1463,7 +1463,7 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 		rec = it.inheritedResources()
 	}
 	// Sin recursos propios puede usar los de quien lo muestra, y no ser siempre lo mismo.
-	medir := it.enBandas != nil && !sinSaltos && len(b) < umbralLexPar && m.Finita() && f.recT3 != nil
+	medir := it.enBandas != nil && !sinSaltos && m.Finita() && f.recT3 != nil
 	if !medir && it.apunte != nil {
 		it.apunte.todo()
 	}

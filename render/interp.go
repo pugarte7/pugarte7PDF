@@ -362,7 +362,7 @@ const (
 // Ejecutar interpreta un stream de contenido.
 func (it *Interprete) Ejecutar(b []byte) {
 	it.cont = b
-	if len(b) >= umbralLexPar && !sinLexPar {
+	if len(b) >= umbralLexPar && !sinLexPar && it.enBandas == nil { // en bandas, los demás hilos ya tienen la suya
 		it.ejecutarParalelo(b)
 		return
 	}
@@ -1224,6 +1224,8 @@ func (it *Interprete) rellenar(parImpar bool) {
 			LineasRelleno(gruesas, l)
 			gruesas = nil
 		}
+	} else if forma != nil && !dentro {
+		dentro = forma.cutLines(l)
 	}
 	if tiempos {
 		t2 = time.Now()
@@ -1457,7 +1459,10 @@ func (it *Interprete) trazar() {
 	}
 	pix := cajaLineas(l).Interseca(lim)
 	forma := it.gs.Rec.outline(pix)
-	dentro := forma != nil && forma.hasBox(l.Caja())
+	dentro := forma != nil && forma.cutLines(l)
+	if dentro {
+		pix = cajaLineas(l).Interseca(lim)
+	}
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, pix, tinta < 1); ok {
 		if it.dest.encolarLineasT(l, lim, modoNoNulo|marca(dentroRec, dentro), col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return

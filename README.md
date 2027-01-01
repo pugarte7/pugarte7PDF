@@ -5,6 +5,14 @@ Un lector de PDF en Go puro: sin cgo, sin MuPDF y sin PDFium. Compite en [PDF Ar
 Nace de la versión 0.1.10 de [goPDF](https://github.com/antooro/goPDF), de antooro (licencia MIT). Casi todo el motor es
 suyo, y este repositorio conserva su historia entera. Lo que se ha tomado de otros está en [`NOTICE`](NOTICE).
 
+## Cambios de la 1.0.3
+
+- Al ampliar, las franjas de una página comparten la información sobre qué partes del contenido se pueden saltar.
+- En los trazos gruesos, el lector recorta las esquinas interiores cuando hay espacio y calcula en una pasada dónde se solapan los bordes.
+- Si dos imágenes opacas tienen recortes que encajan dentro de un píxel, el color del píxel se reparte entre las dos.
+- Mejoran los recortes de figuras, las líneas finas, los extremos redondos y las copias de grupos con transparencias.
+  Para estas copias anidadas se usan hasta 32 × 32 muestras por píxel, con un límite para la página entera.
+
 ## Qué cambia respecto a goPDF 0.1.10
 
 **Más trabajo repartido entre los núcleos**
@@ -71,7 +79,7 @@ go test ./...
 
 ## Cómo se hizo
 
-Con la ayuda de Claude, el asistente de IA de Anthropic, igual que goPDF.
+Con la ayuda de Claude, de Anthropic, y de Codex, de OpenAI.
 
 ## Licencia
 

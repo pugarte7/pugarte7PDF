@@ -43,6 +43,7 @@ type Lienzo struct {
 	vez   uint32
 	// ultimo: el lado del último relleno con una fuente, si no se ha pintado nada después (ver pegados.go).
 	ultimo *ladoRelleno
+	pieces []pieceEdge // bordes de imágenes recortadas, ver imagepieces.go
 	turned *lastTurned // nil, none yet
 	// La copia reducida a la mitad, si se ha pedido (ver reducido).
 	unaMitad sync.Once
@@ -252,6 +253,11 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	}
 	if r.Vacio() || p.Alfa <= 0 && !c.ko { // en un grupo de exclusión, lo transparente también borra
 		return
+	}
+	if f, ok := p.Fuente.(*fuenteImagen); ok && f.crop != nil && cov != nil && !c.ko && c.bordes && p.Mascara == nil && p.Modo == FNormal && p.Alfa == 1 {
+		c.beforePiece(f, cov, r)
+	} else if len(c.pieces) > 0 {
+		c.forgetPieces(r, nil)
 	}
 	if f, ok := p.Fuente.(*blendSource); ok {
 		c.paintGroup(f.rows, cov, r, p)
@@ -642,7 +648,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 		return
 	}
 	c.vaciarCola()
-	c.ultimo = nil
+	c.ultimo, c.pieces = nil, nil
 	g.vaciarCola()
 	r := c.R.Interseca(g.R).Interseca(lim)
 	if mascara != nil {

@@ -331,9 +331,9 @@ func aCero(s []int32, n int) []int32 {
 
 const (
 	muchos     = 64 // cortes por píxel y línea a partir de los que se mide en menos líneas (ver corregirDensos)
-	cadaFilas  = 4
-	radioDenso = 4 // vecinos que cuentan, en filas y columnas
+	radioDenso = 4  // vecinos que cuentan, en filas y columnas
 	anchoDenso = 2
+	saltoDenso = 2 // tantas veces más densidad que en otro píxel de al lado ya es un filo
 	maxDudosos = 0.05
 	bitsDigito = 12
 )
@@ -358,7 +358,7 @@ func muchosCortes(ps []Polilinea, r IRect) bool {
 }
 
 // corregirDensos es corregirSolapes con tantas piezas que cada línea ya cruza muchísimas en cada píxel: lo que mide da
-// muy poco ruido y cambia despacio de un píxel a otro. Basta una línea cada cadaFilas filas, y los vecinos de densidad
+// muy poco ruido y cambia despacio de un píxel a otro. Basta una línea por fila, y los vecinos de densidad
 // parecida. Si en bastantes píxeles esos vecinos no dicen lo mismo (un filo, y no un amontonamiento al azar), no toca nada
 // y devuelve false.
 func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
@@ -369,10 +369,9 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 	for float64(w+1)*float64(escala)*2 < 1<<(2*bitsDigito-1) {
 		escala *= 2
 	}
-	nl := (h + cadaFilas - 1) / cadaFilas
-	desvio := make([]float32, w*nl)
+	desvio := make([]float32, w*h)
 	const porBanda = 8
-	nb := (nl + porBanda - 1) / porBanda
+	nb := (h + porBanda - 1) / porBanda
 	var sig atomic.Int64
 	var wg sync.WaitGroup
 	for range min(runtime.NumCPU(), nb) {
@@ -387,8 +386,8 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 				if b >= nb {
 					return
 				}
-				la, lb := b*porBanda, min((b+1)*porBanda, nl)
-				cortarLineas(ps, r, la*cadaFilas, lb-la, 1/float64(cadaFilas), escala, cortes)
+				la, lb := b*porBanda, min((b+1)*porBanda, h)
+				cortarLineas(ps, r, la, lb-la, 1, escala, cortes)
 				for l := la; l < lb; l++ {
 					clear(union)
 					clear(suma)
@@ -426,7 +425,7 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 			dudosos.Add(int64(dud))
 		}()
 		for y := ya; y < yb; y++ {
-			la, lb := max(0, (y-radioDenso+cadaFilas-1)/cadaFilas), min(nl-1, (y+radioDenso)/cadaFilas)
+			la, lb := max(0, y-radioDenso), min(h-1, y+radioDenso)
 			for x := range w {
 				i := y*w + x
 				a := area[i]
@@ -435,22 +434,27 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 				}
 				k := 1 / (parecido * (a + 0.1))
 				num, den, cuad := float32(0), float32(0), float32(0)
+				lo, hi := a, a
 				for l := la; l <= lb; l++ {
-					// La línea pasa por el medio de sus filas.
-					fila := min(l*cadaFilas+cadaFilas/2, h-1)
 					for xx := max(x-anchoDenso, 0); xx <= min(x+anchoDenso, w-1); xx++ {
-						d := (area[fila*w+xx] - a) * k
+						v, e := area[l*w+xx], desvio[l*w+xx]
+						d := (v - a) * k
 						p := float32(math.Exp(-float64(d*d)/2)) + 1e-6
-						e := desvio[l*w+xx]
 						num += p * e
 						cuad += p * e * e
 						den += p
+						if l >= y-1 && l <= y+1 && xx >= x-1 && xx <= x+1 {
+							lo, hi = min(lo, v), max(hi, v)
+						}
 					}
 				}
 				m := num / den
 				pint++
 				if den < minParecidos || cuad/den-m*m > maxError*maxError*den {
 					dud++
+					dudoso[i] = true
+				}
+				if hi > saltoDenso*(lo+0.1) {
 					dudoso[i] = true
 				}
 				corregida[i] = max(0, min(dens.A[i]+m, 1))

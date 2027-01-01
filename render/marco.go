@@ -69,7 +69,7 @@ func (rc *Recorte) lleno(r IRect) bool {
 func (t *tramos) contiene(r IRect) bool {
 	x0, x1 := float64(r.X0), float64(r.X1)
 	for sy := r.Y0 * SUB; sy < r.Y1*SUB; sy++ {
-		if f := t.fila(sy); len(f) != 2 || f[0] > x0 || f[1] < x1 {
+		if f := t.fila(sy); len(f) != 2 || f[0] > x0 || f[1] < x1 || t.weight(sy) < 1.0/SUB {
 			return false
 		}
 	}
@@ -130,6 +130,18 @@ func iguales(a []float32, v float32) int {
 	return n
 }
 
+// maxMarcosRellenos: si se rellenan y estrechan más rectángulos seguidos, sale a cuenta sumar lo que queda fuera de cada uno (ver
+// pinturaPend), que solo es exacto por subfilas.
+const maxMarcosRellenos = 32
+
+// anidado cuenta los recortes de fuera de rc, hasta tope.
+func (rc *Recorte) anidado(tope int) (n int) {
+	for ; rc != nil && n < tope; n++ {
+		rc = rc.padre
+	}
+	return n
+}
+
 // marcoHecho es lo que comparten los recortes con el mismo rectángulo: hay documentos que ponen el de la página delante
 // de cada palabra.
 type marcoHecho struct {
@@ -157,11 +169,17 @@ func (m *marcoHecho) cobertura() *Cobertura {
 func (it *Interprete) recortarMarco(q Rect, lim IRect) bool {
 	rc := it.gs.Rec
 	if !rc.esRect() {
-		if rc.hecho == nil {
+		f := rc.hecho
+		if f == nil && rc.igual != nil && rc.anidado(maxMarcosRellenos) < maxMarcosRellenos {
+			// Otro igual, porque se ha aplazado un relleno en él: se pinta ya.
+			if f = rc.igual.hecho; f != nil {
+				it.vaciarPend()
+			}
+		}
+		if f == nil {
 			return false
 		}
 		// Un rectángulo dentro de otro es otro rectángulo.
-		f := rc.hecho
 		if q.X0 <= f.q.X0 && q.Y0 <= f.q.Y0 && q.X1 >= f.q.X1 && q.Y1 >= f.q.Y1 {
 			return true
 		}
@@ -180,10 +198,7 @@ func (it *Interprete) recortarMarco(q Rect, lim IRect) bool {
 		}
 	}
 	if h == nil {
-		base := it.rectBase(lim)
-		borde := []Polilinea{{P: []float64{q.X0, q.Y0, q.X1, q.Y0, q.X1, q.Y1, q.X0, q.Y1}, Cerrada: true}}
-		it.trTemp = tramosDeTrazado(borde, it.dest.R, false, base.sy0, base.sy1, it.trTemp)
-		t := intersecar(base, it.trTemp, nil, nil)
+		t := rectRows(q, lim)
 		h = &marcoHecho{q: q, lim: lim, caja: t.caja(), dentro: d, t: t, forma: uprightOutline(q)}
 		it.marcos[it.sigMarco%len(it.marcos)] = h
 		it.sigMarco++
@@ -204,7 +219,7 @@ func (it *Interprete) sinMarco() {
 	if rc.copia == nil {
 		m := rc.marco
 		rc.copia = &Recorte{R: rc.R, dueño: rc.dueño, compartido: rc.compartido, multihilo: rc.multihilo, padre: rc, igual: rc, forma: rc.forma,
-			tr: &tramos{sy0: m.sy0, sy1: m.sy1, ini: append([]int32(nil), m.ini...), iv: append([]float64(nil), m.iv...)}}
+			tr: &tramos{sy0: m.sy0, sy1: m.sy1, ini: append([]int32(nil), m.ini...), iv: append([]float64(nil), m.iv...), edges: m.edges}}
 	}
 	it.gs.Rec = rc.copia
 }

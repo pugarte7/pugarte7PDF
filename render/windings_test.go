@@ -83,7 +83,8 @@ func strokeOf(p []float64, closed bool, width float64) [][]float64 {
 			if nx*my-ny*mx > 0 { // the outer side is the other one
 				nx, ny, mx, my = -mx, -my, -nx, -ny
 			}
-			out = append(out, []float64{x1, y1, x1 + mx, y1 + my, x1 + nx, y1 + ny})
+			// Match the winding of the segment boxes. A bevel may overlap another box.
+			out = append(out, []float64{x1, y1, x1 + nx, y1 + ny, x1 + mx, y1 + my})
 		}
 	}
 	return out

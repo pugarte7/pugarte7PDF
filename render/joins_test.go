@@ -34,21 +34,35 @@ func TestRoundJoinIsASlice(t *testing.T) {
 	}
 }
 
-// The slices and the segments share their edges: the area is the exact one, without counting the edge of the join twice.
-func TestRoundJoinArea(t *testing.T) {
-	var tr Trazado
-	tr.Mover(30, 30)
-	tr.Linea(70, 30)
-	tr.Linea(70, 70)
-	l := NuevasLineas()
-	Trazar(&tr, Identidad, Estilo{Ancho: 20, Join: 1, Inglete: 10}, l)
-	c := Rasterizar(l, IRect{0, 0, 100, 100}, false)
-	area := 0.0
-	for _, v := range c.A {
-		area += float64(v)
-	}
-	if want := 40*20*2 - 100 + math.Pi*100/4; math.Abs(area-want) > 2 {
-		t.Errorf("area %.2f instead of %.2f", area, want)
+// Caps, dots and round joins have the area they should at any width: a polygon inside the circle would leave every stroke a little thin.
+func TestRoundArea(t *testing.T) {
+	for _, r := range []float64{1.2, 2, 4.7, 10, 17} {
+		disc := math.Pi * r * r
+		for _, c := range []struct {
+			name      string
+			points    []float64
+			cap, join int
+			area, arc float64 // the length of its round edge, in radians
+		}{
+			{"dot", []float64{50, 50, 50, 50}, 1, 0, disc, 2 * math.Pi},
+			{"caps", []float64{30.3, 40.1, 60.3, 55.1}, 1, 0, disc + 2*r*math.Hypot(30, 15), 2 * math.Pi},
+			{"join", []float64{25, 25, 70, 25, 70, 70}, 0, 1, disc/4 + 2*r*90 - r*r, math.Pi / 2},
+		} {
+			var tr Trazado
+			tr.Mover(c.points[0], c.points[1])
+			for i := 2; i < len(c.points); i += 2 {
+				tr.Linea(c.points[i], c.points[i+1])
+			}
+			l := NuevasLineas()
+			Trazar(&tr, Identidad, Estilo{Ancho: 2 * r, Cap: c.cap, Join: c.join, Inglete: 10}, l)
+			area := 0.0
+			for _, v := range Rasterizar(l, IRect{0, 0, 100, 100}, false).A {
+				area += float64(v)
+			}
+			if off := (area - c.area) / (c.arc * r); math.Abs(off) > 0.01 {
+				t.Errorf("%s of radius %g: its round edge is %.3f px away on average", c.name, r, off)
+			}
+		}
 	}
 }
 

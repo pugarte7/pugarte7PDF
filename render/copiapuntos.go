@@ -124,7 +124,7 @@ func entre(s unsafe.Pointer, sw int, u, v, mezcla int64) (c [4]float32) {
 
 // elegirMezcla decides how g is read. Between its points, the edges come out clean: the nearest one alone leaves on them the noise of a
 // coarse grid. But that is an average, and where the shapes are smaller than the points, blending averages instead of points
-// changes the colour of whole areas. So not if many points stand out from their two neighbours.
+// changes the colour of whole areas. So only if few points stand out from their two neighbours.
 func (g *copiaPuntos) elegirMezcla() {
 	n, sobresalen := 0, 0
 	for y := 1; y < g.h; y += max(1, g.h/200) {
@@ -143,7 +143,7 @@ func (g *copiaPuntos) elegirMezcla() {
 			}
 		}
 	}
-	if 100*sobresalen < 35*n {
+	if 100*sobresalen < 14*n {
 		g.mezcla = 255
 	}
 }

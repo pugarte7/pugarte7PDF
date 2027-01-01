@@ -21,6 +21,7 @@ type tramos struct {
 	ini      []int32   // len (sy1-sy0)+1: inicio de cada fila en iv
 	iv       []float64 // pares x0, x1 ordenados y disjuntos
 	paso     *pasoTramos
+	edges    *edgeRows // nil: todas las subfilas cuentan lo mismo (ver edgerows.go)
 }
 
 // pasoTramos: las listas de paso de tramosDeTrazado. Van con los tramos que prestan su memoria: una página con cien mil
@@ -91,6 +92,7 @@ func tramosRect(r IRect, dst *tramos) *tramos {
 		dst = &tramos{}
 	}
 	t := dst
+	t.edges = nil
 	t.sy0, t.sy1 = r.Y0*SUB, r.Y1*SUB
 	t.ini = slices.Grow(t.ini[:0], n+1)[:n+1]
 	t.ini[0] = 0
@@ -118,6 +120,7 @@ func tramosDeTrazado(ps []Polilinea, lim IRect, parImpar bool, syLo, syHi int, d
 	if t == nil {
 		t = &tramos{}
 	}
+	t.edges = nil
 	t.sy0, t.sy1 = sy0, max(sy0, sy1)
 	n := t.sy1 - t.sy0
 	if cap(t.ini) >= n+1 {
@@ -429,7 +432,8 @@ func (c *crucesPorX) Swap(i, j int) {
 	c.d[i], c.d[j] = c.d[j], c.d[i]
 }
 
-// intersecar devuelve a ∩ b. Si quitado no es nil, se le llama con lo que a pierde en cada fila.
+// intersecar devuelve a ∩ b, con las alturas de las subfilas de a (o las de b, si en a cuentan todas lo mismo). Si quitado no es nil, se
+// le llama con lo que a pierde en cada fila.
 func intersecar(a, b *tramos, dst *tramos, quitado func(sy int, x0, x1 float64)) *tramos {
 	sy0, sy1 := max(a.sy0, b.sy0), min(a.sy1, b.sy1)
 	if quitado != nil {
@@ -519,11 +523,14 @@ func intersecar(a, b *tramos, dst *tramos, quitado func(sy int, x0, x1 float64))
 		ini[k+1] = int32(len(iv))
 	}
 	dst.sy0, dst.sy1, dst.ini, dst.iv = sy0, sy1, ini, iv
+	if dst.edges = a.edges; dst.edges == nil {
+		dst.edges = b.edges
+	}
 	return dst
 }
 
-// sumarTramo añade a acc (RGBA premultiplicado sobre r) el color c en el intervalo [x0, x1) de la subfila sy.
-func sumarTramo(acc []float32, r IRect, sy int, x0, x1 float64, c [3]float32) {
+// sumarTramo añade a acc (RGBA premultiplicado sobre r) el color c en el intervalo [x0, x1) de la subfila sy, que cuenta w.
+func sumarTramo(acc []float32, r IRect, sy int, x0, x1, w float64, c [3]float32) {
 	y := divAbajo(sy, SUB)
 	if y < r.Y0 || y >= r.Y1 {
 		return
@@ -534,7 +541,6 @@ func sumarTramo(acc []float32, r IRect, sy int, x0, x1 float64, c [3]float32) {
 		return
 	}
 	fila := acc[4*(y-r.Y0)*r.W():]
-	const w = 1.0 / SUB
 	xa, xb := int(math.Floor(x0)), int(math.Ceil(x1))-1
 	if xa == xb {
 		v := float32((x1 - x0) * w)
@@ -554,7 +560,8 @@ func sumarTramo(acc []float32, r IRect, sy int, x0, x1 float64, c [3]float32) {
 	}
 	add(xa, float32((float64(xa+1)-x0)*w))
 	if xa+1 < xb {
-		sumarIgual(fila[4*(xa+1-r.X0):4*(xb-r.X0)], &[4]float32{c[0] * w, c[1] * w, c[2] * w, w})
+		v := float32(w)
+		sumarIgual(fila[4*(xa+1-r.X0):4*(xb-r.X0)], &[4]float32{c[0] * v, c[1] * v, c[2] * v, v})
 	}
 	add(xb, float32((x1-float64(xb))*w))
 }
@@ -600,23 +607,27 @@ func (t *tramos) cubrirFila(y, ini int, fila []float32) (llena [2]int32, ok bool
 		b = min(b, int(math.Floor(min(f[1], x1)))-ini)
 	}
 	if a < b {
+		todo := 0.0
+		for sy := y * SUB; sy < (y+1)*SUB; sy++ {
+			todo += t.weight(sy)
+		}
 		uno := fila[a:b]
-		uno[0] = 1
+		uno[0] = float32(todo)
 		for n := 1; n < len(uno); n *= 2 {
 			copy(uno[n:], uno[:n])
 		}
 		xa, xb := float64(a+ini), float64(b+ini)
 		for sy := y * SUB; sy < (y+1)*SUB; sy++ {
-			f := t.fila(sy)
-			sumarSubfila(fila, ini, max(f[0], x0), xa)
-			sumarSubfila(fila, ini, xb, min(f[1], x1))
+			f, w := t.fila(sy), t.weight(sy)
+			sumarSubfila(fila, ini, max(f[0], x0), xa, w)
+			sumarSubfila(fila, ini, xb, min(f[1], x1), w)
 		}
-		return [2]int32{int32(a), int32(b)}, true
+		return [2]int32{int32(a), int32(b)}, todo >= 1
 	}
 	for sy := y * SUB; sy < (y+1)*SUB; sy++ {
-		f := t.fila(sy)
+		f, w := t.fila(sy), t.weight(sy)
 		for i := 0; i+1 < len(f); i += 2 {
-			sumarSubfila(fila, ini, max(f[i], x0), min(f[i+1], x1))
+			sumarSubfila(fila, ini, max(f[i], x0), min(f[i+1], x1), w)
 		}
 	}
 	return llena, false
@@ -624,6 +635,9 @@ func (t *tramos) cubrirFila(y, ini int, fila []float32) (llena [2]int32, ok bool
 
 // igualQueAntes dice si las subfilas de la fila y tienen los mismos intervalos que las de la anterior.
 func (t *tramos) igualQueAntes(y int) bool {
+	if t.weight(y*SUB) != t.weight((y-1)*SUB) {
+		return false
+	}
 	for sy := y * SUB; sy < (y+1)*SUB; sy++ {
 		if !slices.Equal(t.fila(sy), t.fila(sy-SUB)) {
 			return false
@@ -632,25 +646,24 @@ func (t *tramos) igualQueAntes(y int) bool {
 	return true
 }
 
-// sumarSubfila suma en fila, que empieza en el píxel ini, lo que cubre el intervalo [x0, x1) de una subfila.
-func sumarSubfila(fila []float32, ini int, x0, x1 float64) {
+// sumarSubfila suma en fila, que empieza en el píxel ini, lo que cubre el intervalo [x0, x1) de una subfila, que cuenta w.
+func sumarSubfila(fila []float32, ini int, x0, x1, w float64) {
 	if x1 <= x0 {
 		return
 	}
-	const w = 1.0 / SUB
 	xa, xb := int(math.Floor(x0)), int(math.Ceil(x1))-1
 	if xa == xb {
 		fila[xa-ini] += float32((x1 - x0) * w)
 		return
 	}
 	fila[xa-ini] += float32((float64(xa+1) - x0) * w)
-	medio := fila[xa+1-ini : xb-ini]
+	medio, v := fila[xa+1-ini:xb-ini], float32(w)
 	if n := len(medio) &^ 3; n >= 16 {
-		sumarIgual(medio[:n], &[4]float32{w, w, w, w})
+		sumarIgual(medio[:n], &[4]float32{v, v, v, v})
 		medio = medio[n:]
 	}
 	for x := range medio {
-		medio[x] += w
+		medio[x] += v
 	}
 	fila[xb-ini] += float32((x1 - float64(xb)) * w)
 }
@@ -713,6 +726,10 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 		base = rc.tr
 	}
 	propio := rc != nil && rc.tr != nil && rc.dueño == it && !rc.compartido
+	recto, esRecto := it.rectanguloRecto()
+	if propio && esRecto && rc.anidado(maxMarcosRellenos) < maxMarcosRellenos {
+		propio = false // en otro, que tiene exacto el borde (ver edgerows.go)
+	}
 	if propio && !sinClipAplazado {
 		// Se apunta y se aplica más tarde, por franjas en paralelo (ver clipaplazado.go).
 		var pp *pinturaPend
@@ -734,13 +751,18 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 		syHi--
 	}
 	ps := it.tr.Aplanar(it.gs.CTM, tolAplanado)
-	nuevo := tramosDeTrazado(ps, lim, parImpar, syLo, syHi, it.trTemp)
-	it.trTemp = nuevo
+	var nuevo *tramos
+	if esRecto && !propio && base.edges == nil {
+		nuevo = rectRows(recto, lim)
+	} else {
+		nuevo = tramosDeTrazado(ps, lim, parImpar, syLo, syHi, it.trTemp)
+		it.trTemp = nuevo
+	}
 	var quitado func(sy int, x0, x1 float64)
 	if p := it.pend; p != nil && p.rc == rc && rc != nil {
 		if propio {
 			acc := p.anillos()
-			quitado = func(sy int, x0, x1 float64) { sumarTramo(acc, p.r, sy, x0, x1, p.color) }
+			quitado = func(sy int, x0, x1 float64) { sumarTramo(acc, p.r, sy, x0, x1, base.weight(sy), p.color) }
 		} else {
 			it.vaciarPend()
 		}
@@ -848,9 +870,9 @@ func (p *pinturaPend) componer(d *Lienzo, t *tramos, rec *Cobertura) {
 	acc := p.anillos()
 	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
 		for sy := max(ya*SUB, t.sy0); sy < min(yb*SUB, t.sy1); sy++ {
-			f := t.fila(sy)
+			f, w := t.fila(sy), t.weight(sy)
 			for i := 0; i+1 < len(f); i += 2 {
-				sumarTramo(acc, r, sy, f[i], f[i+1], p.color)
+				sumarTramo(acc, r, sy, f[i], f[i+1], w, p.color)
 			}
 		}
 		for y := ya; y < yb; y++ {

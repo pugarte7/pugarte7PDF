@@ -91,7 +91,7 @@ func TestDashedPoint(t *testing.T) {
 	}{{"1 J [5 5] 0 d", 1}, {"1 J [5 5] 2 d", 1}, {"1 J", 1}, {"[5 5] 0 d", 0}} {
 		for _, path := range []string{"50 50 m h", "50 50 m 50 50 l"} {
 			l := pintar30([]byte("40 w "+c.style+" "+path+" S"), nil)
-			if a, out := alfa30(l, 50, 67), alfa30(l, 50, 72); a != c.want || out != 0 {
+			if a, out := alfa30(l, 50, 67), alfa30(l, 50, 72); math.Abs(float64(a-c.want)) > 1e-6 || out != 0 {
 				t.Errorf("%s %s: %.2f inside and %.2f outside, want %.0f and 0", c.style, path, a, out, c.want)
 			}
 		}

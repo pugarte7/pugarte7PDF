@@ -64,7 +64,7 @@ func TestOrdenarCortes(t *testing.T) {
 	}
 }
 
-// Muchísimas agujas al azar: basta medir unas pocas líneas, y la cobertura se sigue pareciendo a la unión exacta.
+// Muchísimas agujas al azar: basta medir una línea por fila, y la cobertura se sigue pareciendo a la unión exacta.
 func TestFinoDensos(t *testing.T) {
 	r := rand.New(rand.NewSource(4))
 	var ps []Polilinea
@@ -98,7 +98,7 @@ func TestFinoDensos(t *testing.T) {
 	if !corregirDensos(ps, cov) {
 		t.Fatal("no se fía de los vecinos")
 	}
-	if e := error(); e > 0.01 || e > antes/5 {
+	if e := error(); e > 0.0035 || e > antes/5 {
 		t.Errorf("error medio %.4f (con la densidad sola, %.4f)", e, antes)
 	} else {
 		t.Logf("error medio %.4f; con la densidad sola, %.4f", e, antes)
